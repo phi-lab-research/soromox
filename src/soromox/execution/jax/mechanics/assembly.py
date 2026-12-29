@@ -254,7 +254,7 @@ def eval_joint_terms(
     indices, axes, fields = dynamics_layout.joint_axes.T
     axis = packed_params[axes[:, None] + np.arange(3)]
     valid = jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
-    impedance = jnp.asarray(dynamics_layout.joint_impedance, dtype=q.dtype)
+    impedance = jnp.asarray(dynamics_layout.coordinate_impedance, dtype=q.dtype)
     passive_force = (
         passive_force + impedance[:, 1:] @ jnp.concatenate((q, v)) - impedance[:, 0]
     )
@@ -347,7 +347,7 @@ def assemble(
     packed_params: Array,
     q: Array,
     v: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
     *,
     dt: float = 0.0,
 ) -> tuple[DynamicsTerms[Array] | Array, Array]:
@@ -359,7 +359,7 @@ def assemble(
         packed_params: One world of physical inputs.
         q: Generalized coordinates.
         v: Generalized velocities.
-        material_coordinates: Material coordinates of the current world's attachments.
+        reference_abscissas: Material coordinates of the current world's attachments.
         dt: Implicit passive interval in seconds, or zero.
 
     Returns:
@@ -377,9 +377,9 @@ def assemble(
         and name != "static_residual"
     ):
         raise UnsupportedQueryError(f"Unknown dynamics assembly: {name}")
-    has_floating_base = q.size != v.size
+    uses_quaternion_base = q.size != v.size
     physical = q
-    q = q[1:] if has_floating_base else q
+    q = q[1:] if uses_quaternion_base else q
     (
         mass,
         com,
@@ -408,7 +408,7 @@ def assemble(
             mass_traversal(dynamics_layout),
             packed_params,
             configuration,
-            material_coordinates,
+            reference_abscissas,
         )
         centers = frames.at[:, :3, 3].add(
             jnp.einsum("sij,sj->si", frames[:, :3, :3], com)
@@ -419,11 +419,11 @@ def assemble(
         energy = jnp.zeros((), dtype=v.dtype)
         if "elastic" in components:
             indices, _, fields = dynamics_layout.joint_axes.T
-            joint_impedance = jnp.asarray(
-                dynamics_layout.joint_impedance, dtype=q.dtype
+            coordinate_impedance = jnp.asarray(
+                dynamics_layout.coordinate_impedance, dtype=q.dtype
             )
             joint_preload = (
-                joint_impedance[:, 0]
+                coordinate_impedance[:, 0]
                 .at[indices]
                 .add(
                     packed_params[fields + layout.STIFFNESS]
@@ -438,7 +438,7 @@ def assemble(
                     * packed_params[fields + layout.REST] ** 2
                 )
             )
-            damping_force = joint_impedance[:, 1 + v.size :] @ v
+            damping_force = coordinate_impedance[:, 1 + v.size :] @ v
             damping_force = damping_force.at[indices].add(
                 packed_params[fields + layout.DAMPING] * v[indices]
             )
@@ -449,7 +449,7 @@ def assemble(
         if "kinetic" in components:
             # A single directional derivative gives all center velocities.
             velocity = (
-                configuration_rate_matrix(physical) @ v if has_floating_base else v
+                configuration_rate_matrix(physical) @ v if uses_quaternion_base else v
             )
             frames, rates, (_, ok) = jax.jvp(
                 poses, (physical,), (velocity,), has_aux=True
@@ -491,7 +491,7 @@ def assemble(
         columns = point_jacobians(frames, derivative)
         return (
             columns @ configuration_rate_matrix(configuration)
-            if has_floating_base
+            if uses_quaternion_base
             else columns
         ), (
             frames,
@@ -504,7 +504,7 @@ def assemble(
         J, rate, (frames, ok) = jax.jvp(
             jacobians,
             (q,),
-            (configuration_rate_matrix(q) @ v if has_floating_base else v,),
+            (configuration_rate_matrix(q) @ v if uses_quaternion_base else v,),
             has_aux=True,
         )
     else:

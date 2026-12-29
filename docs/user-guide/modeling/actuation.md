@@ -66,6 +66,11 @@ passive = spec.with_actuators().with_passive_elements(spring)
 
 ## Couple two joints with springs
 
+`CoordinateImpedance` currently accepts scalar joint motions. The order
+of `coordinates` determines the order of the rest positions and the rows
+and columns of both matrices. Set the elasticity of a deformable link
+through its material and cross section.
+
 The shoulder motor accepts one torque command in Nm. The off-diagonal
 stiffness terms couple the shoulder and elbow. Declare the stiffness here
 only once to avoid counting it again on the joints.
@@ -84,8 +89,8 @@ elbow = smx.JointSpec.revolute("elbow", axis=(0, 1, 0))
 motor = smx.ActuatorSpec(
     "motor", transmission=smx.JointEffort(shoulder), model=smx.DirectEffort(),
 )
-springs = smx.JointImpedance(
-    "springs", joints=(shoulder, elbow), rest=(0.0, 0.0),
+springs = smx.CoordinateImpedance(
+    "springs", coordinates=(shoulder, elbow), rest=(0.0, 0.0),
     stiffness=((0.5, -0.1), (-0.1, 0.3)),
     damping=((0.02, 0.0), (0.0, 0.01)),
 )

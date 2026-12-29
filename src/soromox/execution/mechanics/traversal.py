@@ -30,7 +30,7 @@ from .strain_basis import (
     CELL,
     LOWER,
     UPPER,
-    METRIC,
+    IS_ABSOLUTE_ABSCISSA,
     IS_PLANAR,
     POSE,
 ) = range(13)
@@ -113,7 +113,8 @@ class Traversal:
     fields: tuple
     width: int
     steps: np.ndarray
-    material_coordinates: np.ndarray
+    reference_abscissas: np.ndarray
+    """Endpoint per world and node, in meters for absolute abscissas and fractions otherwise."""
     targets: np.ndarray
     sample_shape: tuple[int, ...]
     strain_basis: StrainBasisTable
@@ -196,7 +197,7 @@ class Builder:
         self.width = 0
         self.offsets: dict[Any, int] = {}
         self.steps: list[tuple] = []
-        self.material_coordinates: list[np.ndarray] = []
+        self.reference_abscissas: list[np.ndarray] = []
         self.indices: dict[tuple, int] = {}
         self.components = np.zeros(model.num_generalized_velocities, np.int32)
         self.strain_bases: dict[int, StrainBasisLayout] = {}
@@ -289,7 +290,7 @@ class Builder:
         cell: int = 0,
         lower: float = 0.0,
         upper: float = 1.0,
-        metric: bool = False,
+        is_absolute_abscissa: bool = False,
         is_planar: bool = False,
         coordinate: Any = 1.0,
         transform: sm.Transform = sm.Transform(),
@@ -307,7 +308,7 @@ class Builder:
             cell: Current strain cell.
             lower: Interval start as a link fraction.
             upper: Interval end as a link fraction.
-            metric: Whether the endpoint is in meters.
+            is_absolute_abscissa: Whether the endpoint is in meters.
             is_planar: Declared local xy strain support.
             coordinate: Shared or per-world endpoint.
             transform: Fixed relative pose.
@@ -326,7 +327,7 @@ class Builder:
             cell,
             lower,
             upper,
-            int(metric),
+            int(is_absolute_abscissa),
             int(is_planar),
             *transform.matrix.ravel(),
         )
@@ -337,7 +338,7 @@ class Builder:
         if key not in self.indices:
             self.indices[key] = len(self.steps)
             self.steps.append(row)
-            self.material_coordinates.append(
+            self.reference_abscissas.append(
                 np.broadcast_to(samples, (self.num_worlds,))
             )
         return self.indices[key]
@@ -405,14 +406,16 @@ class Builder:
                     )
         return self.fixed(node, frame.local_transform)
 
-    def backbone(self, parent: int, index: int, endpoint: Any, metric: bool) -> int:
+    def backbone(
+        self, parent: int, index: int, endpoint: Any, is_absolute_abscissa: bool
+    ) -> int:
         """Split an integration path at cell and quadrature boundaries.
 
         Args:
             parent: Link entrance.
             index: Link traversal index.
             endpoint: Requested coordinate.
-            metric: Use meters for the endpoint.
+            is_absolute_abscissa: Use meters for the endpoint.
 
         Returns:
             Pose node after the last clipped interval.
@@ -435,9 +438,13 @@ class Builder:
                 left, right, (gvs.quadrature.points if is_variable_strain else 1) + 1
             )
             for lo, hi in zip(points[:-1], points[1:], strict=True):
-                if not metric and np.max(endpoint) <= lo:
+                if not is_absolute_abscissa and np.max(endpoint) <= lo:
                     return parent
-                end = 1.0 if not metric and np.min(endpoint) >= hi else endpoint
+                end = (
+                    1.0
+                    if not is_absolute_abscissa and np.min(endpoint) >= hi
+                    else endpoint
+                )
                 parent = self.add(
                     parent,
                     BACKBONE,
@@ -449,7 +456,7 @@ class Builder:
                     cell=cell,
                     lower=lo,
                     upper=hi,
-                    metric=metric,
+                    is_absolute_abscissa=is_absolute_abscissa,
                     is_planar=link.link.strain_plane == "xy",
                     coordinate=end,
                 )
@@ -473,7 +480,7 @@ class Builder:
             Packed steps, field keys and requested output nodes.
         """
         steps = np.asarray(self.steps, float)
-        material_coordinates = np.stack(self.material_coordinates, axis=1).astype(float)
+        reference_abscissas = np.stack(self.reference_abscissas, axis=1).astype(float)
         active_fields = set(steps[steps[:, KIND] == BACKBONE, FIELD])
         coefficients, offsets = pack_coefficients(
             layout
@@ -487,9 +494,9 @@ class Builder:
         steps[:, SAMPLE_START] = -1
         shared = None
         if sample_polynomials and np.all(
-            material_coordinates == material_coordinates[:1]
+            reference_abscissas == reference_abscissas[:1]
         ):
-            shared = steps[:, METRIC] == 0
+            shared = steps[:, IS_ABSOLUTE_ABSCISSA] == 0
         for field, layout in self.strain_bases.items():
             selected = (steps[:, KIND] == BACKBONE) & (steps[:, FIELD] == field)
             steps[selected, NORMALIZE] = layout.basis.normalize_rotation
@@ -503,7 +510,7 @@ class Builder:
                 selected &= shared
             if np.any(selected):
                 block = _sample_intervals(
-                    layout, steps[selected], material_coordinates[:, selected]
+                    layout, steps[selected], reference_abscissas[:, selected]
                 )
                 width = len(layout.components)
                 steps[selected, SAMPLE_START] = (
@@ -527,7 +534,7 @@ class Builder:
             tuple(self.fields),
             self.width,
             steps,
-            material_coordinates,
+            reference_abscissas,
             np.array(targets, np.int32),
             shape,
             StrainBasisTable(self.components, coefficients, table),
@@ -536,14 +543,14 @@ class Builder:
 
 
 def _sample_intervals(
-    layout: StrainBasisLayout, steps: np.ndarray, material_coordinates: np.ndarray
+    layout: StrainBasisLayout, steps: np.ndarray, reference_abscissas: np.ndarray
 ) -> np.ndarray:
     """Tabulate strain modes at both Magnus samples and the material site.
 
     Args:
         layout: Column order and sampling rule for the selected link.
         steps: Intervals belonging to one link.
-        material_coordinates: Shared or per-world endpoints of the selected intervals.
+        reference_abscissas: Shared or per-world endpoints of the selected intervals.
 
     Returns:
         Unscaled values by world, interval column and sample slot.
@@ -551,19 +558,19 @@ def _sample_intervals(
     Raises:
         UnsupportedQueryError: If editable length determines the sample locations.
     """
-    if steps[:, METRIC].any():
+    if steps[:, IS_ABSOLUTE_ABSCISSA].any():
         raise UnsupportedQueryError(
             "Custom strain modes require fractional frames. Use PolynomialBasis.interpolate for metric frames."
         )
-    if np.all(material_coordinates == material_coordinates[:1]):
-        material_coordinates = material_coordinates[:1]
+    if np.all(reference_abscissas == reference_abscissas[:1]):
+        reference_abscissas = reference_abscissas[:1]
     lower = steps[:, LOWER]
-    span = np.clip(material_coordinates, lower, steps[:, UPPER]) - lower
+    span = np.clip(reference_abscissas, lower, steps[:, UPPER]) - lower
     fraction = lower[None, :, None] + span[..., None] * np.array(
         [0.5 - 3**0.5 / 6, 0.5 + 3**0.5 / 6, 1.0]
     )
     values = sample_strain_basis(layout, fraction, steps[None, :, CELL, None])
-    return values.swapaxes(-1, -2).reshape(len(material_coordinates), -1, 3)
+    return values.swapaxes(-1, -2).reshape(len(reference_abscissas), -1, 3)
 
 
 def kinematics(

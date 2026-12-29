@@ -33,11 +33,11 @@ def cross_section_contours(
         World positions in meters shaped (worlds, *samples, points, 3).
     """
     # The grid becomes a constant during tracing. Dimensions remain dynamic.
-    material_coordinates = jnp.asarray(
+    reference_contour = jnp.asarray(
         reference_grid(rectangular, points), dtype=poses.dtype
     )
-    y = height[:, None] * material_coordinates[:, 0]
-    z = width[:, None] * material_coordinates[:, 1]
+    y = height[:, None] * reference_contour[:, 0]
+    z = width[:, None] * reference_contour[:, 1]
     c, s = jnp.cos(angle[:, None]), jnp.sin(angle[:, None])
     local = jnp.stack((c * y - s * z, s * y + c * z), axis=-1)
     return poses[..., None, :3, 3] + jnp.einsum(

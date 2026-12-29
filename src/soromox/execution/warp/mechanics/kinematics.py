@@ -39,7 +39,7 @@ class MotionWorkspace:
 
     Attributes:
         steps: Parent indices, motion kinds and local coordinate slices.
-        material_coordinates: Material locations for each shared or world specific row.
+        reference_abscissas: Reference endpoints in meters or link fractions, indexed by world and node.
         strain_basis: Shared strain component maps and mode values.
         targets: Output node indices in query order.
         poses: Writable motion records by world and node.
@@ -48,7 +48,7 @@ class MotionWorkspace:
     """
 
     steps: wp.array2d[wp.float64]
-    material_coordinates: wp.array2d[wp.float64]
+    reference_abscissas: wp.array2d[wp.float64]
     strain_basis: StrainBasisTable
     targets: wp.array[int]
     poses: wp.array2d[Motion]
@@ -253,7 +253,7 @@ def eval_increment(
                 local_world_id,
                 node,
                 offset,
-                motion_workspace.material_coordinates[local_world_id, node],
+                motion_workspace.reference_abscissas[local_world_id, node],
             )
             if not ok:
                 valid = False

@@ -35,7 +35,10 @@ from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..fields import bind_fields
 from .assembly import DynamicsWorkspace, MassProperties
-from .coupling import JointCouplingWorkspace, allocate_joint_coupling
+from .coordinate_impedance import (
+    CoordinateImpedanceWorkspace,
+    allocate_impedance_workspace,
+)
 from .kernels import SiteContributions
 from .kinematics import Motion, MotionWorkspace, Vec6d
 from .recursive import RecursiveFactors, allocate_recursive_factors
@@ -265,7 +268,7 @@ class _MechanicsBuffers:
         factors: Local factors for direct recursive forward dynamics.
         dense_stages: Optional CUDA scratch for dense projection.
         recursive_stages: Optional CUDA schedules for recursive forward dynamics.
-        joint_coupling: Reduced joint factors for coupled recursive steps.
+        impedance_workspace: Reduced impedance factors for coupled recursive steps.
         dof_indices: Model columns for a compact frame query, otherwise None.
         bound_commands: Cached execution on stable internal arrays.
     """
@@ -294,8 +297,8 @@ class _MechanicsBuffers:
     """Present only when the forward solve uses separate passes."""
     recursive_stages: _RecursiveStages | None
     """Branch schedules and recursive diagnostics."""
-    joint_coupling: JointCouplingWorkspace | None
-    """Active joint modes and per-world reduced solve scratch."""
+    impedance_workspace: CoordinateImpedanceWorkspace | None
+    """Impedance directions and per-world reduced solve scratch."""
     dof_indices: wp.array | None
     """Velocity column map for frame gathering and Jacobian scatter."""
     bound_commands: dict[int, Callable[[], None]] = field(
@@ -603,8 +606,8 @@ def _allocate_workspace(
         factors = None
         recursive_stages = None
         width = num_dofs
-        joint_modes = (
-            implicit_integrator._joint_impedance_modes(model)
+        impedance_decomposition = (
+            implicit_integrator._impedance_decomposition(model)
             if implicit_integrator
             else None
         )
@@ -623,10 +626,10 @@ def _allocate_workspace(
             dynamics_workspace.joint_axes = wp.array(
                 description.joint_axes, dtype=wp.int32, device=device
             )
-            dynamics_workspace.joint_impedance = wp.array(
-                description.joint_impedance
-                if joint_modes is None
-                else joint_modes.uncoupled_joint_impedance,
+            dynamics_workspace.coordinate_impedance = wp.array(
+                description.coordinate_impedance
+                if impedance_decomposition is None
+                else impedance_decomposition.local_coordinate_impedance,
                 dtype=wp.float64,
                 device=device,
             )
@@ -790,8 +793,8 @@ def _allocate_workspace(
             factors,
             dense_stages,
             recursive_stages,
-            allocate_joint_coupling(joint_modes, num_worlds, device)
-            if joint_modes is not None
+            allocate_impedance_workspace(impedance_decomposition, num_worlds, device)
+            if impedance_decomposition is not None
             else None,
             None
             if motion_traversal.dof_indices is None
@@ -830,8 +833,8 @@ def allocate_motion_workspace(
     motion_workspace.steps = wp.array(
         motion_traversal.steps, dtype=wp.float64, device=device
     )
-    motion_workspace.material_coordinates = wp.array(
-        motion_traversal.material_coordinates, dtype=wp.float64, device=device
+    motion_workspace.reference_abscissas = wp.array(
+        motion_traversal.reference_abscissas, dtype=wp.float64, device=device
     )
     motion_workspace.strain_basis.components = wp.array(
         motion_traversal.strain_basis.components, dtype=wp.int32, device=device

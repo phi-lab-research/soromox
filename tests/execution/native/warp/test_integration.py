@@ -372,7 +372,7 @@ def test_implicit_workspace(device: str, coupled: bool) -> None:
     implicit = run.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
     expected = implicit.step(params, state).v.numpy()
     private = implicit._scratch.mechanics_workspace
-    assert (private.groups[model].joint_coupling is not None) == coupled
+    assert (private.groups[model].impedance_workspace is not None) == coupled
     with pytest.raises(ValueError, match="Workspace"):
         run.forward_dynamics(params, state, workspace=private)
     with (
@@ -390,6 +390,6 @@ def test_implicit_workspace(device: str, coupled: bool) -> None:
             )
             np.testing.assert_allclose(implicit.step(params, state).v.numpy(), expected)
         assert sum(
-            call.args[3] is queries.solve_joint_efforts_kernel
+            call.args[3] is queries.solve_impedance_efforts_kernel
             for call in launches.call_args_list
         ) == (2 if coupled else 0)

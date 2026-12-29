@@ -53,7 +53,7 @@ stiffness and damping are zero. Both retract the configuration by
 \(h v_{n+1}\), including the orientation of a floating base.
 `run.forward_dynamics(params, state, control)` evaluates the instantaneous acceleration.
 
-Both solvers support a `JointImpedance` that couples joints, even on
+Both solvers support `CoordinateImpedance` that couples joints, even on
 different branches. The dense solver includes the coupling in the matrix
 above. The recursive solver first solves the tree with local forces, then
 reuses those factors to solve for the coupled joint efforts and update the

@@ -129,7 +129,7 @@ def eval_motion(
     packed_params: Array,
     q: Array,
     v: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
     velocity_directions: Array,
     com: Array,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
@@ -140,7 +140,7 @@ def eval_motion(
         packed_params: Packed physical fields for one world.
         q: Configuration in storage order.
         v: Generalized velocities.
-        material_coordinates: Material coordinates in traversal order.
+        reference_abscissas: Reference abscissas in traversal order.
         velocity_directions: One simultaneous velocity direction per local block column.
         com: Center of mass offsets in local coordinates.
 
@@ -178,7 +178,7 @@ def eval_motion(
         """
         pose, push, valid = jax.linearize(
             lambda y: eval_relative_motion(
-                motion_traversal, packed_params, y, material_coordinates
+                motion_traversal, packed_params, y, reference_abscissas
             ),
             x,
             has_aux=True,

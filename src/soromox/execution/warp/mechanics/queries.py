@@ -21,7 +21,7 @@ from .. import commands as submit
 from .. import groups as batches
 from ..status import WarpStatus
 from . import kernels, recursive
-from .coupling import solve_joint_efforts_kernel
+from .coordinate_impedance import solve_impedance_efforts_kernel
 from .dynamics_terms import evaluate_dynamics_term_kernel
 from .kernels import tree as tree_kernels
 from .strain import evaluate_strain_kernel
@@ -435,14 +435,14 @@ def _launch_packed(
                 group.factors if group.factors is not None else operation_id,
             ]
         _launch_worlds(runtime, group, operation_id, kernel, inputs)
-    if group.joint_coupling is not None:
+    if group.impedance_workspace is not None:
         _launch_worlds(
             runtime,
             group,
             -operation_id,
-            solve_joint_efforts_kernel,
+            solve_impedance_efforts_kernel,
             [
-                group.joint_coupling,
+                group.impedance_workspace,
                 group.factors,
                 group.motion_workspace.motion_columns,
                 group.packed_params,

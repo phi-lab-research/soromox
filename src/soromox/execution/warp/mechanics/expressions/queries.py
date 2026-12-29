@@ -90,8 +90,8 @@ def eval_query(
         if kinematic
         else dynamics_layout.motion_traversal
     )
-    motion_traversal.material_coordinates = graph.sample(
-        motion_traversal.material_coordinates
+    motion_traversal.reference_abscissas = graph.sample(
+        motion_traversal.reference_abscissas
     )[None]
     if len(motion_traversal.strain_basis.samples) > 1:
         motion_traversal.strain_basis = replace(
@@ -165,7 +165,7 @@ def eval_query(
                     v,
                     np.zeros_like(v),
                     effort=force,
-                    joint_modes=integrator._joint_impedance_modes(model)
+                    impedance_decomposition=integrator._impedance_decomposition(model)
                     if integrator
                     else None,
                     dt=dt,

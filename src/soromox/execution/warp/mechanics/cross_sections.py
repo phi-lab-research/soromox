@@ -14,7 +14,7 @@ from ..operands import array
 @wp.kernel
 def _cross_section_contours_kernel(
     poses: wp.array4d[Any],
-    grid: wp.array2d[Any],
+    reference_contour: wp.array2d[Any],
     height: wp.array[Any],
     width: wp.array[Any],
     angle: wp.array[Any],
@@ -28,18 +28,18 @@ def _cross_section_contours_kernel(
 
     Args:
         poses: Material to world transforms ending in (4, 4).
-        grid: Dimensionless (points, 2) contour in local yz coordinates.
+        reference_contour: Dimensionless (points, 2) contour in local yz coordinates.
         height: Local y scale in meters, shared or per world.
         width: Local z scale in meters, shared or per world.
         angle: Rotation about material x in radians, shared or per world.
         vertices: Caller storage for world positions in meters.
 
     Returns:
-        None. Fill vertices without modifying the input poses or grid.
+        None. Fill vertices without modifying the input poses or reference contour.
     """
     w, i, j = wp.tid()
-    y = grid[j, 0] * height[w % height.shape[0]]
-    z = grid[j, 1] * width[w % width.shape[0]]
+    y = reference_contour[j, 0] * height[w % height.shape[0]]
+    z = reference_contour[j, 1] * width[w % width.shape[0]]
     a = angle[w % angle.shape[0]]
     c = wp.cos(a)
     s = wp.sin(a)
@@ -55,18 +55,18 @@ def _cross_section_contours_kernel(
 
 
 def resolve(runtime: ModelRuntime, name: str) -> CrossSectionContours:
-    """Bind contour projection and retain two reference grids per runtime.
+    """Bind contour projection and retain two reference contours per runtime.
 
     Args:
         runtime: Owner of the world groups and device buffers.
         name: Operation identifier.
 
     Returns:
-        A query that reuses grid storage when dimensions or poses change.
+        A query that reuses contour storage when dimensions or poses change.
     """
 
     @lru_cache(maxsize=2)
-    def grid(rectangular: bool, points: int) -> wp.array:
+    def device_contour(rectangular: bool, points: int) -> wp.array:
         """Upload the dimensionless contour shared by all matching groups.
 
         Args:
@@ -108,7 +108,7 @@ def resolve(runtime: ModelRuntime, name: str) -> CrossSectionContours:
             (*flat, points),
             inputs=[
                 poses.reshape((*flat, 4, 4)),
-                grid(rectangular, points),
+                device_contour(rectangular, points),
                 height,
                 width,
                 angle,

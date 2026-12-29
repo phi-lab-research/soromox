@@ -14,7 +14,7 @@ def eval_link_motion(
     steps: Array,
     packed_params: Array,
     q: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
 ) -> tuple[tuple[Array, ...], Array]:
     """Clip the last interval to each requested reference coordinate.
 
@@ -23,7 +23,7 @@ def eval_link_motion(
         steps: Traversal rows.
         packed_params: Packed physical fields.
         q: Configuration.
-        material_coordinates: Endpoints in meters or link fractions.
+        reference_abscissas: Endpoints in meters or link fractions.
 
     Returns:
         Six-component increments per strain group in packing order and
@@ -35,9 +35,9 @@ def eval_link_motion(
     rod = steps[:, traversal.KIND] == traversal.BACKBONE
     length = jnp.where(rod, packed_params[field], 1.0)
     end = jnp.where(
-        steps[:, traversal.METRIC] > 0,
-        material_coordinates / length,
-        material_coordinates,
+        steps[:, traversal.IS_ABSOLUTE_ABSCISSA] > 0,
+        reference_abscissas / length,
+        reference_abscissas,
     )
     valid = jnp.all((length > 0) & (end >= 0) & (end <= 1))
     lo = steps[:, traversal.LOWER]

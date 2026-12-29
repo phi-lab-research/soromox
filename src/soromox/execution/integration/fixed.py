@@ -11,7 +11,10 @@ from typing import TYPE_CHECKING, Any
 from ..actuation import queries as actuation
 from ..arrays import Control, Parameters, State
 from ..derivatives import DifferentiableQuery
-from ..mechanics.coupling import JointImpedanceModes, compute_joint_impedance_modes
+from ..mechanics.coordinate_impedance import (
+    CoordinateImpedanceDecomposition,
+    decompose_coordinate_impedance,
+)
 from ..queries import ErrorPolicy, UnsupportedQueryError
 from ..status import Status
 from .protocols import StepOperator
@@ -82,7 +85,7 @@ class FixedStepIntegrator:
     runtime: ModelRuntime
     dt: float
     operator: StepOperator
-    _joint_modes: dict[Model, JointImpedanceModes] = field(
+    _impedance_decompositions: dict[Model, CoordinateImpedanceDecomposition] = field(
         default_factory=dict, init=False, repr=False
     )
     _scratch: local = field(
@@ -99,9 +102,9 @@ class FixedStepIntegrator:
             and self.runtime.forward_dynamics_solver == "recursive"
         ):
             for model in self.runtime.groups:
-                joint_modes = compute_joint_impedance_modes(model, self.dt)
-                if joint_modes is not None:
-                    self._joint_modes[model] = joint_modes
+                impedance_decomposition = decompose_coordinate_impedance(model, self.dt)
+                if impedance_decomposition is not None:
+                    self._impedance_decompositions[model] = impedance_decomposition
 
     @property
     def uses_implicit_passive_forces(self) -> bool:
@@ -112,16 +115,18 @@ class FixedStepIntegrator:
         """
         return getattr(self.operator, "uses_implicit_passive_forces", False)
 
-    def _joint_impedance_modes(self, model: Model) -> JointImpedanceModes | None:
+    def _impedance_decomposition(
+        self, model: Model
+    ) -> CoordinateImpedanceDecomposition | None:
         """Look up a model's implicit coupling.
 
         Args:
             model: Member of this integrator's world layout.
 
         Returns:
-            Coupled modes for recursive elimination or None for a local or dense solve.
+            Impedance decomposition for recursive elimination or None for a local or dense solve.
         """
-        return self._joint_modes.get(model)
+        return self._impedance_decompositions.get(model)
 
     def _advance(
         self, params, state, control, previous=None, out=None, *, scratch=None

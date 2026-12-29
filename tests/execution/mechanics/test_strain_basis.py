@@ -118,7 +118,7 @@ def test_shared_polynomial_samples() -> None:
     path = builder.finish([tip, metric], sample_polynomials=True)
     steps = path.steps
     active = steps[:, traversal.KIND] == traversal.BACKBONE
-    fixed = active & (steps[:, traversal.METRIC] == 0)
+    fixed = active & (steps[:, traversal.IS_ABSOLUTE_ABSCISSA] == 0)
     dynamic = active & ~fixed
     assert fixed.any() and dynamic.any()
     assert np.all(steps[dynamic, traversal.SAMPLE_START] == -1)

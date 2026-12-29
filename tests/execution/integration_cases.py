@@ -431,9 +431,9 @@ def coupled_joints() -> sm.Model:
     """
     spec = rotary_stage()
     return spec.with_passive_elements(
-        sm.JointImpedance(
+        sm.CoordinateImpedance(
             "coupling",
-            joints=spec.joints,
+            coordinates=spec.joints,
             rest=(0.1, -0.2),
             stiffness=((9.0, 3.0), (3.0, 6.0)),
             damping=((2.0, -1.0), (-1.0, 2.0)),
@@ -467,16 +467,16 @@ def coupled_tree(*, coupled: bool = True) -> sm.Model:
     if coupled:
         differential = np.array([[1.0, -1.0], [-1.0, 1.0]])
         spec = spec.with_passive_elements(
-            sm.JointImpedance(
+            sm.CoordinateImpedance(
                 "spring",
-                joints=joints,
+                coordinates=joints,
                 rest=(0.12, -0.1),
                 stiffness=6.5 * differential,
                 damping=0.09 * differential,
             ),
-            sm.JointImpedance(
+            sm.CoordinateImpedance(
                 "return",
-                joints=joints[::-1],
+                coordinates=joints[::-1],
                 rest=(0.03, 0.15),
                 stiffness=0.8 * differential,
                 damping=0.01 * differential,
@@ -605,7 +605,9 @@ def check_linearly_implicit_euler(
         if case == "branches" and solver == "recursive":
             model = run.models[0]
             stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=0.002)
-            assert stepper._joint_impedance_modes(model).mode_matrix.shape[0] == 1
+            assert (
+                stepper._impedance_decomposition(model).impedance_factor.shape[0] == 1
+            )
 
 
 def axial_rod() -> sm.Model:

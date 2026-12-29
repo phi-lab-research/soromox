@@ -218,7 +218,7 @@ def evaluate_dynamics_term_kernel(
             for j in range(num_dofs):
                 for k in range(num_dofs):
                     dynamics_workspace.terms[world, j * num_dofs + k] = (
-                        dynamics_workspace.joint_impedance[j, start + k]
+                        dynamics_workspace.coordinate_impedance[j, start + k]
                     )
         compute_rigid_inertia = update_cached_params(
             dynamics_workspace, packed_params, world
@@ -296,7 +296,7 @@ def evaluate_dynamics_term_kernel(
                 loss = dynamics_workspace.terms[world, num_dofs * num_dofs + j]
                 for k in range(num_dofs):
                     loss += (
-                        dynamics_workspace.joint_impedance[j, 1 + num_dofs + k]
+                        dynamics_workspace.coordinate_impedance[j, 1 + num_dofs + k]
                         * packed_params[world, speed + k]
                     )
                 restoring = dynamics_workspace.terms[world, passive + j] - loss
@@ -304,7 +304,7 @@ def evaluate_dynamics_term_kernel(
                     energy += (
                         half
                         * packed_params[world, configuration_offset + j]
-                        * (restoring - dynamics_workspace.joint_impedance[j, 0])
+                        * (restoring - dynamics_workspace.coordinate_impedance[j, 0])
                     )
                 elif operation_id == _ELASTIC_FORCE:
                     output[world, j] = type(output[0, 0])(restoring)

@@ -7,7 +7,7 @@ import numpy as np
 
 from ....mechanics import layout, traversal
 from ....mechanics.blocks import elimination_schedule
-from ....mechanics.coupling import JointImpedanceModes
+from ....mechanics.coordinate_impedance import CoordinateImpedanceDecomposition
 from ...math.expressions import ExpressionGraph, cross, linear_algebra
 from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import left_jacobian_columns, skew_matrix
@@ -155,7 +155,7 @@ def record_recursive_dynamics(
     inertia_only: bool = False,
     effort: np.ndarray | None = None,
     dt: float = 0.0,
-    joint_modes: JointImpedanceModes | None = None,
+    impedance_decomposition: CoordinateImpedanceDecomposition | None = None,
 ) -> np.ndarray:
     """Transport local velocities and accelerations and pull back site wrenches.
 
@@ -169,21 +169,22 @@ def record_recursive_dynamics(
         inertia_only: Omit velocity, gravity and passive loads.
         effort: Applied effort for explicit differentiation of elimination.
         dt: Implicit interval for passive forces, or zero.
-        joint_modes: Optional modes shared by distinct joint blocks.
+        impedance_decomposition: Optional impedance between coordinate blocks.
 
     Returns:
         Required effort or, given applied effort, the solved acceleration.
     """
     motion_traversal = dynamics_layout.motion_traversal
     aligned_q = q[len(q) - len(v) :]
-    if joint_modes is not None:
-        modal_load = (
-            joint_modes.modal_preload
-            - joint_modes.modal_spring_coefficients @ aligned_q
-            - joint_modes.mode_matrix @ v / dt
+    if impedance_decomposition is not None:
+        projected_load = (
+            impedance_decomposition.projected_preload
+            - impedance_decomposition.projected_spring_coefficients @ aligned_q
+            - impedance_decomposition.impedance_factor @ v / dt
         )
         dynamics_layout = replace(
-            dynamics_layout, joint_impedance=joint_modes.uncoupled_joint_impedance
+            dynamics_layout,
+            coordinate_impedance=impedance_decomposition.local_coordinate_impedance,
         )
     poses, increments = eval_relative_motion(motion_traversal, packed_params, q)
     velocity = np.zeros((len(poses), 6), object)
@@ -203,12 +204,12 @@ def record_recursive_dynamics(
             # and constant linear velocity. Choose an inertial frame coincident
             # with the root and matching its instantaneous translation rate.
             # Keep all acceleration columns, including linear acceleration.
-            has_floating_base = row[traversal.KIND] == traversal.FREE
-            stop = 6 if has_floating_base else 3
+            has_free_root = row[traversal.KIND] == traversal.FREE
+            stop = 6 if has_free_root else 3
             poses[i][:3, 3] = base[:3, 3]
             local = (
                 np.eye(6, dtype=object)
-                if has_floating_base
+                if has_free_root
                 else np.eye(6, dtype=object)[:, 2:5]
             )
             basis = _world_motion(base, local)
@@ -216,7 +217,7 @@ def record_recursive_dynamics(
             ranges[i] = slice(0, stop)
             acceleration[i] += basis @ a[:stop]
             if not inertia_only:
-                angular = 3 if has_floating_base else 1
+                angular = 3 if has_free_root else 1
                 velocity[i] += basis[:, :angular] @ v[:angular]
             continue
         if first == stop:
@@ -312,8 +313,8 @@ def record_recursive_dynamics(
         )
 
     rhs = (effort - loads)[:, None]
-    if joint_modes is not None:
-        rhs = np.column_stack((rhs, joint_modes.mode_matrix.T))
+    if impedance_decomposition is not None:
+        rhs = np.column_stack((rhs, impedance_decomposition.impedance_factor.T))
     solved = record_block_elimination(
         motion_traversal,
         columns,
@@ -323,14 +324,16 @@ def record_recursive_dynamics(
         step_matrix if dt else None,
     )
     uncoupled_acceleration = solved[:, 0]
-    if joint_modes is None:
+    if impedance_decomposition is None:
         return uncoupled_acceleration
-    mode_accelerations = solved[:, 1:]
+    impedance_response = solved[:, 1:]
     return (
         uncoupled_acceleration
-        + mode_accelerations
+        + impedance_response
         @ linear_algebra.record_linear_solve(
-            np.eye(len(modal_load)) + joint_modes.mode_matrix @ mode_accelerations,
-            modal_load - joint_modes.mode_matrix @ uncoupled_acceleration,
+            np.eye(len(projected_load))
+            + impedance_decomposition.impedance_factor @ impedance_response,
+            projected_load
+            - impedance_decomposition.impedance_factor @ uncoupled_acceleration,
         )
     )

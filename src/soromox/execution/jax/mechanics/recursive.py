@@ -9,7 +9,7 @@ from jax import Array
 
 from ...mechanics import layout
 from ...mechanics.blocks import BlockSchedule
-from ...mechanics.coupling import JointImpedanceModes
+from ...mechanics.coordinate_impedance import CoordinateImpedanceDecomposition
 from ...mechanics.scheduling import LevelSchedule
 from ...status import StatusCode
 from ..math.linear_algebra import (
@@ -19,7 +19,7 @@ from ..math.linear_algebra import (
     solve_with_factors,
 )
 from .assembly import mass_traversal, mechanical_properties
-from .coupling import solve_coupled_dynamics
+from .coordinate_impedance import solve_with_coordinate_impedance
 from .motion import attachment_motion_maps, eval_motion
 
 
@@ -35,9 +35,9 @@ def eval_recursive_dynamics(
     *,
     name: str,
     generalized_input: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
     dt: float = 0.0,
-    joint_modes: JointImpedanceModes | None = None,
+    impedance_decomposition: CoordinateImpedanceDecomposition | None = None,
 ) -> tuple[Array, Array]:
     """Evaluate tree dynamics without materializing station Jacobians or M.
 
@@ -49,15 +49,15 @@ def eval_recursive_dynamics(
         v: Generalized velocities.
         name: Mechanical query to evaluate.
         generalized_input: Prescribed acceleration or applied effort.
-        material_coordinates: Material positions.
+        reference_abscissas: Reference endpoints in meters or link fractions.
         dt: Implicit passive interval in seconds, or zero.
-        joint_modes: Nonlocal joint modes or None for independent blocks.
+        impedance_decomposition: Nonlocal impedance directions or None for independent blocks.
 
     Returns:
         Generalized effort or acceleration and status code.
     """
-    has_floating_base = q.size != v.size
-    aligned_q = q[1:] if has_floating_base else q
+    uses_quaternion_base = q.size != v.size
+    aligned_q = q[1:] if uses_quaternion_base else q
     max_block_dofs = max(block_schedule.width, 1)
     first, stop, parents, anchors, begin, end = block_schedule.blocks.T
     count = len(first)
@@ -91,7 +91,7 @@ def eval_recursive_dynamics(
         packed_params,
         q,
         v,
-        material_coordinates,
+        reference_abscissas,
         velocity_directions,
         com,
     )
@@ -363,23 +363,27 @@ def eval_recursive_dynamics(
 
         return recover_accelerations(recursive_factors, attachment_maps, loads)
 
-    if forward and joint_modes is not None:
-        mode_matrix = jnp.asarray(joint_modes.mode_matrix, dtype=q.dtype)
-        modal_load = (
-            jnp.asarray(joint_modes.modal_preload, dtype=q.dtype)
-            - jnp.asarray(joint_modes.modal_spring_coefficients, dtype=q.dtype)
-            @ aligned_q
-            - mode_matrix @ v / dt
+    if forward and impedance_decomposition is not None:
+        impedance_factor = jnp.asarray(
+            impedance_decomposition.impedance_factor, dtype=q.dtype
         )
-        value = solve_coupled_dynamics(
+        projected_load = (
+            jnp.asarray(impedance_decomposition.projected_preload, dtype=q.dtype)
+            - jnp.asarray(
+                impedance_decomposition.projected_spring_coefficients, dtype=q.dtype
+            )
+            @ aligned_q
+            - impedance_factor @ v / dt
+        )
+        value = solve_with_coordinate_impedance(
             eliminate_blocks,
             solve_with_saved_factors,
             effort_residual,
             blocks,
             transport,
             loads,
-            mode_matrix,
-            modal_load,
+            impedance_factor,
+            projected_load,
         )
     elif forward:
         value = solve_with_factors(

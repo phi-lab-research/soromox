@@ -29,7 +29,7 @@ def eval_relative_motion(
     motion_traversal: traversal.Traversal,
     packed_params: Array,
     q: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
 ) -> tuple[Array, Array]:
     """Evaluate independent local increments before traversing the tree.
 
@@ -37,17 +37,17 @@ def eval_relative_motion(
         motion_traversal: Resolved steps and target indices.
         packed_params: Physical fields in one world.
         q: One configuration.
-        material_coordinates: Endpoints for the world.
+        reference_abscissas: Endpoints for the world.
 
     Returns:
         Parent relative poses in traversal order and a scalar validity flag.
     """
     steps = jnp.asarray(motion_traversal.steps, dtype=q.dtype)
     fixed = steps[:, traversal.POSE : traversal.COEFFICIENT_START].reshape(-1, 4, 4)
-    has_floating_base = q.shape[0] != len(motion_traversal.strain_basis.components)
-    values = q[1:] if has_floating_base else q
+    uses_quaternion_base = q.shape[0] != len(motion_traversal.strain_basis.components)
+    values = q[1:] if uses_quaternion_base else q
     links, valid = eval_link_motion(
-        motion_traversal, steps, packed_params, values, material_coordinates
+        motion_traversal, steps, packed_params, values, reference_abscissas
     )
     groups = motion_traversal.motion_groups
     # Keep the local exponentials compact through differentiation. Only
@@ -83,7 +83,7 @@ def eval_node_motion(
     motion_traversal: traversal.Traversal,
     packed_params: Array,
     q: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
 ) -> tuple[Array, Array]:
     """Compose relative increments in parent order.
 
@@ -91,13 +91,13 @@ def eval_node_motion(
         motion_traversal: Resolved steps and target indices.
         packed_params: Physical fields in one world.
         q: One configuration.
-        material_coordinates: Endpoints for the world.
+        reference_abscissas: Endpoints for the world.
 
     Returns:
         Homogeneous poses in traversal order and a scalar validity flag.
     """
     increments, valid = eval_relative_motion(
-        motion_traversal, packed_params, q, material_coordinates
+        motion_traversal, packed_params, q, reference_abscissas
     )
     parents = jnp.asarray(motion_traversal.steps[:, traversal.PARENT], dtype=int)
 
@@ -121,7 +121,7 @@ def eval_frame_motion(
     motion_traversal: traversal.Traversal,
     packed_params: Array,
     q: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
 ) -> tuple[Array, Array]:
     """Select the requested frames from the tree traversal.
 
@@ -129,13 +129,13 @@ def eval_frame_motion(
         motion_traversal: Resolved steps and target indices.
         packed_params: Physical fields in one world.
         q: One configuration.
-        material_coordinates: Material coordinates in this world.
+        reference_abscissas: Reference abscissas in this world.
 
     Returns:
         Homogeneous poses in site order and a scalar validity flag.
     """
     poses, valid = eval_node_motion(
-        motion_traversal, packed_params, q, material_coordinates
+        motion_traversal, packed_params, q, reference_abscissas
     )
     return poses[jnp.asarray(motion_traversal.targets)], valid
 
@@ -162,7 +162,7 @@ def sample_frames(
     motion_traversal: traversal.Traversal,
     packed_params: Array,
     q: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
     jacobian: bool,
 ) -> tuple[Array, Array]:
     """Evaluate one world of the kinematic query.
@@ -171,7 +171,7 @@ def sample_frames(
         motion_traversal: Shared traversal.
         packed_params: Physical values.
         q: Configuration.
-        material_coordinates: Frame coordinates.
+        reference_abscissas: Frame coordinates.
         jacobian: Request velocity maps instead of poses.
 
     Returns:
@@ -188,7 +188,7 @@ def sample_frames(
             Pose values with auxiliary transforms and validity.
         """
         result = eval_frame_motion(
-            motion_traversal, packed_params, configuration, material_coordinates
+            motion_traversal, packed_params, configuration, reference_abscissas
         )
         return result[0], result
 
@@ -199,6 +199,6 @@ def sample_frames(
             values = values @ configuration_rate_matrix(q)
     else:
         values, valid = eval_frame_motion(
-            motion_traversal, packed_params, q, material_coordinates
+            motion_traversal, packed_params, q, reference_abscissas
         )
     return values.reshape((*motion_traversal.sample_shape, *values.shape[1:])), valid

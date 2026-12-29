@@ -6,7 +6,7 @@ from .actuation.actuator_models import (
 )
 from .actuation.actuators import ActuatorSpec
 from .actuation.filters import FirstOrderFilter
-from .actuation.passive import ElasticTendon, JointImpedance
+from .actuation.passive import CoordinateImpedance, ElasticTendon
 from .actuation.transmissions import (
     Chamber,
     FixedTransmission,
@@ -58,6 +58,7 @@ __all__ = [
     "Chamber",
     "Closure",
     "Connection",
+    "CoordinateImpedance",
     "CoordinateSelection",
     "CrossSection",
     "CrossSectionProfile",
@@ -80,7 +81,6 @@ __all__ = [
     "MaterialProfile",
     "Joint",
     "JointEffort",
-    "JointImpedance",
     "JointLayout",
     "JointSpec",
     "StrainBasis",

@@ -12,7 +12,7 @@ from ...arrays import Parameters, State
 from ...integration.fixed import FixedStepIntegrator
 from ...mechanics import layout, traversal
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
-from ...mechanics.coupling import JointImpedanceModes
+from ...mechanics.coordinate_impedance import CoordinateImpedanceDecomposition
 from ...mechanics.queries import (
     DERIVED_MATRICES,
     EFFORT_QUERIES,
@@ -44,10 +44,10 @@ def _evaluate_world(
     q: Array,
     v: Array,
     generalized_operand: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
     block_schedule: BlockSchedule | None,
     dt: float,
-    joint_modes: JointImpedanceModes | None,
+    impedance_decomposition: CoordinateImpedanceDecomposition | None,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
@@ -59,10 +59,10 @@ def _evaluate_world(
         q: Generalized configuration of shape ``(nq,)``.
         v: Velocity of shape ``(nv,)``.
         generalized_operand: Prescribed force or acceleration.
-        material_coordinates: Endpoint coordinates for the current world.
+        reference_abscissas: Endpoint coordinates for the current world.
         block_schedule: Static block partition for recursive dynamics and inertia products.
         dt: Implicit interval in seconds or zero for ordinary queries.
-        joint_modes: Nonlocal joint loads, if present.
+        impedance_decomposition: Nonlocal joint loads, if present.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -82,7 +82,7 @@ def _evaluate_world(
             frame_traversal,
             packed_params,
             q,
-            material_coordinates,
+            reference_abscissas,
             query_name == "jacobian",
         )
         if indices is not None and query_name == "jacobian":
@@ -96,7 +96,7 @@ def _evaluate_world(
     ):
         assert dynamics_layout is not None
         result, valid = eval_dynamics_term(
-            dynamics_layout, query_name, packed_params, q, v, material_coordinates
+            dynamics_layout, query_name, packed_params, q, v, reference_abscissas
         )
     else:
         assert dynamics_layout is not None
@@ -109,9 +109,9 @@ def _evaluate_world(
                 v,
                 name=query_name,
                 generalized_input=generalized_operand,
-                material_coordinates=material_coordinates,
+                reference_abscissas=reference_abscissas,
                 dt=dt,
-                joint_modes=joint_modes,
+                impedance_decomposition=impedance_decomposition,
             )
         if query_name == "static_residual":
             v = jnp.zeros_like(v)
@@ -121,7 +121,7 @@ def _evaluate_world(
             packed_params,
             q,
             v,
-            material_coordinates,
+            reference_abscissas,
             dt=dt,
         )
         if query_name == "static_residual":
@@ -231,8 +231,8 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         else:
             motion_traversal = dynamics_layout.motion_traversal
         values = [params._leaves[k] for k in motion_traversal.fields]
-        material_coordinates = runtime._ops.array(
-            runtime, motion_traversal.material_coordinates
+        reference_abscissas = runtime._ops.array(
+            runtime, motion_traversal.reference_abscissas
         )
         varying_modes = len(motion_traversal.strain_basis.samples) > 1
         if varying_modes:
@@ -250,8 +250,8 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         )
 
         dt = implicit_integrator.dt if implicit_integrator else 0.0
-        joint_modes = (
-            implicit_integrator._joint_impedance_modes(model)
+        impedance_decomposition = (
+            implicit_integrator._impedance_decomposition(model)
             if implicit_integrator
             else None
         )
@@ -260,7 +260,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             q: Array,
             v: Array,
             world_input: Array,
-            world_material_coordinates: Array,
+            world_reference_abscissas: Array,
             *leaves: Array,
         ) -> tuple[_Result, Array]:
             """Pack the physical fields selected by the world map.
@@ -269,7 +269,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 q: One configuration vector.
                 v: One generalized velocity vector.
                 world_input: Applied load or acceleration for this world.
-                world_material_coordinates: Material coordinates in the current world.
+                world_reference_abscissas: Reference abscissas in the current world.
                 *leaves: Physical fields and attachment coordinates in model order.
 
             Returns:
@@ -294,10 +294,10 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                     local_dynamics_layout = replace(
                         dynamics_layout, motion_traversal=local_traversal
                     )
-            if joint_modes is not None:
+            if impedance_decomposition is not None:
                 local_dynamics_layout = replace(
                     local_dynamics_layout,
-                    joint_impedance=joint_modes.uncoupled_joint_impedance,
+                    coordinate_impedance=impedance_decomposition.local_coordinate_impedance,
                 )
             packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
             return _evaluate_world(
@@ -308,10 +308,10 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 q,
                 v,
                 world_input,
-                world_material_coordinates,
+                world_reference_abscissas,
                 block_schedule,
                 dt,
-                joint_modes,
+                impedance_decomposition,
             )
 
         result, code = map_worlds(
@@ -320,7 +320,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             state.q,
             state.v,
             generalized_operand,
-            material_coordinates,
+            reference_abscissas,
             *values,
         )
         return result, make_status(code, OPERATION_IDS[query_name])

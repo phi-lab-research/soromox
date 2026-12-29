@@ -39,7 +39,7 @@ class DynamicsWorkspace:
         compute_stiffness: Whether to assemble elastic stiffness terms.
         mass_sites: Quadrature and mass site descriptors in traversal order.
         joint_axes: Velocity indices and packed field offsets by joint axis.
-        joint_impedance: Preload, stiffness and damping coefficients.
+        coordinate_impedance: Preload, stiffness and damping coefficients.
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
         supports_planar_inertia: Whether planar projection preserves the complete system inertia.
@@ -62,7 +62,7 @@ class DynamicsWorkspace:
     compute_stiffness: bool
     mass_sites: wp.array2d[wp.float64]
     joint_axes: wp.array2d[int]
-    joint_impedance: wp.array2d[wp.float64]
+    coordinate_impedance: wp.array2d[wp.float64]
     terms: wp.array2d[wp.float64]
     recursive: bool
     supports_planar_inertia: bool
@@ -136,11 +136,11 @@ def joint_terms(
             )
             + packed_params[world, field + layout.DAMPING]
             * packed_params[world, configuration_offset + num_dofs + index]
-            - dynamics_workspace.joint_impedance[index, 0]
+            - dynamics_workspace.coordinate_impedance[index, 0]
         )
         for k in range(2 * num_dofs):
             effort += (
-                dynamics_workspace.joint_impedance[index, 1 + k]
+                dynamics_workspace.coordinate_impedance[index, 1 + k]
                 * packed_params[world, configuration_offset + k]
             )
         h = dynamics_workspace.dt
@@ -154,8 +154,10 @@ def joint_terms(
             )
             dynamics_workspace.terms[world, slot] += h * (damping + h * stiffness)
             for k in range(num_dofs):
-                stiffness = dynamics_workspace.joint_impedance[index, 1 + k]
-                damping = dynamics_workspace.joint_impedance[index, 1 + num_dofs + k]
+                stiffness = dynamics_workspace.coordinate_impedance[index, 1 + k]
+                damping = dynamics_workspace.coordinate_impedance[
+                    index, 1 + num_dofs + k
+                ]
                 effort += (
                     h
                     * stiffness

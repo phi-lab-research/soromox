@@ -7,13 +7,13 @@ from ..operands import map_worlds
 
 
 def sample_strain(
-    weights: Array, material_coordinates: Array, reference: Array, num_worlds: int
+    weights: Array, strain_coordinates: Array, reference: Array, num_worlds: int
 ) -> tuple[Array, Array]:
     """Evaluate the reference field and strain increment on a material grid.
 
     Args:
         weights: Shared or per-world basis rows in material axes.
-        material_coordinates: Generalized coordinates of the selected link.
+        strain_coordinates: Generalized coordinates of the selected link.
         reference: Intrinsic angular and translational strain.
         num_worlds: Rows in this model group.
 
@@ -24,7 +24,7 @@ def sample_strain(
         lambda basis, q, ref: basis @ q + ref,
         num_worlds,
         weights,
-        material_coordinates,
+        strain_coordinates,
         reference,
     )
     valid = jnp.isfinite(value.reshape(num_worlds, -1)).all(axis=1)

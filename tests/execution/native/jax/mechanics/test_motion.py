@@ -37,7 +37,7 @@ def test_shared_motion() -> None:
         packed_params = jnp.concatenate(
             [params._leaves[key][0].ravel() for key in motion_traversal.fields]
         )
-        material_coordinates = jnp.asarray(motion_traversal.material_coordinates[0])
+        reference_abscissas = jnp.asarray(motion_traversal.reference_abscissas[0])
         rng = np.random.default_rng(18)
         size = model.num_generalized_velocities
         q, v = jnp.asarray(rng.normal(0, 0.1, (2, size)))
@@ -54,7 +54,7 @@ def test_shared_motion() -> None:
                 World poses of all nodes.
             """
             return eval_node_motion(
-                motion_traversal, packed_params, x, material_coordinates
+                motion_traversal, packed_params, x, reference_abscissas
             )[0]
 
         def velocity(x: jax.Array) -> tuple[jax.Array, jax.Array]:
@@ -87,7 +87,7 @@ def test_shared_motion() -> None:
             packed_params,
             q,
             v,
-            material_coordinates,
+            reference_abscissas,
             velocity_directions,
             com,
         )
@@ -206,7 +206,7 @@ def test_grouped_motion(case: str) -> None:
         packed_params = jnp.concatenate(
             [params._leaves[key][0].ravel() for key in motion_traversal.fields]
         )
-        material_coordinates = jnp.asarray(motion_traversal.material_coordinates[0])
+        reference_abscissas = jnp.asarray(motion_traversal.reference_abscissas[0])
         q = jnp.linspace(0.1, 0.5, model.num_generalized_coordinates)
         tangent = jnp.cos(q)
 
@@ -214,7 +214,7 @@ def test_grouped_motion(case: str) -> None:
             eval_relative_motion,
             motion_traversal,
             packed_params,
-            material_coordinates=material_coordinates,
+            reference_abscissas=reference_abscissas,
         )
         _, derivative, valid = jax.jvp(motion, (q,), (tangent,), has_aux=True)
         assert valid
@@ -227,5 +227,5 @@ def test_grouped_motion(case: str) -> None:
             )
             invalid = packed_params.at[index + 1].set(0.1)
             assert not eval_relative_motion(
-                motion_traversal, invalid, q, material_coordinates
+                motion_traversal, invalid, q, reference_abscissas
             )[1]

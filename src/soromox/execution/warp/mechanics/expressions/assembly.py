@@ -55,15 +55,17 @@ def eval_joint_terms(
     Returns:
         Armature, passive effort, damping, preload and reference energy.
     """
-    passive_force = -dynamics_layout.joint_impedance[:, 0].astype(object)
+    passive_force = -dynamics_layout.coordinate_impedance[:, 0].astype(object)
     damping = np.zeros_like(v)
     coords = np.r_[q, v]
-    for i, j in zip(*np.nonzero(dynamics_layout.joint_impedance[:, 1:]), strict=True):
-        effort = dynamics_layout.joint_impedance[i, j + 1] * coords[j]
+    for i, j in zip(
+        *np.nonzero(dynamics_layout.coordinate_impedance[:, 1:]), strict=True
+    ):
+        effort = dynamics_layout.coordinate_impedance[i, j + 1] * coords[j]
         passive_force[i] += effort
         if j >= len(v):
             damping[i] += effort
-    preload = dynamics_layout.joint_impedance[:, 0].astype(object)
+    preload = dynamics_layout.coordinate_impedance[:, 0].astype(object)
     elastic_energy_offset = dynamics_layout.elastic_energy_offset
     joint_armature = np.zeros_like(v)
     for j, _, offset in dynamics_layout.joint_axes:

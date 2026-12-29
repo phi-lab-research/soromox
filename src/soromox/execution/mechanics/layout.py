@@ -6,7 +6,7 @@ import numpy as np
 
 from ... import model as sm
 from . import traversal
-from .coupling import assemble_joint_impedance
+from .coordinate_impedance import assemble_coordinate_impedance
 
 BODY, RECTANGLE, CIRCLE, ELLIPSE = range(4)
 # Site metadata, common to host and device.
@@ -57,7 +57,7 @@ class DynamicsLayout:
         motion_traversal: Motion traversal with a target at each mass site.
         mass_sites: Site geometry, quadrature weights and interpolation indices.
         joint_axes: Coordinate indices and parameter offsets of joint axes.
-        joint_impedance: Preload, stiffness and damping coefficients by velocity row.
+        coordinate_impedance: Preload, stiffness and damping coefficients by velocity row.
         elastic_energy_offset: Constant contribution to elastic energy in joules.
         rigid_site_ranges: Half-open site ranges reduced to rigid link inertias.
         supports_planar_inertia: Whether the whole mechanism admits planar inertia projection.
@@ -70,7 +70,7 @@ class DynamicsLayout:
     """One row per attached mass or quadrature point."""
     joint_axes: np.ndarray
     """Joint offsets in the packed physical fields."""
-    joint_impedance: np.ndarray
+    coordinate_impedance: np.ndarray
     """Linear passive effort coefficients."""
     elastic_energy_offset: float
     """Elastic energy offset in joules."""
@@ -193,11 +193,11 @@ def build_dynamics_layout(
         builder.finish(targets, sample_polynomials=sample_polynomials),
         np.asarray(mass_sites, float),
         np.array(joint_axes, np.int32).reshape(-1, 3),
-        assemble_joint_impedance(model),
+        assemble_coordinate_impedance(model),
         sum(
             0.5 * np.asarray(x.rest) @ np.asarray(x.stiffness) @ np.asarray(x.rest)
             for x in model.spec.passive_elements
-            if isinstance(x, sm.JointImpedance)
+            if isinstance(x, sm.CoordinateImpedance)
         ),
         tuple(groups),
         bool(

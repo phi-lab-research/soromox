@@ -17,7 +17,7 @@ def eval_dynamics_term(
     packed_params: Array,
     q: Array,
     v: Array,
-    material_coordinates: Array,
+    reference_abscissas: Array,
 ) -> tuple[Array, Array]:
     """Evaluate one system matrix, passive force component or energy.
 
@@ -27,7 +27,7 @@ def eval_dynamics_term(
         packed_params: Packed physical inputs for one world.
         q: Configuration in storage order.
         v: Generalized velocities.
-        material_coordinates: Material coordinates in this world.
+        reference_abscissas: Reference abscissas in this world.
 
     Returns:
         Matrix or force in velocity order or scalar energy, and a validity flag.
@@ -37,9 +37,7 @@ def eval_dynamics_term(
     """
 
     if name in ENERGIES:
-        return assemble(
-            dynamics_layout, name, packed_params, q, v, material_coordinates
-        )
+        return assemble(dynamics_layout, name, packed_params, q, v, reference_abscissas)
 
     def effort(x: Array, speed: Array) -> tuple[Array, Array]:
         """Read a force with its physical checks.
@@ -53,7 +51,7 @@ def eval_dynamics_term(
         """
         key = "coriolis_force" if name == "coriolis_matrix" else "passive_force"
         terms, ok = assemble(
-            dynamics_layout, key, packed_params, x, speed, material_coordinates
+            dynamics_layout, key, packed_params, x, speed, reference_abscissas
         )
         return getattr(terms, key), ok
 

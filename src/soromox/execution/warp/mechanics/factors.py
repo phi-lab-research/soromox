@@ -6,7 +6,7 @@ from typing import Any
 import warp as wp
 
 from .. import commands as submit
-from .coupling import retain_coupling, solve_coupled_load_kernel
+from .coordinate_impedance import retain_impedance_factors, solve_impedance_load_kernel
 from .dense import solve_dense_load_kernel
 from .recursive import RecursiveFactors, solve_recursive_load_kernel
 from .workspace import _MechanicsBuffers
@@ -49,9 +49,11 @@ class DynamicsFactors:
             saved.boundary_vectors = wp.empty_like(group.factors.boundary_vectors)
             kernel = solve_recursive_load_kernel
             operands = [saved, wp.clone(group.motion_workspace.motion_columns)]
-            if group.joint_coupling is not None:
-                kernel = solve_coupled_load_kernel
-                operands.append(retain_coupling(group.joint_coupling.factors))
+            if group.impedance_workspace is not None:
+                kernel = solve_impedance_load_kernel
+                operands.append(
+                    retain_impedance_factors(group.impedance_workspace.factors)
+                )
         return cls(kernel, tuple(operands))
 
     def solve(self, generalized_load: wp.array, result: wp.array) -> None:

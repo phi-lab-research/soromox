@@ -46,8 +46,8 @@ def eval_relative_motion(
             motion[:2, 3] = q[1:3]
         elif kind == traversal.BACKBONE:
             length = packed[field]
-            end = motion_traversal.material_coordinates[0, i]
-            if row[traversal.METRIC]:
+            end = motion_traversal.reference_abscissas[0, i]
+            if row[traversal.IS_ABSOLUTE_ABSCISSA]:
                 end = end / length
             lo, hi = row[traversal.LOWER], row[traversal.UPPER]
             span = positive(end - lo) - positive(end - hi)
