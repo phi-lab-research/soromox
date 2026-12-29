@@ -66,7 +66,7 @@ passive = spec.with_actuators().with_passive_elements(spring)
 
 ## Couple two joints with springs
 
-`CoordinateImpedance` currently accepts scalar joint motions. The order
+`CoordinateImpedance` couples scalar joint coordinates. The order
 of `coordinates` determines the order of the rest positions and the rows
 and columns of both matrices. Set the elasticity of a deformable link
 through its material and cross section.

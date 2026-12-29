@@ -42,10 +42,9 @@ def _matrix(values: _Matrix, size: int, name: str) -> _Matrix:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CoordinateImpedance:
-    """Apply linear spring and damping forces to ordered internal coordinates.
+    """Apply linear spring and damping forces to scalar joint coordinates.
 
-    ModelSpec currently accepts scalar joint motions. Link elasticity is
-    determined by the material and cross section.
+    The material and cross section determine link elasticity.
 
     Args:
         name: Passive element name.
