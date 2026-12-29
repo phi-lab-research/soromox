@@ -327,6 +327,9 @@ def test_cpu_worker_limit(device: str) -> None:
     """
     model = rotor()
     if device != "cpu":
+        runtime = model.prepare(backend="warp", device=device, num_worlds=7)
+        assert runtime.num_threads is None
+        assert runtime._cpu_pool is None
         with pytest.raises(ValueError, match="num_threads"):
             model.prepare(backend="warp", device=device, num_threads=2)
         return
@@ -364,9 +367,13 @@ def test_cpu_world_ranges(solver: str) -> None:
     rng = np.random.default_rng(528)
     q = rng.normal(0, 0.01, (7, model.num_generalized_coordinates))
     v = rng.normal(0, 0.01, (7, model.num_generalized_velocities))
-    with patch.object(
-        commands, "world_commands", wraps=commands.world_commands
-    ) as bind:
+    # CPU ranges must stay on the selected device even when CUDA is the default.
+    with (
+        wp.ScopedDevice("cuda:0" if wp.is_cuda_available() else "cpu"),
+        patch.object(
+            commands, "cpu_world_commands", wraps=commands.cpu_world_commands
+        ) as bind,
+    ):
         for runtime in (serial, parallel):
             params = runtime.parameters()
             state = runtime.state(

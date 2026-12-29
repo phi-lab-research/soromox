@@ -107,7 +107,7 @@ def _use_stages(num_dofs: int, plan: traversal.Traversal) -> bool:
     )
 
 
-def _allocate_stages(
+def _allocate_cuda_dense_stages(
     num_worlds: int, num_dofs: int, plan: traversal.Traversal, device: Any
 ) -> _Stages:
     """Allocate all five passes' scratch once for a model group.
@@ -145,7 +145,7 @@ class _Branches:
     levels: tuple[tuple[int, int], ...]
 
 
-def _branches(parents: np.ndarray, device: Any) -> _Branches:
+def _allocate_cuda_branches(parents: np.ndarray, device: Any) -> _Branches:
     """Pack each unbranched stretch into a single thread's work.
 
     Args:
@@ -203,7 +203,7 @@ class _TreeStages:
     block_status_codes: wp.array
 
 
-def _allocate_tree_stages(
+def _allocate_cuda_tree_stages(
     plan: traversal.Traversal,
     schedule: BlockSchedule,
     rigid_sizes: np.ndarray,
@@ -217,7 +217,7 @@ def _allocate_tree_stages(
         schedule: Recursive block partition.
         rigid_sizes: Rigid group lengths, negative for aggregated members.
         num_worlds: Local batch size.
-        device: CUDA device.
+        device: CUDA device selected by the runtime for branch tables and scratch.
 
     Returns:
         Reusable branch descriptors and per-world scratch.
@@ -231,8 +231,8 @@ def _allocate_tree_stages(
     owned[sites[sites >= 0]] = True
     fixed_sites = np.flatnonzero((rigid_sizes > 0) | (~owned & (rigid_sizes == 0)))
     return _TreeStages(
-        _branches(parents, device),
-        _branches(schedule.blocks[:, 2], device),
+        _allocate_cuda_branches(parents, device),
+        _allocate_cuda_branches(schedule.blocks[:, 2], device),
         wp.array(prefixes, dtype=int, device=device),
         wp.array(fixed_sites.astype(np.int32), dtype=int, device=device),
         wp.empty((len(parents) - 1, num_worlds), dtype=int, device=device),
@@ -597,7 +597,7 @@ def allocate_workspace(
                         )
                     )
                 ):
-                    tree = _allocate_tree_stages(
+                    tree = _allocate_cuda_tree_stages(
                         plan, schedule, rigid_group_sizes, num_worlds, device
                     )
                 factors = allocate_recursive_factors(
@@ -650,7 +650,7 @@ def allocate_workspace(
             and not sites.rigid_groups
             and _use_stages(num_dofs, plan)
         ):
-            stages = _allocate_stages(num_worlds, num_dofs, plan, device)
+            stages = _allocate_cuda_dense_stages(num_worlds, num_dofs, plan, device)
         groups[model] = _Buffers(
             layout,
             bind_fields(runtime, layout.fields),

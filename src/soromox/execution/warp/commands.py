@@ -199,7 +199,9 @@ def cpu_workers(
     return count, ThreadPoolExecutor(count, thread_name_prefix="soromox")
 
 
-def _run_ranges(pool: ThreadPoolExecutor, commands: list[Callable]) -> None:
+def _run_cpu_world_ranges(
+    pool: ThreadPoolExecutor, commands: list[Callable[[], None]]
+) -> None:
     """Run disjoint native CPU launches and join before consuming their output.
 
     Args:
@@ -237,16 +239,15 @@ def execute(command: Callable[[], None]) -> None:
         batch[0].append(command)
 
 
-def world_commands(
+def cpu_world_commands(
     pool: ThreadPoolExecutor,
     num_threads: int,
     num_worlds: int,
     kernel: Any,
     inputs: list,
     outputs: list,
-    device: Any,
 ) -> Callable[[], None]:
-    """Bind a fused kernel to a partition of its local CPU rows.
+    """Bind a fused Warp kernel to disjoint ranges of worlds on the CPU.
 
     Args:
         pool: Runtime workers.
@@ -255,7 +256,6 @@ def world_commands(
         kernel: Fused kernel accepting the first local row as its first argument.
         inputs: Stable workspace descriptors and operation arguments.
         outputs: Per-world native result and diagnostic buffers.
-        device: Warp CPU device.
 
     Returns:
         A callable that completes every local range before returning.
@@ -270,10 +270,9 @@ def world_commands(
             dim=end - first,
             inputs=[first, *inputs],
             outputs=outputs,
-            device=device,
-            block_dim=32,
+            device="cpu",
             record_cmd=True,
         )
         commands.append(command.launch)
         first = end
-    return partial(_run_ranges, pool, commands)
+    return partial(_run_cpu_world_ranges, pool, commands)

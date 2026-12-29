@@ -75,8 +75,8 @@ def launch_pack_operands(
     )
 
 
-def _launch_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
-    """Submit the five forward dynamics passes on the caller's stream.
+def _launch_cuda_dense_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
+    """Submit the five dense forward dynamics passes on the caller's CUDA stream.
 
     Args:
         group: Bound descriptors, operands, stage storage and destinations.
@@ -131,7 +131,7 @@ def _launch_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
     )
 
 
-def _execute_tree(calls: list[Callable]) -> None:
+def _execute_cuda_tree(calls: list[Callable[[], None]]) -> None:
     """Replay a branch schedule on the current CUDA stream.
 
     Args:
@@ -144,8 +144,8 @@ def _execute_tree(calls: list[Callable]) -> None:
         launch()
 
 
-def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
-    """Submit branch kernels on the same stream as operand packing.
+def _launch_cuda_tree_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
+    """Submit recursive branch kernels on the CUDA stream used for operand packing.
 
     Args:
         group: One homogeneous group and its recursive workspace.
@@ -158,7 +158,7 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
     tree = group.tree
     assert tree is not None
     device = group.packed_params.device
-    worlds = len(group.layout.world_ids)
+    num_worlds = len(group.layout.world_ids)
     motion = [group.packed_params, offset, num_dofs, group.path]
     submit.launch(
         kernels.evaluate_increments_kernel,
@@ -169,7 +169,7 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
     )
     submit.launch(
         tree_kernels.initialize_tree_kernel,
-        dim=worlds,
+        dim=num_worlds,
         inputs=[
             *motion,
             group.dynamics,
@@ -183,7 +183,7 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
     for first_branch, count in tree.motion.levels:
         submit.launch(
             tree_kernels.compose_branches_kernel,
-            dim=(count, worlds),
+            dim=(count, num_worlds),
             inputs=[
                 group.path,
                 group.factors,
@@ -198,7 +198,7 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
     for first_branch, count in reversed(tree.blocks.levels):
         submit.launch(
             tree_kernels.eliminate_branches_kernel,
-            dim=(count, worlds),
+            dim=(count, num_worlds),
             inputs=[
                 *motion,
                 group.dynamics,
@@ -216,7 +216,7 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
     for first_branch, count in tree.blocks.levels[1:]:
         submit.launch(
             tree_kernels.recover_branches_kernel,
-            dim=(count, worlds),
+            dim=(count, num_worlds),
             inputs=[
                 group.factors,
                 group.path,
@@ -231,7 +231,7 @@ def _launch_tree(group: _Buffers, offset: int, num_dofs: int) -> None:
         )
     submit.launch(
         tree_kernels.finish_tree_kernel,
-        dim=worlds,
+        dim=num_worlds,
         inputs=[tree.block_status_codes, group.result, group.status_codes],
         device=device,
         block_dim=32,
@@ -339,15 +339,15 @@ def _launch_packed(
         return
     if group.tree is not None:
         if device.runtime.tape is not None:
-            _launch_tree(group, offset, num_dofs)
+            _launch_cuda_tree_stages(group, offset, num_dofs)
         else:
             if operation_id not in group.bound_commands:
                 with submit.prepare(submit.FieldTables()) as calls:
-                    _launch_tree(group, offset, num_dofs)
-                group.bound_commands[operation_id] = partial(_execute_tree, calls)
+                    _launch_cuda_tree_stages(group, offset, num_dofs)
+                group.bound_commands[operation_id] = partial(_execute_cuda_tree, calls)
             submit.execute(group.bound_commands[operation_id])
     elif group.stages is not None:
-        _launch_stages(group, offset, num_dofs)
+        _launch_cuda_dense_stages(group, offset, num_dofs)
     else:
         if group.dynamics is None:
             kernel = kernels.evaluate_frames_kernel
@@ -382,14 +382,13 @@ def _launch_packed(
             and device.runtime.tape is None
         ):
             if operation_id not in group.bound_commands:
-                group.bound_commands[operation_id] = submit.world_commands(
+                group.bound_commands[operation_id] = submit.cpu_world_commands(
                     runtime._cpu_pool,
                     runtime.num_threads,
                     num_worlds,
                     kernel,
                     inputs,
                     outputs,
-                    device,
                 )
             submit.execute(group.bound_commands[operation_id])
         else:
