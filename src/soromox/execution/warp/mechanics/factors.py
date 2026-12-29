@@ -44,6 +44,9 @@ def solve_columns_kernel(
         efforts: Scratch per load, world and nonlocal direction.
         loads: Generalized force rows per load and world.
         results: Independent acceleration destinations in the same order.
+
+    Returns:
+        None. Write the solved columns in place.
     """
     column, world = wp.tid()
     result = results[column]
@@ -117,6 +120,9 @@ class DynamicsFactors:
 
         Raises:
             ValueError: If dimensions, precision or device disagree.
+
+        Returns:
+            None. Write all response columns into result.
         """
         dense = columns = boundaries = efforts = None
         tree = RecursiveFactors()

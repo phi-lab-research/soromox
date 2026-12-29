@@ -170,6 +170,9 @@ def impedance_responses_cuda_kernel(
         factors: Immutable elimination factors.
         motion_columns: Local motion columns for every world.
         status_codes: Status of the free acceleration solve.
+
+    Returns:
+        None. Store responses and per-column diagnostics.
     """
     column, world = wp.tid()
     if status_codes[world] != 0:
@@ -374,6 +377,9 @@ def correct_impedance_load(
         factors: Impedance factors and private projected effort scratch.
         world: Local world row.
         result: Acceleration updated in place.
+
+    Returns:
+        None. Accumulate the coupled correction in place.
     """
     for i in range(factors.impedance_factor.shape[0]):
         value = wp.float64(0.0)
