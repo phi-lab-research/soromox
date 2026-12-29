@@ -18,3 +18,15 @@ def test_rotation() -> None:
         _, tangent = jax.jvp(so3.exp, (jnp.zeros(3),), (jnp.asarray(AXIS),))
         np.testing.assert_allclose(tangent, skew(AXIS))
         np.testing.assert_allclose(so3.vee(tangent), AXIS)
+
+
+def test_rotation_angle() -> None:
+    """Keep the angle and its derivative finite inside the regularized interval."""
+    with jax.enable_x64(True):
+        vectors = jnp.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.125], [0.0, 0.0, 0.5]])
+        angles, gradients = jax.vmap(
+            jax.value_and_grad(so3.rotation_angle), in_axes=(0, None)
+        )(vectors, 0.125)
+        np.testing.assert_array_equal(so3.rotation_angle(vectors[1, :, None]), 0.125)
+        np.testing.assert_array_equal(angles, [0.0, 0.0, 0.5])
+        np.testing.assert_array_equal(gradients, np.diag([0.0, 0.0, 1.0]))

@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -42,6 +43,65 @@ LEFT, RIGHT, END = range(3)
 FIXED, REVOLUTE, PRISMATIC, BACKBONE, PLANAR, FREE = range(6)
 
 
+@dataclass(frozen=True)
+class StrainGroup:
+    """Backbone intervals that share an integration rule and exponential.
+
+    Attributes:
+        indices: Row indices in the original traversal.
+        variable: Use two Gauss points for variable strain.
+        planar: Use the planar exponential in the local xy plane.
+    """
+
+    indices: np.ndarray
+    variable: bool
+    planar: bool
+
+
+@dataclass(frozen=True)
+class MotionGroups:
+    """Static row indices for evaluating increments by operation.
+
+    Attributes:
+        fixed: Constant poses and mounts for free and planar roots.
+        strain: Nonempty batches of backbone intervals.
+        joints: Scalar revolute and prismatic joint rows.
+        order: Gather from the concatenated batches back to traversal order.
+    """
+
+    fixed: np.ndarray
+    strain: tuple[StrainGroup, ...]
+    joints: np.ndarray
+    order: np.ndarray
+
+    @classmethod
+    def from_steps(cls, steps: np.ndarray) -> "MotionGroups":
+        """Partition a traversal by the operation performed at each node.
+
+        Args:
+            steps: Static traversal rows in parent order.
+
+        Returns:
+            Nonempty strain batches, scalar joints, and the remaining poses.
+            Free and planar roots start from their fixed mounting transforms.
+        """
+        kinds = steps[:, KIND]
+        fixed = np.flatnonzero(np.isin(kinds, (FIXED, PLANAR, FREE)))
+        joints = np.flatnonzero(np.isin(kinds, (REVOLUTE, PRISMATIC)))
+        strain = []
+        for variable in (False, True):
+            for planar in (True, False):
+                indices = np.flatnonzero(
+                    (kinds == BACKBONE)
+                    & (steps[:, IS_VARIABLE_STRAIN] == variable)
+                    & (steps[:, IS_PLANAR] == planar)
+                )
+                if len(indices):
+                    strain.append(StrainGroup(indices, variable, planar))
+        packed = np.concatenate((fixed, *(group.indices for group in strain), joints))
+        return cls(fixed, tuple(strain), joints, np.argsort(packed))
+
+
 @dataclass
 class Traversal:
     """Parent ordered increments and the nodes selected by one query.
@@ -59,6 +119,18 @@ class Traversal:
     strain_basis: StrainBasisTable
     dof_indices: np.ndarray | None = None
     """Model velocity indices of compact frame columns, or None for all columns."""
+
+    root_translations: tuple[int, ...] = ()
+    """Mount and joint increments translating the entire mechanism."""
+
+    @cached_property
+    def motion_groups(self) -> MotionGroups:
+        """Group the increments without duplicating tables for other backends.
+
+        Returns:
+            Static operation batches and their inverse permutation.
+        """
+        return MotionGroups.from_steps(self.steps)
 
     def compact(self) -> "Traversal":
         """Restrict frame evaluation to coordinates affecting at least one sample.
@@ -381,12 +453,19 @@ class Builder:
                 )
         return parent
 
-    def finish(self, targets: list[int], shape: tuple[int, ...] = ()) -> Traversal:
+    def finish(
+        self,
+        targets: list[int],
+        shape: tuple[int, ...] = (),
+        *,
+        sample_polynomials: bool = False,
+    ) -> Traversal:
         """Freeze numeric tables for a backend binding.
 
         Args:
             targets: Selected nodes in output order.
             shape: Frame sample axes after the world axis.
+            sample_polynomials: Reuse polynomial values at shared, fixed sites.
 
         Returns:
             Packed steps, field keys and requested output nodes.
@@ -404,13 +483,21 @@ class Builder:
         steps = np.pad(steps, ((0, 0), (0, 4)))
         steps[:, COEFFICIENT_START] = -1
         steps[:, SAMPLE_START] = -1
+        shared = None
+        if sample_polynomials and np.all(coordinates == coordinates[:1]):
+            shared = steps[:, METRIC] == 0
         for field, layout in self.strain_bases.items():
             selected = (steps[:, KIND] == BACKBONE) & (steps[:, FIELD] == field)
             steps[selected, NORMALIZE] = layout.basis.normalize_rotation
             if isinstance(layout, PolynomialBasisLayout):
                 steps[selected, DEGREE] = layout.basis.order
                 steps[selected, COEFFICIENT_START] = offsets.get(layout.basis, -1)
-            elif np.any(selected):
+                if shared is None or layout.basis.order == 0:
+                    continue
+                # Metric abscissas move when lengths change. Distinct per-world
+                # endpoints also keep the recurrence to bound table storage.
+                selected &= shared
+            if np.any(selected):
                 block = _sample_intervals(
                     layout, steps[selected], coordinates[:, selected]
                 )
@@ -428,6 +515,10 @@ class Builder:
             if samples
             else np.empty((1, 0, 3))
         )
+        before, after = self.anchors.get(0, (0, 0))
+        translations = (before,) if before else ()
+        if steps[after, KIND] in (FREE, PLANAR, PRISMATIC):
+            translations += (after,)
         return Traversal(
             tuple(self.fields),
             self.width,
@@ -436,13 +527,14 @@ class Builder:
             np.array(targets, np.int32),
             shape,
             StrainBasisTable(self.components, coefficients, table),
+            root_translations=translations,
         )
 
 
 def _sample_intervals(
     layout: StrainBasisLayout, steps: np.ndarray, coordinates: np.ndarray
 ) -> np.ndarray:
-    """Tabulate custom modes at both Magnus samples and the material site.
+    """Tabulate strain modes at both Magnus samples and the material site.
 
     Args:
         layout: Column order and sampling rule for the selected link.

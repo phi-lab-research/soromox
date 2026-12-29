@@ -1,6 +1,7 @@
 """Sampled and polynomial fields in cell coordinates."""
 
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
@@ -25,8 +26,95 @@ def eval_strain_basis(
     Returns:
         Array of shape (steps, 6, nv) in angular then linear order.
     """
-    x = 2 * (fraction * steps[:, traversal.CELLS] - steps[:, traversal.CELL]) - 1
     columns = jnp.arange(len(plan.strain_basis.components))
+    components = jnp.asarray(plan.strain_basis.components)
+    values = _mode_values(plan, steps, fraction, params, slot, columns, components)
+    mask = (columns >= steps[:, traversal.START, None]) & (
+        columns < steps[:, traversal.STOP, None]
+    )
+    axes = jnp.arange(6)[:, None] == components
+    return jnp.where(mask[:, None, :] & axes, values[:, None, :], 0.0)
+
+
+def eval_strain_delta(
+    plan: traversal.Traversal,
+    rows: np.ndarray,
+    fraction: Array,
+    params: Array,
+    q: Array,
+    slot: int,
+) -> Array:
+    """Contract only the active strain modes at each material point.
+
+    Args:
+        plan: Static basis tables.
+        rows: Backbone intervals in sampling order.
+        fraction: Normalized coordinates within the links.
+        params: Physical parameters of this world.
+        q: Coordinates in velocity order.
+        slot: Sampling location within the integration interval.
+
+    Returns:
+        Six strain variations per interval, without the reference strain.
+    """
+    starts = rows[:, traversal.START].astype(int)
+    widths = rows[:, traversal.STOP].astype(int) - starts
+    width = int(widths.max())
+    if not width:
+        return jnp.zeros((len(rows), 6), dtype=q.dtype)
+    active = np.arange(width) < widths[:, None]
+    columns = np.where(active, starts[:, None] + np.arange(width), 0)
+    components = np.where(active, plan.strain_basis.components[columns], -1)
+    weights = _mode_values(
+        plan,
+        jnp.asarray(rows, dtype=q.dtype),
+        fraction,
+        params,
+        slot,
+        columns,
+        components,
+    )
+    values = weights * q[columns]
+    if np.all(components == components[:1]):
+        # Homogeneous cells have the same compact component slices at every site.
+        zero = jnp.zeros_like(fraction)
+        return jnp.stack(
+            [
+                values[:, np.flatnonzero(components[0] == axis)].sum(axis=1)
+                if axis in components[0]
+                else zero
+                for axis in range(6)
+            ],
+            axis=1,
+        )
+    selector = np.arange(6)[:, None] == components[:, None, :]
+    return jnp.sum(jnp.where(selector, values[:, None, :], 0), axis=-1)
+
+
+def _mode_values(
+    plan: traversal.Traversal,
+    steps: Array,
+    fraction: Array,
+    params: Array,
+    slot: int,
+    columns: Array | np.ndarray,
+    components: Array | np.ndarray,
+) -> Array:
+    """Evaluate scalar modes for a dense or interval-local column map.
+
+    Args:
+        plan: Packed polynomial and sampled basis tables.
+        steps: Selected motion increments.
+        fraction: Normalized coordinate of each sample.
+        params: Packed physical fields.
+        slot: Left, right or endpoint sample.
+        columns: Shared indices or one row of local indices per step.
+        components: Strain component corresponding to each index.
+
+    Returns:
+        One scalar coefficient per sample and requested column.
+    """
+    x = 2 * (fraction * steps[:, traversal.CELLS] - steps[:, traversal.CELL]) - 1
     degrees = (columns - steps[:, traversal.START, None].astype(int)) % (
         1 + steps[:, traversal.DEGREE, None].astype(int)
     )
@@ -58,12 +146,8 @@ def eval_strain_basis(
         )
     if plan.steps[:, traversal.NORMALIZE].any():
         length = params[steps[:, traversal.FIELD].astype(int)]
-        angular = jnp.asarray(plan.strain_basis.components) < 3
+        angular = components < 3
         values = values / jnp.where(
             (steps[:, traversal.NORMALIZE, None] > 0) & angular, length[:, None], 1
         )
-    mask = (columns >= steps[:, traversal.START, None]) & (
-        columns < steps[:, traversal.STOP, None]
-    )
-    axes = jnp.arange(6)[:, None] == jnp.asarray(plan.strain_basis.components)
-    return jnp.where(mask[:, None, :] & axes, values[:, None, :], 0.0)
+    return values

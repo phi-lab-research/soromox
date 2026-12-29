@@ -1,11 +1,13 @@
 """Partition tree motion into independently eliminable coordinate blocks."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 
 from ..queries import UnsupportedQueryError
 from . import traversal
+from .scheduling import LevelSchedule
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,18 @@ class BlockSchedule:
     sources: np.ndarray
     prefixes: np.ndarray
     width: int
+
+    @cached_property
+    def levels(self) -> LevelSchedule | None:
+        """Prepare level runs only for branching block layouts.
+
+        Returns:
+            Shared indexing for the inward and outward passes, or None for a chain.
+        """
+        parents = self.blocks[:, 2]
+        if np.array_equal(parents, np.arange(len(parents)) - 1):
+            return None
+        return LevelSchedule.from_parents(parents)
 
 
 def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:

@@ -1024,3 +1024,51 @@ def check_nested_tree(prepare: Prepare, host: ToHost) -> None:
     np.testing.assert_allclose(
         host(result.continuation.state.q), 3 * dt**2 * acceleration, atol=1e-13
     )
+
+
+def check_branch_failures(prepare: Prepare, host: ToHost) -> None:
+    """Isolate a singular leaf and an invalid material in a batch of trees.
+
+    Args:
+        prepare: Bind three worlds with recursive dynamics.
+        host: Convert a native array to NumPy.
+
+    Returns:
+        None. Check failure codes, masking and recovery with edited inputs.
+    """
+    trunk, left, right, tip = [
+        uniform_rod(name, 0.12) for name in ("trunk", "left", "right", "tip")
+    ]
+    spec = sm.ModelSpec(trunk, gravity=(0, -9.81, 0))
+    fork = trunk.frame(fraction=0.65)
+    spec = spec.attach(left, parent=fork).attach(right, parent=fork)
+    spec = spec.attach(tip, parent=left.tip)
+    bend = sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    model = spec.build(
+        spatial_discretization={
+            trunk: sm.GVS.legendre(order=1, strain_components=("kappa_y", "kappa_z")),
+            left: sm.GVS.rigid(),
+            tip: bend,
+            right: bend,
+        }
+    )
+    run = prepare(model)
+    params = (
+        run.parameters()
+        .at[trunk]
+        .set(length=run.import_arrays(np.array([0.12, 0.13, 0.14])))
+    )
+    state = run.state(params)
+    edited = params.at[right].set(
+        density=run.import_arrays(np.array([1000.0, 0.0, -1.0]))
+    )
+    failed, status = run.forward_dynamics(edited, state, errors="return")
+    np.testing.assert_array_equal(
+        host(status.code), [0, StatusCode.SINGULAR, StatusCode.INVALID_INPUT]
+    )
+    assert np.isfinite(host(failed)[0]).all()
+    assert np.isnan(host(failed)[1:]).all()
+    acceleration = run.forward_dynamics(params, state)
+    np.testing.assert_allclose(
+        host(run.inverse_dynamics(params, state, acceleration)), 0, atol=1e-10
+    )

@@ -128,7 +128,12 @@ def test_fused_evaluation(device: str, name: str) -> None:
     """
     arm = compliant_arm().build()
     rod = filtered_flexor().build(spatial_discretization=sm.GVS.legendre(order=0))
-    run = ModelRuntime.from_models([arm, rod, arm], backend="warp", device=device)
+    run = ModelRuntime.from_models(
+        [arm, rod, arm],
+        backend="warp",
+        device=device,
+        num_threads=1 if device == "cpu" else None,
+    )
     params = run.parameters()
     state = run.state(params)
     work = api.allocate_workspace(run, name, fused=name == "forward_dynamics")

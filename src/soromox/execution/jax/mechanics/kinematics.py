@@ -2,7 +2,6 @@
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
@@ -11,6 +10,19 @@ from ..math.rotations import quaternion_to_rotation_matrix
 from .configuration import configuration_rate_matrix
 from .joints import eval_joint_motion
 from .links import eval_link_motion
+
+
+def _planar_increments(xi: Array) -> tuple[Array, Array]:
+    """Exponentiate planar strains and check the omitted components.
+
+    Args:
+        xi: Six exponential coordinates per backbone interval.
+
+    Returns:
+        Embedded poses and a flag indicating that all motions lie in the xy plane.
+    """
+    valid = jnp.all(xi[:, jnp.array([0, 1, 5])] == 0.0)
+    return jax.vmap(se2.exp)(xi[:, 2:5]), valid
 
 
 def eval_relative_motion(
@@ -31,26 +43,22 @@ def eval_relative_motion(
     fixed = steps[:, traversal.POSE : traversal.COEFFICIENT_START].reshape(-1, 4, 4)
     free = q.shape[0] != len(plan.strain_basis.components)
     values = q[1:] if free else q
-    joint = eval_joint_motion(steps, params, values)
-    link, valid = eval_link_motion(plan, steps, params, values, coordinates)
-    xi = joint + link
-    planar_indices = np.flatnonzero(plan.steps[:, traversal.IS_PLANAR])
-    spatial_indices = np.flatnonzero(
-        (plan.steps[:, traversal.IS_PLANAR] == 0)
-        & np.isin(
-            plan.steps[:, traversal.KIND],
-            (traversal.PRISMATIC, traversal.REVOLUTE, traversal.BACKBONE),
-        )
-    )
-    increments = fixed
-    if len(spatial_indices):
-        increments = increments.at[spatial_indices].set(
-            jax.vmap(se3.exp)(xi[spatial_indices])
-        )
-    if len(planar_indices):
-        local = xi[planar_indices]
-        valid &= jnp.all(local[:, jnp.array([0, 1, 5])] == 0.0)
-        increments = increments.at[planar_indices].set(jax.vmap(se2.exp)(local[:, 2:5]))
+    links, valid = eval_link_motion(plan, steps, params, values, coordinates)
+    groups = plan.motion_groups
+    # Keep the local exponentials compact through differentiation. Only
+    # the final poses need to be in parent order for tree propagation.
+    parts = [fixed[groups.fixed]]
+    for group, xi in zip(groups.strain, links, strict=True):
+        if group.planar:
+            poses, planar_valid = _planar_increments(xi)
+            valid &= planar_valid
+            parts.append(poses)
+        else:
+            parts.append(jax.vmap(se3.exp)(xi))
+    if len(groups.joints):
+        joint = eval_joint_motion(steps[groups.joints], params, values)
+        parts.append(jax.vmap(se3.exp)(joint))
+    increments = jnp.concatenate(parts)[groups.order]
     for i in range(1, min(len(plan.steps), 3)):
         kind = plan.steps[i, traversal.KIND]
         if kind == traversal.FREE:
@@ -127,8 +135,11 @@ def point_jacobians(poses: Array, derivatives: Array) -> Array:
     Returns:
         World angular and point velocity columns of shape (sites, 6, nv).
     """
-    spin = jnp.einsum("sikn,sjk->sijn", derivatives[:, :3, :3], poses[:, :3, :3])
-    angular = spin[:, [2, 0, 1], [1, 2, 0], :]
+    # Only the three off-diagonal entries of each skew matrix are needed.
+    angular = jnp.sum(
+        derivatives[:, [2, 0, 1], :3, :] * poses[:, [1, 2, 0], :3, None],
+        axis=2,
+    )
     return jnp.concatenate((angular, derivatives[:, :3, 3]), axis=1)
 
 

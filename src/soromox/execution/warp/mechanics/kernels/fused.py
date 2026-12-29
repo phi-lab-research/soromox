@@ -150,6 +150,7 @@ def cast_output_kernel(
 
 @wp.kernel
 def evaluate_frames_kernel(
+    first_world: int,
     path: Path,
     packed_params: wp.array2d[wp.float64],
     offset: int,
@@ -162,6 +163,7 @@ def evaluate_frames_kernel(
     """Write poses or Jacobians for each requested node.
 
     Args:
+        first_world: First packed row assigned to this launch.
         path: Resolved increments and scratch.
         packed_params: Physical and state inputs.
         offset: Configuration start.
@@ -174,7 +176,7 @@ def evaluate_frames_kernel(
     Returns:
         None. Store results and flag invalid worlds.
     """
-    world = wp.tid()
+    world = first_world + wp.tid()
     num_active_dofs = path.strain_basis.components.shape[0]
     valid = eval_frame_motion(
         path, packed_params, world, offset, num_active_dofs, compute_columns, False
@@ -215,6 +217,7 @@ def evaluate_frames_kernel(
 
 @wp.kernel
 def evaluate_mechanics_kernel(
+    first_world: int,
     packed_params: wp.array2d[wp.float64],
     offset: int,
     num_dofs: int,
@@ -227,6 +230,7 @@ def evaluate_mechanics_kernel(
     """Traverse, assemble and optionally solve one independent system per thread.
 
     Args:
+        first_world: First packed row assigned to this launch.
         packed_params: World rows with physical fields, state and input.
         offset: First configuration column.
         num_dofs: Generalized velocity width.
@@ -239,7 +243,7 @@ def evaluate_mechanics_kernel(
     Returns:
         None. Write the requested terms or solve and mask failed worlds.
     """
-    world = wp.tid()
+    world = first_world + wp.tid()
     combined = (
         operation_id == _DYNAMICS_TERMS  # noqa: SIM109 - Warp requires scalar comparisons.
         or operation_id == _FORWARD_DYNAMICS

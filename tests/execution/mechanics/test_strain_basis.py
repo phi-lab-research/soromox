@@ -104,3 +104,26 @@ def test_cell_boundaries() -> None:
     np.testing.assert_array_equal(
         weights[0, :, 3], [[1, -1, 0, 0], [0, 0, 1, -1], [0, 0, 1, 1]]
     )
+
+
+def test_shared_polynomial_samples() -> None:
+    """Tabulate shared fractional sites and keep length dependent sites dynamic."""
+    spec = filtered_flexor().with_actuators()
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+    builder = traversal.Builder(model, 5)
+    tip = builder.frame(spec.root.tip)
+    metric = builder.frame(spec.root.frame(s=0.04))
+    path = builder.finish([tip, metric], sample_polynomials=True)
+    steps = path.steps
+    active = steps[:, traversal.KIND] == traversal.BACKBONE
+    fixed = active & (steps[:, traversal.METRIC] == 0)
+    dynamic = active & ~fixed
+    assert fixed.any() and dynamic.any()
+    assert np.all(steps[dynamic, traversal.SAMPLE_START] == -1)
+    starts = steps[fixed, traversal.SAMPLE_START].astype(int)
+    assert np.all(starts >= 0)
+    assert path.strain_basis.samples.shape == (1, 2 * len(starts), 3)
+    values = path.strain_basis.samples[0, starts + 1, traversal.END]
+    np.testing.assert_allclose(values, 2 * steps[fixed, traversal.UPPER] - 1)

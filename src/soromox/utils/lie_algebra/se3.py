@@ -19,9 +19,7 @@ from jax import Array
 
 from soromox.autodiff import strict_singularities_enabled
 from soromox.execution.jax.math.lie_algebra.se3 import exp
-from soromox.execution.jax.math.lie_algebra.so3 import (
-    _rotation_magnitude,
-)
+from soromox.execution.jax.math.lie_algebra.so3 import rotation_angle
 
 from .. import _matrix_polynomials
 from . import so3
@@ -244,7 +242,7 @@ def _rotational_strain_magnitude(xi: Array, eps: float | Array) -> Array:
     Returns:
         Scalar array containing the regularized rotational magnitude.
     """
-    return _rotation_magnitude(xi[:3], eps)
+    return rotation_angle(xi[:3], eps)
 
 
 def hat(xi: Array) -> Array:
@@ -301,7 +299,7 @@ def log(g: Array, eps: float | Array) -> Array:
 
     omega = so3.log(R, eps=eps).reshape((3, 1))
     omega_hat = so3.skew(omega)
-    theta = _rotation_magnitude(omega.reshape(-1), eps)
+    theta = rotation_angle(omega, eps)
     B = inverse_left_jacobian_quadratic_coefficient(theta)
     omega_sq = omega_hat @ omega_hat
     V_inv = jnp.eye(3, dtype=R.dtype) - 0.5 * omega_hat + B * omega_sq

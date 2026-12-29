@@ -9,20 +9,21 @@ from .jacobian_coefficients import (
 )
 
 
-def _rotation_magnitude(omega: Array, eps: float | Array) -> Array:
-    """Return a differentiability-aware norm of a rotation vector.
+def rotation_angle(omega: Array, eps: float | Array = 1e-10) -> Array:
+    """Return the rotation angle with a finite derivative at zero.
 
-    The helper returns ``norm(omega)`` outside the ``eps`` ball and exact zero
+    The function returns ``norm(omega)`` outside the ``eps`` ball and exact zero
     inside it. This avoids evaluating ``sqrt(dot(omega, omega))`` at the origin
     in branches that are meant to use small-angle series expansions.
 
     Args:
-        omega: Rotation vector with shape ``(3,)``.
-        eps: Small nonnegative scalar threshold.
+        omega: Rotation vector with shape ``(3,)`` or ``(3, 1)``.
+        eps: Nonnegative threshold in radians.
 
     Returns:
-        Scalar array containing the regularized rotation angle.
+        Regularized rotation angle in radians.
     """
+    omega = jnp.asarray(omega).reshape(-1)
     theta_sq = jnp.dot(omega, omega)
     eps_arr = jnp.asarray(eps, dtype=omega.dtype)
     small = theta_sq <= eps_arr**2
@@ -91,30 +92,20 @@ def exp(omega: Array, eps: float | Array = 1e-10) -> Array:
         omega: Rotation vector with shape ``(3,)`` or ``(3, 1)``. Its direction
             is the rotation axis and its Euclidean norm is the angle in
             radians.
-        eps: Small nonnegative scalar threshold. If ``norm(omega) <= eps``,
+        eps: Nonnegative threshold in radians. If ``norm(omega) <= eps``,
             the small-angle series branch is used.
 
     Returns:
         Rotation matrix with shape ``(3, 3)``.
     """
     omega = jnp.asarray(omega).reshape(-1)
-    theta = _rotation_magnitude(omega, eps)
-    omega_hat = skew(omega)
-    return _exp_from_skew(omega_hat, theta, eps)
-
-
-def _exp_from_skew(omega_hat: Array, theta: Array, eps: float | Array) -> Array:
-    """Evaluate Rodrigues' formula from a precomputed skew matrix and angle.
-
-    Args:
-        omega_hat: Skew matrix of the rotation vector.
-        theta: Rotation magnitude in radians.
-        eps: Minimum threshold for the series expansion.
-
-    Returns:
-        Rotation matrix with shape ``(3, 3)``.
-    """
-    omega_hat_sq = omega_hat @ omega_hat
+    theta = rotation_angle(omega, eps)
     sinc = sine_over_angle(theta, eps)
     cosc = one_minus_cosine_over_angle_squared(theta, eps)
-    return jnp.eye(3, dtype=omega_hat.dtype) + sinc * omega_hat + cosc * omega_hat_sq
+    # Use the actual squared norm even inside the regularization interval.
+    identity = jnp.eye(3, dtype=omega.dtype)
+    return (
+        (1 - cosc * jnp.sum(omega * omega)) * identity
+        + sinc * skew(omega)
+        + cosc * jnp.outer(omega, omega)
+    )

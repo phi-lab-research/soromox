@@ -20,6 +20,23 @@ Omit the device for the library default. Use `cuda:0` for the first GPU.
 The default precision is `float32`. Enable `jax_enable_x64` in JAX before
 requesting `dtype="float64"`.
 
+On Warp CPU, `model.prepare(..., num_threads=8)` limits parallel execution
+to eight workers. The same option is available on `ModelRuntime.from_models`.
+By default, Warp mechanics uses the CPUs available to the process, up to
+one worker per world. Read the effective limit from `run.num_threads`.
+Set `num_threads=1` to run inline, for example when the application already
+runs simulations in parallel. Omit the option on JAX and CUDA.
+
+Forward dynamics with either solver, inverse dynamics, inertia products and
+frame queries split independent worlds among workers. Steps and rollouts
+reuse the same workers. Each world advances in time order.
+
+JAX batches worlds with `vmap`. XLA schedules the compiled computation on
+CPU. To limit the CPUs available to JAX on Linux, set the process affinity
+before startup, for example with `taskset -c 0-7 python simulate.py` on a
+machine where CPUs 0 through 7 are available. This applies to the whole
+process. `JAX_NUM_CPU_DEVICES` sets the number of logical devices.
+
 Use `run.explain("forward_kinematics")` to inspect support and
 `run.query("forward_kinematics")` to obtain the operation. A cached query accepts
 the same arguments as the corresponding runtime method. For example,

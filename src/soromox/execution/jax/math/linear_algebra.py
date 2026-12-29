@@ -165,3 +165,16 @@ def solve_with_factors(
         return value, tangent
 
     return implicit(blocks, transport, loads)
+
+
+def small_matrix_product(left: Array, right: Array) -> Array:
+    """Contract small spatial matrices in the surrounding elementwise computation.
+
+    Args:
+        left: Matrix with shape (..., m, k).
+        right: Matrix with shape (..., k, n) and broadcastable leading axes.
+
+    Returns:
+        Matrix product with shape (..., m, n).
+    """
+    return jnp.sum(left[..., None] * right[..., None, :, :], axis=-2)

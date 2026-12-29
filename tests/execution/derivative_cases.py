@@ -179,11 +179,12 @@ def check_forward_dynamics_derivatives(
     params = run.parameters()
     lengths = np.array([0.15, 0.23])
     p = params.at[link].set(length=array(lengths))
-    q = host(
-        run.retract_configuration(run.state(p).q, array(rng.normal(0, 0.1, shape)))
+    configuration = run.retract_configuration(
+        run.state(p).q, array(rng.normal(0, 0.1, shape))
     )
     v = rng.normal(0, 0.2, shape)
-    x = run.state(p, q=array(q), v=array(v))
+    x = run.state(p, q=configuration, v=array(v))
+    q = host(configuration)
     dq = rng.normal(0, 0.05, q.shape)
     dv = rng.normal(0, 0.1, shape)
     dl = np.array([0.02, -0.03])

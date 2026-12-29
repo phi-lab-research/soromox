@@ -1,5 +1,7 @@
 """Validate and launch mechanical queries in Warp model groups."""
 
+from collections.abc import Callable
+from functools import partial
 from math import prod
 from threading import local
 from typing import Any
@@ -18,6 +20,7 @@ from .. import groups as batches
 from ..status import WarpStatus
 from . import kernels, recursive
 from .dynamics_terms import evaluate_dynamics_term_kernel
+from .kernels import tree as tree_kernels
 from .strain import evaluate_strain_kernel
 from .workspace import (
     Workspace,
@@ -72,8 +75,8 @@ def launch_pack_operands(
     )
 
 
-def _launch_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
-    """Submit the five forward dynamics passes on the caller's stream.
+def _launch_cuda_dense_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
+    """Submit the five dense forward dynamics passes on the caller's CUDA stream.
 
     Args:
         group: Bound descriptors, operands, stage storage and destinations.
@@ -128,6 +131,113 @@ def _launch_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
     )
 
 
+def _execute_cuda_tree(calls: list[Callable[[], None]]) -> None:
+    """Replay a branch schedule on the current CUDA stream.
+
+    Args:
+        calls: Native commands bound to the same workspace.
+
+    Returns:
+        None. Submit the commands in dependency order.
+    """
+    for launch in calls:
+        launch()
+
+
+def _launch_cuda_tree_stages(group: _Buffers, offset: int, num_dofs: int) -> None:
+    """Submit recursive branch kernels on the CUDA stream used for operand packing.
+
+    Args:
+        group: One homogeneous group and its recursive workspace.
+        offset: Velocity-aligned configuration start.
+        num_dofs: Generalized velocity width.
+
+    Returns:
+        None. Write accelerations, status and reusable factors.
+    """
+    tree = group.tree
+    assert tree is not None
+    device = group.packed_params.device
+    num_worlds = len(group.layout.world_ids)
+    motion = [group.packed_params, offset, num_dofs, group.path]
+    submit.launch(
+        kernels.evaluate_increments_kernel,
+        dim=tree.valid.shape,
+        inputs=[*motion, tree.valid],
+        device=device,
+        block_dim=32,
+    )
+    submit.launch(
+        tree_kernels.initialize_tree_kernel,
+        dim=num_worlds,
+        inputs=[
+            *motion,
+            group.dynamics,
+            tree.valid,
+            tree.fixed_sites,
+            group.status_codes,
+        ],
+        device=device,
+        block_dim=32,
+    )
+    for first_branch, count in tree.motion.levels:
+        submit.launch(
+            tree_kernels.compose_branches_kernel,
+            dim=(count, num_worlds),
+            inputs=[
+                group.path,
+                group.factors,
+                tree.prefixes,
+                tree.motion.nodes,
+                tree.motion.ranges,
+                first_branch,
+            ],
+            device=device,
+            block_dim=32,
+        )
+    for first_branch, count in reversed(tree.blocks.levels):
+        submit.launch(
+            tree_kernels.eliminate_branches_kernel,
+            dim=(count, num_worlds),
+            inputs=[
+                *motion,
+                group.dynamics,
+                group.factors,
+                tree.blocks.nodes,
+                tree.blocks.ranges,
+                first_branch,
+                group.result,
+                tree.block_status_codes,
+            ],
+            device=device,
+            block_dim=32,
+        )
+    # Root branches substitute immediately in the elimination kernel.
+    for first_branch, count in tree.blocks.levels[1:]:
+        submit.launch(
+            tree_kernels.recover_branches_kernel,
+            dim=(count, num_worlds),
+            inputs=[
+                group.factors,
+                group.path,
+                tree.blocks.nodes,
+                tree.blocks.ranges,
+                first_branch,
+                group.result,
+                tree.block_status_codes,
+            ],
+            device=device,
+            block_dim=32,
+        )
+    submit.launch(
+        tree_kernels.finish_tree_kernel,
+        dim=num_worlds,
+        inputs=[tree.block_status_codes, group.result, group.status_codes],
+        device=device,
+        block_dim=32,
+    )
+
+
 def launch_mechanics(
     group: _Buffers | _StrainBuffers,
     params: Parameters,
@@ -173,7 +283,7 @@ def launch_mechanics(
         )
     else:
         launch_pack_operands(group, params, state, generalized_input)
-        _launch_packed(group, operation_id, output)
+        _launch_packed(group, operation_id, output, params.runtime)
         if operation_id == OPERATION_IDS["forward_dynamics"] and group.result.size:
             observer = observe_solve.get()
             if observer is not None:
@@ -187,13 +297,16 @@ def launch_mechanics(
     )
 
 
-def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
+def _launch_packed(
+    group: _Buffers, operation_id: int, output: Any, runtime: ModelRuntime
+) -> None:
     """Evaluate the selected operation using packed parameters and state.
 
     Args:
         group: Native workspace for a single homogeneous group.
         operation_id: Stable ID for this mechanical operation.
         output: Validated destination array or dynamics terms.
+        runtime: Owner of the CPU worker pool.
 
     Returns:
         None. Write directly to the destination or convert the assembly scratch.
@@ -224,45 +337,69 @@ def _launch_packed(group: _Buffers, operation_id: int, output: Any) -> None:
             block_dim=32,
         )
         return
-    if group.dynamics is None:
-        submit.launch(
-            kernels.evaluate_frames_kernel,
-            dim=num_worlds,
-            inputs=[
+    if group.tree is not None:
+        if device.runtime.tape is not None:
+            _launch_cuda_tree_stages(group, offset, num_dofs)
+        else:
+            if operation_id not in group.bound_commands:
+                with submit.prepare(submit.FieldTables()) as calls:
+                    _launch_cuda_tree_stages(group, offset, num_dofs)
+                group.bound_commands[operation_id] = partial(_execute_cuda_tree, calls)
+            submit.execute(group.bound_commands[operation_id])
+    elif group.stages is not None:
+        _launch_cuda_dense_stages(group, offset, num_dofs)
+    else:
+        if group.dynamics is None:
+            kernel = kernels.evaluate_frames_kernel
+            inputs = [
                 group.path,
                 group.packed_params,
                 offset,
                 num_dofs,
                 group.dof_indices,
                 operation_id == OPERATION_IDS["jacobian"],
-            ],
-            outputs=[group.result, group.status_codes],
-            device=device,
-        )
-    elif group.stages is not None:
-        _launch_stages(group, offset, num_dofs)
-    else:
-        submit.launch(
-            recursive.forward_dynamics_kernel
-            if group.factors is not None
-            else recursive.generalized_effort_kernel
-            if group.dynamics.recursive
-            else kernels.evaluate_mechanics_kernel,
-            dim=num_worlds,
-            # Each thread traverses an entire model. A single warp per block
-            # spreads small batches across more multiprocessors during replay.
-            block_dim=32,
-            inputs=[
+            ]
+        else:
+            kernel = (
+                recursive.forward_dynamics_kernel
+                if group.factors is not None
+                else recursive.generalized_effort_kernel
+                if group.dynamics.recursive
+                else kernels.evaluate_mechanics_kernel
+            )
+            inputs = [
                 group.packed_params,
                 offset,
                 num_dofs,
                 group.path,
                 group.dynamics,
                 group.factors if group.factors is not None else operation_id,
-            ],
-            outputs=[group.result, group.status_codes],
-            device=device,
-        )
+            ]
+        outputs = [group.result, group.status_codes]
+        if (
+            runtime._cpu_pool is not None
+            and num_worlds > 1
+            and device.runtime.tape is None
+        ):
+            if operation_id not in group.bound_commands:
+                group.bound_commands[operation_id] = submit.cpu_world_commands(
+                    runtime._cpu_pool,
+                    runtime.num_threads,
+                    num_worlds,
+                    kernel,
+                    inputs,
+                    outputs,
+                )
+            submit.execute(group.bound_commands[operation_id])
+        else:
+            submit.launch(
+                kernel,
+                dim=num_worlds,
+                inputs=[0, *inputs],
+                outputs=outputs,
+                device=device,
+                block_dim=32,
+            )
     offset = 0
     for dest in _arrays(output):
         width = prod(dest.shape[1:])

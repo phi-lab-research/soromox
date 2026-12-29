@@ -54,14 +54,58 @@ def test_inward_pass() -> None:
     )
     params = run.parameters()
     state = run.state(params)
+    solve_block = recursive.solve_block
+
+    def checked_solve(factor: jax.Array, rhs: jax.Array) -> jax.Array:
+        """Check the precision policy during tracing, including on CPU.
+
+        Args:
+            factor: Local Cholesky factor.
+            rhs: Combined coupling and load columns.
+
+        Returns:
+            Solution of the local equations.
+        """
+        assert jax.config.jax_default_matmul_precision == "highest"
+        return solve_block(factor, rhs)
+
     with (
+        jax.default_matmul_precision("tensorfloat32"),
         patch.object(motion, "_traverse", wraps=motion._traverse) as traversal,
-        patch.object(recursive, "solve_block", wraps=recursive.solve_block) as solve,
+        patch.object(recursive, "solve_block", wraps=checked_solve) as solve,
         patch.object(jnp.linalg, "cholesky", side_effect=AssertionError),
     ):
         jax.eval_shape(
             lambda p, x: run.forward_dynamics(p, x, errors="return"), params, state
         )
+        assert jax.config.jax_default_matmul_precision == "tensorfloat32"
     traversal.assert_called_once()
     solve.assert_called_once()
     assert solve.call_args.args[1].shape == (2, 7)
+
+
+def test_combined_projection() -> None:
+    """Compare all seven condensed columns with separate inertia and load products."""
+    with jax.enable_x64(True):
+        rng = np.random.default_rng(37)
+        for width in (1, 2, 6):
+            size = 6 + width
+            basis = rng.normal(size=(size, size))
+            matrix = jnp.asarray(basis.T @ basis + np.eye(size))
+            attachment = jnp.asarray(rng.normal(size=(6, size)))
+            load = jnp.asarray(rng.normal(size=size))
+            coupling = np.asarray(matrix[6:, :6])
+            inertia = np.asarray(matrix[6:, 6:])
+            solved = np.linalg.solve(inertia, np.column_stack((coupling, load[6:])))
+            reduced = np.asarray(matrix[:6, :6]) - coupling.T @ solved[:, :6]
+            net = np.asarray(load[:6]) - coupling.T @ solved[:, 6]
+            transform = np.asarray(attachment)
+            expected = (
+                np.linalg.cholesky(inertia),
+                solved,
+                transform.T @ reduced @ transform,
+                transform.T @ net,
+            )
+            actual = recursive._condense(matrix, attachment, load)
+            for value, reference in zip(actual, expected, strict=True):
+                np.testing.assert_allclose(value, reference, atol=1e-12, rtol=1e-12)

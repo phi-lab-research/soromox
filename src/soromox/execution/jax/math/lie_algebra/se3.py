@@ -26,18 +26,19 @@ def exp(xi: Array, eps: float | Array = 1e-10) -> Array:
         Homogeneous ``SE(3)`` transform with shape ``(4, 4)``.
     """
     xi = jnp.asarray(xi).reshape(-1)
-    theta = so3._rotation_magnitude(xi[:3], eps)
-    omega_hat = so3.skew(xi[:3])
-    omega_hat_sq = omega_hat @ omega_hat
+    omega, linear = xi[:3], xi[3:]
+    theta = so3.rotation_angle(omega, eps)
     cosc = one_minus_cosine_over_angle_squared(theta, eps)
     tanc = angle_minus_sine_over_angle_cubed(theta, eps)
-    V = jnp.eye(3, dtype=xi.dtype) + cosc * omega_hat + tanc * omega_hat_sq
-    p = V @ xi[3:]
-    R = so3._exp_from_skew(omega_hat, theta, eps)
-
+    # Apply the left Jacobian directly via the vector triple product.
+    translation = (
+        (1 - tanc * jnp.sum(omega * omega)) * linear
+        + cosc * jnp.cross(omega, linear)
+        + tanc * jnp.sum(omega * linear) * omega
+    )
     return jnp.block(
         [
-            [R, p.reshape((3, 1))],
+            [so3.exp(omega, eps), translation[:, None]],
             [jnp.zeros((1, 3), dtype=xi.dtype), jnp.ones((1, 1), dtype=xi.dtype)],
         ]
     )
