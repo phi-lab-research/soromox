@@ -1,8 +1,9 @@
 # Time integration
 
-After [preparing the model](execution/runtime.md), choose the duration
-of one step in seconds. The command stays constant during a step. The
-mechanical state, time and continuous filter values advance together.
+After [preparing the model](execution/runtime.md), bind an integration method
+to `run`. On both JAX and Warp, a fixed step advances the configuration,
+velocity, continuous actuator state and clock together. Set the step duration
+once with `dt` in seconds. The control command stays constant during the step.
 
 ```python
 import soromox as smx
@@ -10,39 +11,99 @@ import soromox as smx
 params = run.parameters()
 state = run.state(params)
 control = run.control()
-solver = run.integrator(smx.RK4(), dt=0.0001)
+solver = run.integrator(smx.LinearlyImplicitEuler(), dt=0.0001)
 next_state = solver.step(params, state, control)
+```
+
+## Choose a fixed step method
+
+You can change the method in `run.integrator(...)` and use the same calls
+to step, record a trajectory and resume it.
+
+| Method | Force evaluation | Configuration update |
+|---|---|---|
+| Explicit Euler · `smx.ExplicitRungeKutta(stages=(), weights=(1.0,))` | Evaluate all forces at the start of the step. | Use the initial velocity. |
+| Semi-implicit Euler · `smx.SemiImplicitEuler()` | Evaluate all forces at the start of the step. | Use the updated velocity. |
+| Linearly implicit Euler · `smx.LinearlyImplicitEuler()` | Treat linear rod and joint stiffness and joint damping implicitly. Evaluate other forces at the start of the step. | Use the updated velocity. |
+| Classical Runge–Kutta · `smx.RK4()` | Recompute forces and actuator rates at four stages. | Combine the four stage velocities. |
+
+Choose semi-implicit Euler for a single force evaluation when the step
+resolves the elastic motion. If stiffness or damping limits the stable step
+size, try linearly implicit Euler. It damps fast oscillations. All three Euler
+methods evaluate continuous actuator rates at the start of the step, so
+choose `dt` small enough to resolve those rates. For smooth motion, RK4
+offers higher accuracy per step at the cost of more force evaluations.
+
+The three Euler methods update velocity as \(v_{n+1}=v_n+h a_{\mathrm{step}}\),
+where \(h\) is `dt`. Let \(M\) be the inertia matrix and \(f_n\) the net
+generalized force at the initial state, including passive forces. With
+passive stiffness \(K\) and damping \(D\), the methods solve
+
+\[
+\begin{aligned}
+M a_{\mathrm{step}} &= f_n
+    && \text{(explicit and semi-implicit Euler)}, \\
+(M + hD + h^2K) a_{\mathrm{step}} &= f_n - hK v_n
+    && \text{(linearly implicit Euler)}.
+\end{aligned}
+\]
+
+Semi-implicit and linearly implicit Euler give the same update when
+stiffness and damping are zero. Both retract the configuration by
+\(h v_{n+1}\), including the orientation of a floating base.
+`run.forward_dynamics(params, state, control)` evaluates the instantaneous acceleration.
+
+Both dense and recursive solvers support linearly implicit Euler. If a
+`JointImpedance` couples different joints through off-diagonal stiffness or
+damping, prepare the runtime with `forward_dynamics_solver="dense"` for
+this method. The recursive solver rejects that combination at binding.
+
+## Record and resume a rollout
+
+Start from `state` and hold the command for 15 ms. Save one sample at
+10 ms, then resume from the accepted endpoint at 15 ms for another 5 ms.
+
+```python
 first = solver.rollout(params, state, control, duration=0.015, save_at=[0.01])
 rest = solver.resume(first.continuation, params, control, duration=0.005, save_dt=0.001)
 ```
 
-RK4 samples four trial stages. With `smx.SemiImplicitEuler()` the initial
-rates advance the velocity and filter state, then the new velocity advances
-the configuration. On Warp, pass `out=run.allocate_state()` to `step` to write
-to an independent reusable state. With `errors="return"`, a failed world
-keeps its previous state and clock. Check the returned status before reuse.
+For fixed steps, choose durations and offsets that are multiples of `dt`.
+Use `save_at` for exact offsets or `save_dt` for regular samples including
+both endpoints. Omit both for the final sample alone. The continuation
+always holds the last accepted state. Resume with the same solver,
+parameters and commands. In `rest.times` and `rest.state.q`, the world axis
+comes first and the saved time axis comes second.
 
-Reuse the same integrator for repeated rollouts. Warp prepares two alternating
-steps on the first call and reuses their launch commands and temporary storage.
-You can change parameter values, initial states, commands and save times.
-Changing the stream or switching between an explicit control and no control
-prepares new steps. Each call returns independent samples and a continuation.
-When distinct models share a Warp execution layout, `rollout` and `resume`
-pack their inputs once per call and advance them together. Access saved states
-and times with `result.state[model]` and `result.times[model]` in each model's
-world order. Status rows and `result.continuation.valid` follow the original
-global world order, even when models are interleaved.
+With `errors="return"`, a failed world keeps its previous state and clock.
+Check the returned status before reuse.
 
-JAX reuses its compiled scan for compatible array shapes and schedules.
+## Reuse a fixed step integrator
+
+Reuse the integrator when you change parameter values, initial states,
+commands or save times. Each rollout returns independent samples and a
+continuation.
+
+=== "JAX"
+
+    JAX reuses the compiled scan for compatible array shapes and schedules.
+
+=== "Warp"
+
+    Warp prepares two alternating steps on the first rollout and reuses their
+    launch commands and temporary storage. Changing the stream or switching
+    between an explicit control and no control prepares new steps. For repeated
+    calls to `step`, allocate a destination once with `out = run.allocate_state()`
+    and pass `out=out` to each call.
+
+    When distinct models share a Warp execution layout, `rollout` and `resume`
+    pack their inputs once per call and advance them together. Access saved
+    states and times with `first.state[model]` and `first.times[model]` in
+    each model's world order. Status rows and `first.continuation.valid`
+    follow the global world order, even when models are interleaved.
+
 See [JAX JIT and Warp CUDA graphs](execution/jit-and-cuda-graphs.md) to
 compile or capture a sequence of steps for repeated execution.
-
-For fixed steps, choose durations and offsets that are multiples of `dt`.
-`save_at` selects exact offsets and `save_dt` includes both endpoints.
-Omit both for the final sample alone. The continuation always holds the last
-accepted state, even when the save grid omits that endpoint. Resume with the
-same solver, parameters and commands. In `rest.times` and `rest.state.q`, the
-world axis comes first and the saved time axis comes second.
 
 ## Define a fixed step method
 
@@ -61,59 +122,16 @@ coefficient per earlier rate. Its sum times `dt` gives the trial time
 offset. The final `weights` include every rate and must sum to one.
 `smx.RK4()` supplies the classical four-stage coefficients.
 
-Explicit Euler and semi-implicit Euler each evaluate rates once. Explicit
-Euler advances the configuration with the original velocity. Semi-implicit
-Euler first updates velocity and continuous actuator memory, then advances
-the configuration with the updated velocity. Both commit all fields together.
-
-```python
-explicit = smx.ExplicitRungeKutta(stages=(), weights=(1.0,))
-solver = run.integrator(explicit, dt=0.0001)
-partitioned = run.integrator(smx.SemiImplicitEuler(), dt=0.0001)
-```
-
 For a method with its own numerical driver, implement
 `smx.IntegrationMethod.bind(runtime, *, dt)` and return an `smx.Integrator`
 with `step`, `rollout` and `resume`. Validate backend support during
 binding. Raise `smx.UnsupportedQueryError` for unavailable operations.
 
-## Integrate stiff rods and joints
-
-Use `LinearlyImplicitEuler` when elastic forces or joint damping limit the
-stable step size. The call is the same on JAX and Warp.
-
-```python
-solver = run.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
-next_state = solver.step(params, state, control)
-trajectory = solver.rollout(params, state, control, duration=0.1, save_dt=0.01)
-```
-
-For a step of duration \(h\), let \(f\) be the net generalized force at
-the initial state, including passive forces. With inertia \(M\), passive
-stiffness \(K\) and damping \(D\), the method solves
-
-\[
-(M + h D + h^2 K)\,a_{\mathrm{step}} = f - h K v.
-\]
-
-The new velocity is \(v + h a_{\mathrm{step}}\). The configuration advances
-by retracting the new velocity times \(h\), including at a floating base.
-The method evaluates actuator effort and continuous filter rates at the
-initial state. Choose a step small enough to resolve these explicit rates.
-This first order method damps fast oscillations. With zero stiffness and
-damping it gives the same update as `SemiImplicitEuler`.
-
-Both dense and recursive solvers include the passive response in the
-factorization. For a `JointImpedance` with off-diagonal stiffness or damping,
-prepare the runtime with `forward_dynamics_solver="dense"`. The recursive
-solver rejects this coupling when you bind the integrator.
-`run.forward_dynamics` always returns the instantaneous acceleration.
-
 ## Differentiate a step
 
 The bound method supplies the same update sequence for the forward step and
-its derivatives. For example, a change in acceleration affects the current
-configuration update in semi-implicit Euler through the updated velocity.
+its derivatives. For both semi-implicit and linearly implicit Euler, a change
+in acceleration affects the configuration through the updated velocity.
 Select active inputs at binding. For a homogeneous runtime and a rod handle
 `link`, use the input density itself as a direction to measure the response
 to a fractional density change. Both backends accept the same code.
@@ -141,20 +159,21 @@ bound choices with `op.explain()`.
 
 | `derivative_mode` | JAX | Warp |
 |---|---|---|
-| `"mixed"` (default) | Combine JAX differentiation with the implicit solve rule. | Differentiate the force residual and reuse each stage's inertia factors. |
+| `"mixed"` (default) | Combine JAX differentiation with the implicit solve rule. | Differentiate the force residual and reuse the factors from each stage. |
 | `"analytic"` | Reject queries without full analytical coverage. | Support forward dynamics with only `external_force` active. Reject incomplete coverage. |
 | `"autodiff"` | Differentiate the underlying operations with JAX. | Use Warp Jets for JVPs and `wp.Tape` for VJPs on the scalar operations of the query. |
 
-In mixed mode, each stage retains its solved acceleration and the factors
-from the selected forward solver. At that acceleration, differentiate
-applied effort minus inverse dynamics. For a JVP, solve for the acceleration
-variation using this change in effort. For a VJP, solve with the acceleration
+In mixed mode, each stage retains the acceleration and the factorization
+of the matrix used to compute it. For explicit methods and semi-implicit
+Euler this matrix is \(M\). For linearly implicit Euler it is
+\(M + hD + h^2K\). Both `"mixed"` and `"autodiff"` account for changes
+in the matrix and the force correction \(-hKv\) in the implicit step.
+
+For a mixed JVP, differentiate the force balance at the saved acceleration
+and solve for its variation. For a mixed VJP, solve with the acceleration
 cotangent first, then propagate through the force residual. Both directions
-reuse the same factors because the inertia matrix is symmetric. A recursive
-solve retains local blocks and a dense solve retains the Cholesky factor.
-For `LinearlyImplicitEuler`, the factors belong to the effective matrix
-\(M + hD + h^2K\). Both derivative modes account for changes in this
-matrix and the force correction \(-hKv\).
+reuse the same factors because the matrix is symmetric. A recursive solve
+retains local blocks and a dense solve retains the Cholesky factor.
 
 The Warp solver reuses temporary arrays during a step. To preserve the
 inputs needed for reverse mode, the linearization saves each operation's
