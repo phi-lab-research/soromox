@@ -12,6 +12,7 @@ from soromox import model as sm
 from soromox.execution.warp import api
 from soromox.execution.warp.actuation import queries as actuation
 from soromox.execution.warp.mechanics import kernels, recursive
+from soromox.execution.warp.mechanics import workspace as mechanics_workspace
 from soromox.execution.warp.status import _record_kernel
 from tests.cases.mechanisms import compliant_arm, filtered_flexor, uniform_rod
 from tests.cases.references import pinned_rod_inertia
@@ -201,8 +202,8 @@ def test_bound_workspace_reuse(device: str) -> None:
         mass=wp.array([0.8, 1.2], dtype=wp.float32, device=device)
     )
     with patch(
-        "soromox.execution.warp.mechanics.workspace.allocate_workspace",
-        wraps=api.allocate_workspace,
+        "soromox.execution.warp.mechanics.workspace._allocate_workspace",
+        wraps=mechanics_workspace._allocate_workspace,
     ) as allocate:
         original = query(params, state)
         saved = original.numpy().copy()
