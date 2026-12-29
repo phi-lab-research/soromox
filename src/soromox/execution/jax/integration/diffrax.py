@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, Never, TypeVar
 
 import diffrax as dfx
@@ -12,6 +13,7 @@ import numpy as np
 
 from ...arrays import Control, Parameters, State
 from ...integration import Continuation, Diffrax, Rollout
+from ...integration.projection import ConstrainedIntegrator
 from ...queries import ErrorPolicy, UnsupportedQueryError
 from ...status import OPERATION_IDS, Status, StatusCode
 from ..status import make_status
@@ -161,7 +163,155 @@ def offsets(
     return times
 
 
-class DiffraxIntegrator:
+class _ProjectedSample(NamedTuple):
+    """Reconstruct a saved sample from its accepted interval start.
+
+    Args:
+        interpolate: Wrapped solver's local interpolation function.
+        project: Mechanical projection with impact handling.
+        operands: Physical parameters and held commands.
+        start: Time of the accepted interval start.
+        initial: Consistent state at that time.
+    """
+
+    interpolate: Callable
+    project: Callable
+    operands: tuple
+    start: _Time
+    initial: _State
+
+    def evaluate(self, time: _Time) -> _State:
+        """Replay impacts up to the requested time.
+
+        Args:
+            time: Sample time within the interval.
+
+        Returns:
+            Projected sample including the motion since each impact.
+        """
+        return self.project(
+            time, self.interpolate(time), self.operands, self.start, self.initial
+        )
+
+
+class _ProjectedSolver(dfx.AbstractWrappedSolver):
+    """Project trial endpoints before Diffrax decides whether to accept them."""
+
+    solver: dfx.AbstractSolver
+    project: Callable
+
+    @property
+    def term_structure(self) -> Any:
+        """Describe the wrapped vector field.
+
+        Returns:
+            Native term structure.
+        """
+        return self.solver.term_structure
+
+    def interpolation_cls(
+        self, *, t0: _Time, t1: _Time, dense: dict, initial: _State, operands: tuple
+    ) -> _ProjectedSample:
+        """Wrap the native interpolant with the same event handling as a step.
+
+        Args:
+            t0: Start time of the accepted interval.
+            t1: End time of the interval.
+            dense: Native interpolation data.
+            initial: Projected state at the start of the interval.
+            operands: Physical parameters and controls.
+
+        Returns:
+            A local evaluator for requested save times.
+        """
+        native = self.solver.interpolation_cls(t0=t0, t1=t1, **dense)
+        return _ProjectedSample(native.evaluate, self.project, operands, t0, initial)
+
+    def order(self, terms: Any) -> int | None:
+        """Delegate the order used by the adaptive controller.
+
+        Args:
+            terms: System vector field.
+
+        Returns:
+            Wrapped solver order.
+        """
+        return self.solver.order(terms)
+
+    def init(self, terms: Any, t0: _Time, t1: _Time, y0: _State, args: tuple) -> Any:
+        """Initialize the wrapped solver.
+
+        Args:
+            terms: System vector field.
+            t0: Start time.
+            t1: End time.
+            y0: Consistent initial state.
+            args: Physical fields and controls.
+
+        Returns:
+            Initial solver history.
+        """
+        return self.solver.init(terms, t0, t1, y0, args)
+
+    def func(self, terms: Any, t0: _Time, y0: _State, args: tuple) -> _State:
+        """Evaluate the wrapped field.
+
+        Args:
+            terms: System vector field.
+            t0: Evaluation time.
+            y0: Trial state.
+            args: Physical fields and controls.
+
+        Returns:
+            State derivative.
+        """
+        return self.solver.func(terms, t0, y0, args)
+
+    def step(
+        self,
+        terms: Any,
+        t0: _Time,
+        t1: _Time,
+        y0: _State,
+        args: tuple,
+        solver_state: Any,
+        made_jump: Any,
+    ) -> tuple:
+        """Correct a proposal without mutating accepted solver history.
+
+        Args:
+            terms: System vector field.
+            t0: Start time.
+            t1: Trial end time.
+            y0: Previous accepted state.
+            args: Physical fields and held controls.
+            solver_state: Previous internal state.
+            made_jump: Caller jump flag. Projection always invalidates the final rate.
+
+        Returns:
+            Projected endpoint, local error, interpolant data, history and result.
+        """
+        y, error, dense, history, result = self.solver.step(
+            terms, t0, t1, y0, args, solver_state, jnp.asarray(True)
+        )
+        projected = self.project(t1, y, args, t0, y0)
+        if error is not None:
+            error = jax.tree.map(
+                lambda e, value: jnp.where(jnp.isfinite(value), e, jnp.inf),
+                error,
+                projected,
+            )
+        return (
+            projected,
+            error,
+            {"dense": dense, "initial": y0, "operands": args},
+            history,
+            result,
+        )
+
+
+@dataclass(frozen=True, eq=False)
+class DiffraxIntegrator(ConstrainedIntegrator):
     """Integrate homogeneous JAX worlds with independent adaptive steps.
 
     Attributes:
@@ -171,22 +321,18 @@ class DiffraxIntegrator:
         single: Runtime used inside the vectorized single world solve.
     """
 
-    def __init__(self, runtime: ModelRuntime, method: Diffrax, dt: float) -> None:
-        """Prepare a single world vector field for vectorized adaptive solves.
+    runtime: ModelRuntime
+    method: Diffrax
+    dt: float
+    single: ModelRuntime = field(init=False, repr=False)
 
-        Args:
-            runtime: Homogeneous JAX runtime owning the inputs.
-            method: Solver, step size controller, adjoint and step budget.
-            dt: Initial trial duration in seconds.
+    def __post_init__(self) -> None:
+        """Validate the adaptive method and prepare one world for vectorization.
 
         Returns:
-            None. Store the bound method and single world runtime.
-
-        Raises:
-            ValueError: If dt or the step budget is invalid.
-            UnsupportedQueryError: If the solver, controller, adjoint or state
-                derivative is unsupported.
+            None. Initialize the single world runtime for adaptive stages.
         """
+        runtime, method, dt = self.runtime, self.method, self.dt
         if (
             not np.isfinite(dt)
             or dt <= 0
@@ -205,18 +351,17 @@ class DiffraxIntegrator:
             raise UnsupportedQueryError(
                 "Diffrax restart requires a supported explicit Runge-Kutta solver and PIDController"
             )
-        self.runtime = runtime
-        self.method = method
-        self.dt = dt
-        self.single = runtime.models[0].prepare(
+        single = runtime.models[0].prepare(
             backend="jax",
             device="cpu"
             if runtime.device.platform == "cpu"
             else f"cuda:{runtime.device.id}",
             num_worlds=1,
             dtype=runtime.dtype,
+            forward_dynamics_solver=runtime.forward_dynamics_solver,
         )
-        self.single.query("state_derivative")
+        single.query("state_derivative")
+        object.__setattr__(self, "single", single)
 
     def step(self, *args: Any, **kwargs: Any) -> Never:
         """Reject an adaptive step without a requested horizon.
@@ -376,6 +521,37 @@ class DiffraxIntegrator:
                 },
             )
 
+        def project(
+            t: jax.Array,
+            y: _State,
+            args: tuple[Parameters, Control],
+            t0: jax.Array | None = None,
+            y0: _State | None = None,
+        ) -> _State:
+            """Project an adaptive trial or interpolated sample.
+
+            Args:
+                t: Current time.
+                y: Unbatched candidate.
+                args: Selected physical fields and control.
+                t0: Start time of an endpoint proposal.
+                y0: Initial state for locating a stop.
+
+            Returns:
+                Consistent mechanical fields and unchanged actuator memory.
+            """
+            trial = make_state(self.single, t[None], jax.tree.map(lambda a: a[None], y))
+            initial = (
+                make_state(self.single, t0[None], jax.tree.map(lambda a: a[None], y0))
+                if y0 is not None
+                else None
+            )
+            corrected, check = self.project_trial(args[0], trial, initial=initial)
+            return tuple(
+                jnp.where(check.code[0] == 0, a[0], jnp.nan)
+                for a in (corrected.q, corrected.v, corrected.actuator_state)
+            )
+
         def field(t: jax.Array, y: _State, args: tuple[Parameters, Control]) -> _State:
             """Evaluate the coupled vector field for one world.
 
@@ -389,6 +565,8 @@ class DiffraxIntegrator:
                 on a failed mechanical evaluation.
             """
             p, u = args
+            if run.has_constraints:
+                y = project(t, y, args)
             x = make_state(self.single, t[None], jax.tree.map(lambda a: a[None], y))
             rate, status = self.single.state_derivative(p, x, u, errors="return")
             return tuple(jnp.where(status.code[0] == 0, a[0], jnp.nan) for a in rate)
@@ -433,14 +611,19 @@ class DiffraxIntegrator:
                     "controller_state": (old.controller_state, dt),
                     "made_jump": old.made_jump,
                 }
+            operands = (select(params, Parameters), select(control, Control))
+            solver = method.solver
+            if run.has_constraints:
+                solver = _ProjectedSolver(solver, project)
+                y0 = project(t0, y0, operands)
             sol = dfx.diffeqsolve(
                 dfx.ODETerm(field),
-                method.solver,
+                solver,
                 t0=t0,
                 t1=t0 + duration,
                 dt0=dt,
                 y0=y0,
-                args=(select(params, Parameters), select(control, Control)),
+                args=operands,
                 stepsize_controller=_StepSizeRecorder(method.stepsize_controller),
                 saveat=dfx.SaveAt(
                     ts=t0 + ts,
@@ -476,7 +659,21 @@ class DiffraxIntegrator:
                 code = jnp.where(
                     checkpoint.valid[i], code, int(StatusCode.INVALID_INPUT)
                 )
-            return sol.ts, sol.ys, history, code
+            values = sol.ys
+            if run.has_constraints:
+                # SaveAt(ts=..., t1=True) can return the same time twice.
+                # Use the accepted endpoint after projection for both samples.
+                values = jax.tree.map(
+                    lambda field: jnp.where(
+                        (sol.ts == sol.ts[-1])[:, None], field[-1], field
+                    ),
+                    values,
+                )
+                valid = jnp.all(jnp.isfinite(jnp.concatenate(values, axis=1)))
+                code = jnp.where(
+                    (code == 0) & ~valid, int(StatusCode.NO_CONVERGENCE), code
+                )
+            return sol.ts, values, history, code
 
         times, values, hist, codes = jax.vmap(solve)(jnp.arange(run.num_worlds))
         status = make_status(codes, OPERATION_IDS["diffrax"])

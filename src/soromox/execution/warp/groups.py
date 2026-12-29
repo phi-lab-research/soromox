@@ -364,7 +364,10 @@ def can_group(run: ModelRuntime) -> bool:
     Returns:
         Whether distinct model identities share a layout.
     """
-    return len(run.groups) > 1 and len(partition(run)) < len(run.groups)
+    # Constrained steps also need local tangent layouts and frame owners.
+    return len(run.groups) > 1 and (
+        run.has_constraints or len(partition(run)) < len(run.groups)
+    )
 
 
 def execute(

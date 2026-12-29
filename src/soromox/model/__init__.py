@@ -26,7 +26,12 @@ from .actuation.transmissions.routing.route import (
     Span,
     Spool,
 )
-from .constraints import Closure, CoordinateConstraint
+from .constraints import (
+    Closure,
+    ContactConstraint,
+    CoordinateConstraint,
+    TransmissionConstraint,
+)
 from .cross_sections import (
     CrossSection,
     CrossSectionProfile,
@@ -60,6 +65,8 @@ __all__ = [
     "Connection",
     "Coordinate",
     "CoordinateConstraint",
+    "ContactConstraint",
+    "TransmissionConstraint",
     "CoordinateImpedance",
     "CoordinateSelection",
     "FixedRatioTransmission",

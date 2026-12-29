@@ -17,7 +17,7 @@ from ....mechanics.strain import strain_map
 from ....queries import UnsupportedQueryError
 from ....runtime import ModelRuntime
 from ...actuation.expressions import eval_actuation
-from ...constraints.expressions import constrained_acceleration
+from ...constraints.expressions import constrained_acceleration, project_trial
 from ...integration import expressions as integration
 from ...math.expressions import ExpressionGraph, linear_algebra
 from ...math.expressions.graph import Scalar
@@ -34,6 +34,7 @@ def eval_query(
     values: dict[str, Any],
     *,
     integrator: FixedStepIntegrator | None = None,
+    num_impacts: int = 0,
     implicit_solve: Callable[
         [layout.DynamicsLayout, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
         np.ndarray,
@@ -48,6 +49,7 @@ def eval_query(
         name: Mechanical query or coupled step.
         values: Symbolic inputs and static query options.
         integrator: Proposal operator and time increment for a step.
+        num_impacts: Maximum number of impact times across the batch.
         implicit_solve: Supply the solved acceleration at each trial state.
             By default build the selected forward solve explicitly.
 
@@ -109,7 +111,7 @@ def eval_query(
         ]
 
     def rhs(
-        q: np.ndarray, v: np.ndarray, z: np.ndarray
+        q: np.ndarray, v: np.ndarray, z: np.ndarray, clock: np.ndarray
     ) -> tuple[np.ndarray | Scalar, ...]:
         """Build the requested mechanical outputs at a trial state.
 
@@ -117,6 +119,7 @@ def eval_query(
             q: Generalized configuration.
             v: Generalized velocity.
             z: Continuous actuator memory.
+            clock: Trial clock for moving constraints.
 
         Returns:
             Requested scalar or array terms in query order or, for a coupled rate,
@@ -199,7 +202,9 @@ def eval_query(
                         )
                     return linear_algebra.record_linear_solve(mass, row)
 
-                a = constrained_acceleration(runtime, graph, params, q, v, a, response)
+                a = constrained_acceleration(
+                    runtime, graph, params, q, v, clock, a, response
+                )
             return (
                 (a,)
                 if name == "forward_dynamics"
@@ -242,9 +247,50 @@ def eval_query(
         raise UnsupportedQueryError(f"Unknown Warp mechanical query: {name}")
 
     if name != "step":
-        return rhs(q, v, z)
+        return rhs(q, v, z, time)
     if integrator is None:
         raise ValueError("A step requires a fixed step integrator")
+
+    def inertia_response(
+        configuration: np.ndarray, velocity: np.ndarray, row: np.ndarray
+    ) -> np.ndarray:
+        """Apply physical inertia for velocity projection.
+
+        Args:
+            configuration: Retracted configuration.
+            velocity: Current tangent velocity.
+            row: Constraint load.
+
+        Returns:
+            Velocity response.
+        """
+        if runtime.forward_dynamics_solver == "recursive":
+            return record_recursive_dynamics(
+                graph,
+                dynamics_layout,
+                packed,
+                configuration,
+                velocity,
+                np.zeros_like(velocity),
+                inertia_only=True,
+                effort=row,
+            )
+        inertia = assembly.assemble(
+            graph, dynamics_layout, packed, configuration, velocity
+        )[0]
+        return linear_algebra.record_linear_solve(inertia, row)
+
+    initial = (time, q, v, z)
+    if runtime.has_constraints:
+        initial = project_trial(
+            runtime,
+            graph,
+            params,
+            initial,
+            inertia_response,
+            max_iterations=integrator.projection_max_iterations,
+            tolerance=integrator.projection_tolerance,
+        )
 
     def rates(current: tuple[np.ndarray, ...], index: int) -> tuple[np.ndarray, ...]:
         """Build the coupled rates for one symbolic state.
@@ -256,12 +302,37 @@ def eval_query(
         Returns:
             Configuration, velocity and actuator rates.
         """
-        return rhs(*current[1:])
+        if runtime.has_constraints and current is not initial:
+            current = project_trial(
+                runtime,
+                graph,
+                params,
+                current,
+                inertia_response,
+                max_iterations=integrator.projection_max_iterations,
+                tolerance=integrator.projection_tolerance,
+            )
+        return rhs(*current[1:], current[0])
 
-    return integrator.operator.propose(
-        (time, q, v, z),
+    candidate = integrator.operator.propose(
+        initial,
         integrator.dt,
         rates=rates,
         updates=integration,
         trial=lambda index: None,
+    )
+    return (
+        project_trial(
+            runtime,
+            graph,
+            params,
+            candidate,
+            inertia_response,
+            initial,
+            max_iterations=integrator.projection_max_iterations,
+            tolerance=integrator.projection_tolerance,
+            num_impacts=num_impacts,
+        )
+        if runtime.has_constraints
+        else candidate
     )

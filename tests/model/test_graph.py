@@ -7,7 +7,13 @@ import numpy as np
 import pytest
 
 import soromox.model as smx
-from tests.cases.mechanisms import Arm, MixedRod, compliant_arm, hinged_rod
+from tests.cases.mechanisms import (
+    Arm,
+    MixedRod,
+    compliant_arm,
+    filtered_flexor,
+    hinged_rod,
+)
 
 
 def test_hinged_rod_with_distinct_joint_sides_and_sensor() -> None:
@@ -185,6 +191,16 @@ def test_coordinate_constraint_relation() -> None:
         smx.CoordinateConstraint("hold", joint, 0.0, relation="unknown")
     hold = smx.CoordinateConstraint("hold", joint, 0.0, relation="equal")
     assert hold.relation == "equal"
+
+
+def test_transmission_constraint_relation() -> None:
+    """Distinguish a fixed tendon length from either displacement bound."""
+    tendon = filtered_flexor().actuators[0]
+    with pytest.raises(TypeError, match="relation"):
+        smx.TransmissionConstraint("length", tendon, -0.2)
+    for relation in ("equal", "lower", "upper"):
+        row = smx.TransmissionConstraint("length", tendon, -0.2, relation=relation)
+        assert row.relation == relation
 
 
 def test_missing_constraint_strain_mode() -> None:

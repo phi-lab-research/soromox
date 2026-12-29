@@ -1,18 +1,26 @@
 """Constraint equations in JAX."""
 
+import diffrax as dfx
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import soromox as smx
 from soromox import model as sm
 from tests.cases.mechanisms import compliant_arm, rotary_stage
 from tests.execution.constraint_cases import (
+    check_constrained_steps,
     check_constraints,
     check_floating_pin,
+    check_four_bar,
+    check_impact_order_products,
     check_projection_budget,
     check_projection_momentum,
+    check_repeated_impacts,
     floating_pin,
 )
+from tests.execution.integration_cases import rotor
 
 
 def test_floating_pin_precision() -> None:
@@ -68,8 +76,8 @@ def test_constraints() -> None:
         for check in (
             check_constraints,
             check_floating_pin,
-            check_projection_momentum,
             check_projection_budget,
+            check_projection_momentum,
         ):
             check(
                 lambda m: m.prepare(
@@ -77,6 +85,209 @@ def test_constraints() -> None:
                 ),
                 np.asarray,
             )
+
+
+def test_constrained_steps() -> None:
+    """Check fixed step projection in a compiled JAX scan."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        check_constrained_steps(
+            lambda m: m.prepare(
+                backend="jax", device="cpu", num_worlds=2, dtype="float64"
+            ),
+            jnp.asarray,
+            np.asarray,
+        )
+
+
+@pytest.mark.parametrize("method", [dfx.Tsit5(), dfx.Dopri5(), dfx.Bosh3()])
+def test_constrained_diffrax(method: dfx.AbstractSolver) -> None:
+    """Preserve a lock, projected sample history and continuous filter state.
+
+    Args:
+        method: Adaptive Runge-Kutta solver.
+    """
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        spec = rotor().spec
+        locked = spec.with_constraints(
+            sm.CoordinateConstraint(
+                "lock", spec.root_joint.coordinate(), 0.0, relation="equal"
+            )
+        )
+        runtime = locked.build().prepare(backend="jax", device="cpu", dtype="float64")
+        params = runtime.parameters()
+        state = runtime.state(params)
+        control = runtime.control(motor=jnp.ones((1, 1)))
+        solver = runtime.integrator(
+            smx.Diffrax(
+                solver=method,
+                stepsize_controller=dfx.PIDController(rtol=1.0e-7, atol=1.0e-10),
+                adjoint=dfx.RecursiveCheckpointAdjoint(),
+                max_steps=256,
+            ),
+            dt=0.001,
+            projection_max_iterations=3,
+            projection_tolerance=1.0e-9,
+        )
+        assert solver.projection_max_iterations == 3
+        first = solver.rollout(params, state, control, duration=0.003, save_dt=0.001)
+        second = solver.resume(
+            first.continuation, params, control, duration=0.003, save_dt=0.001
+        )
+        np.testing.assert_allclose(second.state.q, 0.0, atol=1e-11)
+        np.testing.assert_allclose(second.state.v, 0.0, atol=1e-11)
+        np.testing.assert_allclose(
+            second.continuation.state.actuator_state,
+            1 - np.exp(-0.006 / 0.02),
+            atol=1.0e-6,
+        )
+
+
+def test_four_bar() -> None:
+    """Check a planar closed mechanism with one independent motion."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        check_four_bar(
+            lambda m: m.prepare(
+                backend="jax", device="cpu", num_worlds=2, dtype="float64"
+            ),
+            jnp.asarray,
+            np.asarray,
+        )
+
+
+def test_adaptive_stop_release() -> None:
+    """Check that dense output at the horizon uses the accepted impact state."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        tree = rotor().spec
+        bound = sm.CoordinateConstraint(
+            "stop", tree.root_joint.coordinate(), 0.0, relation="upper"
+        )
+        runtime = (
+            tree.with_constraints(bound)
+            .build()
+            .prepare(backend="jax", device="cpu", dtype="float64")
+        )
+        params = runtime.parameters()
+        initial = runtime.state(
+            params,
+            q=jnp.array([[-0.0004]]),
+            v=jnp.ones((1, 1)),
+            actuator_state=jnp.array([[-2.0]]),
+        )
+        control = runtime.control(motor=jnp.array([[-2.0]]))
+        solver = runtime.integrator(
+            smx.Diffrax(
+                solver=dfx.Tsit5(),
+                stepsize_controller=dfx.PIDController(rtol=1.0e-7, atol=1.0e-10),
+                adjoint=dfx.RecursiveCheckpointAdjoint(),
+                max_steps=256,
+            ),
+            dt=0.001,
+        )
+        result = solver.rollout(params, initial, control, duration=0.001, save_dt=0.001)
+        remaining = 0.001 - 0.0008 / (1 + np.sqrt(1 - 0.0016))
+        np.testing.assert_allclose(
+            result.state.v[:, -1], result.continuation.state.v, atol=1.0e-12
+        )
+        np.testing.assert_allclose(result.state.v[:, -1], -2 * remaining, atol=1.0e-8)
+
+
+def test_impact_order_products() -> None:
+    """Check derivatives for both orders of a pair of impacts."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        check_impact_order_products(
+            lambda m: m.prepare(
+                backend="jax", device="cpu", num_worlds=2, dtype="float64"
+            ),
+            jnp.asarray,
+            np.asarray,
+        )
+
+
+def test_diffrax_successive_impacts() -> None:
+    """Save samples before, between and after two impacts in one accepted step."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        tree = rotary_stage()
+        model = tree.with_constraints(
+            sm.CoordinateConstraint(
+                "base", tree.joints[0].coordinate(), 0.0, relation="lower"
+            ),
+            sm.CoordinateConstraint(
+                "tool", tree.joints[1].coordinate(), 0.0, relation="upper"
+            ),
+        ).build()
+        runtime = model.prepare(backend="jax", device="cpu", dtype="float64")
+        params = runtime.parameters()
+        initial = runtime.state(
+            params, q=jnp.array([[0.0002, -0.0008]]), v=jnp.array([[-1.0, 2.0]])
+        )
+        solver = runtime.integrator(
+            smx.Diffrax(
+                solver=dfx.Tsit5(),
+                stepsize_controller=dfx.PIDController(rtol=1e-4, atol=1e-3),
+                adjoint=dfx.RecursiveCheckpointAdjoint(),
+                max_steps=32,
+            ),
+            dt=0.001,
+        )
+        result = solver.rollout(
+            params, initial, duration=0.001, save_at=[0.0001, 0.0004, 0.0008, 0.001]
+        )
+        np.testing.assert_array_equal(result.continuation.solver_state.accepted, [1])
+        np.testing.assert_allclose(
+            result.state.v[0],
+            [[-1.0, 2.0], [0.0, 1.0], [1 / 16, 0.0], [1 / 16, 0.0]],
+            atol=1e-10,
+        )
+        np.testing.assert_allclose(
+            result.state.q[0, 2:], [[0.0000125, 0.0], [0.000025, 0.0]], atol=1e-10
+        )
+
+
+def test_repeated_impacts() -> None:
+    """Check repeated impacts and their derivatives."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        check_repeated_impacts(
+            lambda m: m.prepare(
+                backend="jax", device="cpu", num_worlds=2, dtype="float64"
+            ),
+            jnp.asarray,
+            np.asarray,
+        )
+
+
+def test_batched_impact_products() -> None:
+    """Batch input and output directions through a variable number of arrivals."""
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        tree = rotary_stage()
+        model = tree.with_constraints(
+            sm.CoordinateConstraint(
+                "base", tree.joints[0].coordinate(), 0.0, relation="lower"
+            ),
+            sm.CoordinateConstraint(
+                "tool", tree.joints[1].coordinate(), 0.0, relation="upper"
+            ),
+        ).build()
+        runtime = model.prepare(backend="jax", device="cpu", dtype="float64")
+        params = runtime.parameters()
+        solver = runtime.integrator(smx.SemiImplicitEuler(), dt=0.001)
+
+        def endpoint(q: jax.Array) -> jax.Array:
+            """Evaluate both joint angles after the base and tool stop.
+
+            Args:
+                q: Initial joint angles.
+
+            Returns:
+                Joint angles at the end of the step.
+            """
+            initial = runtime.state(params, q=q[None], v=jnp.array([[-1.0, 2.0]]))
+            end, _ = solver.step(params, initial, errors="return")
+            return end.q[0]
+
+        q = jnp.array([0.0002, -0.0008])
+        for derivative in (jax.jacfwd, jax.jacrev):
+            jacobian = jax.jit(derivative(endpoint))(q)
+            np.testing.assert_allclose(jacobian, [[1 / 16, 1 / 16], [0, 0]], atol=1e-10)
 
 
 def test_closed_projection_derivative() -> None:

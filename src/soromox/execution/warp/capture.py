@@ -209,11 +209,20 @@ class BoundOperation:
             for previous, current in zip(operations, operations[1:]):
                 if current.status is None or current.inputs[1] is not previous.out:
                     raise ValueError("Each step must consume the preceding output")
-                if (current._integrator.dt, current._integrator.operator) != (
+                if (
+                    current._integrator.dt,
+                    current._integrator.operator,
+                    current._integrator.projection_max_iterations,
+                    current._integrator.projection_tolerance,
+                ) != (
                     self._integrator.dt,
                     self._integrator.operator,
+                    self._integrator.projection_max_iterations,
+                    self._integrator.projection_tolerance,
                 ):
-                    raise ValueError("Use the same integration method and dt")
+                    raise ValueError(
+                        "Use the same integration method and dt with matching projection settings"
+                    )
         for op in dict.fromkeys(operations):
             if (
                 op.runtime is not self.runtime

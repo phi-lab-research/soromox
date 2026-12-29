@@ -8,9 +8,38 @@ import jax.numpy as jnp
 from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, inputs
 from ...queries import UnsupportedQueryError
 from ...status import Status
+from ..constraints import recording_derivatives
 from ..math.linear_algebra import solve_policy
 
 zeros_like = jnp.zeros_like
+
+
+def add_offset(value: jax.Array, direction: jax.Array, scale: float) -> jax.Array:
+    """Select a neighboring evaluation point.
+
+    Args:
+        value: Primal storage.
+        direction: Input direction.
+        scale: Signed magnitude.
+
+    Returns:
+        The array at the displaced point.
+    """
+    return value + scale * direction
+
+
+def interval_slope(lower: jax.Array, upper: jax.Array, radius: float) -> jax.Array:
+    """Compute the derivative of a uniform interval average.
+
+    Args:
+        lower: Output at the lower endpoint.
+        upper: Output at the upper endpoint.
+        radius: Half the interval width.
+
+    Returns:
+        Derivative with respect to the interval center.
+    """
+    return (upper - lower) * (0.5 / radius)
 
 
 def check(binding: DifferentiableQuery) -> None:
@@ -58,11 +87,13 @@ def linearize(
         """
         return binding.operation(**(values | unpack(xs)), errors="return")
 
+    recording = recording_derivatives.set(True)
     token = solve_policy.set(binding.derivative_mode)
     try:
         value, push, status = jax.linearize(operation, *arrays, has_aux=True)
     finally:
         solve_policy.reset(token)
+        recording_derivatives.reset(recording)
     status.raise_if_failed()
 
     def pull(seed: Any) -> InputCotangents:

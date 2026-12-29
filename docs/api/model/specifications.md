@@ -12,6 +12,10 @@
 
 ::: soromox.model.CoordinateConstraint
 
+::: soromox.model.TransmissionConstraint
+
+::: soromox.model.ContactConstraint
+
 ::: soromox.model.InertiaSpec
 
 ::: soromox.model.diagonal_inertia

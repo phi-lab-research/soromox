@@ -7,16 +7,27 @@ import pytest
 import warp as wp
 
 import soromox as smx
-from soromox import model as sm
+import soromox.model as sm
+from soromox.execution.arrays import State
 from soromox.execution.constraints import EquationBlock
 from soromox.execution.warp.mechanics.frame_response import frame_response
-from tests.cases.mechanisms import compliant_arm
+from tests.cases.mechanisms import (
+    compliant_arm,
+    filtered_flexor,
+    rotary_stage,
+    uniform_rod,
+)
 from tests.execution.constraint_cases import (
+    check_constrained_steps,
     check_constraints,
     check_floating_pin,
+    check_four_bar,
+    check_impact_order_products,
     check_projection_budget,
     check_projection_momentum,
+    check_repeated_impacts,
 )
+from tests.execution.integration_cases import rotor
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -30,8 +41,8 @@ def test_constraints(device: str, solver: str) -> None:
     for check in (
         check_constraints,
         check_floating_pin,
-        check_projection_momentum,
         check_projection_budget,
+        check_projection_momentum,
     ):
         check(
             lambda m: m.prepare(
@@ -152,6 +163,424 @@ def test_weld_acceleration(device: str) -> None:
         )
 
 
+def test_constrained_steps(device: str) -> None:
+    """Check Warp stage projection, actuator state and captured responses.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    check_constrained_steps(
+        lambda m: m.prepare(
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        ),
+        lambda x: wp.array(x, dtype=wp.float64, device=device),
+        lambda x: x.numpy(),
+    )
+
+
+def test_mixed_constraints(device: str) -> None:
+    """Keep open and closed models in local order throughout a rollout.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    tree = compliant_arm()
+    lock = sm.CoordinateConstraint(
+        "lock", tree.joints[1].coordinate(), 0.0, relation="equal"
+    )
+    locked = tree.with_constraints(lock).build()
+    free = rotor()
+    runtime = smx.ModelRuntime.from_models(
+        [locked, free, locked], backend="warp", device=device, dtype="float64"
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    rows = runtime.constraint_equations(params, state)
+    assert rows[locked][lock].jacobian.shape == (2, 1, 2)
+    assert rows[free].values.jacobian.shape == (1, 0, 1)
+    projected = runtime.project_state(params, state)
+    force = {
+        locked: wp.ones((2, 2), dtype=wp.float64, device=device),
+        free: wp.ones((1, 1), dtype=wp.float64, device=device),
+    }
+    result = runtime.forward_dynamics(params, projected, external_force=force)
+    np.testing.assert_allclose(result[locked].numpy()[:, 1], 0.0, atol=1.0e-11)
+    np.testing.assert_allclose(result[free].numpy(), 1.0)
+    solver = runtime.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
+    saved = solver.rollout(params, state, duration=0.002, save_dt=0.001)
+    np.testing.assert_allclose(
+        saved.continuation.state[locked].v.numpy(), 0.0, atol=1.0e-11
+    )
+
+
+def test_four_bar(device: str) -> None:
+    """Check an independent loop reference.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    check_four_bar(
+        lambda m: m.prepare(
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        ),
+        lambda x: wp.array(x, dtype=wp.float64, device=device),
+        lambda x: x.numpy(),
+    )
+
+
+@pytest.mark.parametrize(
+    "method", [smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler(), smx.RK4()]
+)
+def test_projected_step_products(device: str, method: smx.IntegrationMethod) -> None:
+    """Check both derivative directions through a locked motor and filter.
+
+    Args:
+        device: Warp device.
+        method: Fixed step method.
+    """
+    tree = rotor().spec
+    lock = sm.TransmissionConstraint("lock", tree.actuators[0], 0.0, relation="equal")
+    runtime = (
+        tree.with_constraints(lock)
+        .build()
+        .prepare(
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        )
+    )
+    p = runtime.parameters()
+    x = runtime.state(p)
+    u = runtime.control(motor=runtime.import_arrays(np.ones((1, 1))))
+    step = runtime.integrator(method, dt=0.001).query("step", wrt=("control",))
+    y, linear = step.linearize(p, x, u)
+    with linear:
+        tangent = linear.jvp(control=u)
+        np.testing.assert_allclose(tangent.q.numpy(), 0.0, atol=1.0e-12)
+        np.testing.assert_allclose(tangent.v.numpy(), 0.0, atol=1.0e-12)
+        np.testing.assert_allclose(
+            tangent.actuator_state.numpy(), y.actuator_state.numpy(), rtol=1.0e-10
+        )
+        gradient = linear.vjp(
+            y.tangent(actuator_state=runtime.import_arrays(np.ones((2, 1))))
+        )
+        np.testing.assert_allclose(
+            gradient.control.motor.numpy(), y.actuator_state.numpy().sum(), rtol=1.0e-10
+        )
+
+
+def test_normal_force_products(device: str) -> None:
+    """Distinguish binding, separating and ambiguous stops in a load derivative.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    tree = rotor().spec
+    bound = sm.CoordinateConstraint(
+        "stop", tree.root_joint.coordinate(), 0.0, relation="upper"
+    )
+    runtime = (
+        tree.with_constraints(bound)
+        .build()
+        .prepare(backend="warp", device=device, dtype="float64", num_worlds=2)
+    )
+    p = runtime.parameters()
+    x = runtime.state(p)
+    op = runtime.query("forward_dynamics", wrt=("external_force",))
+    load = runtime.import_arrays(np.array([[1.0], [-1.0]]))
+    with op.linearize(p, x, external_force=load)[1] as linear:
+        np.testing.assert_allclose(
+            linear.jvp(external_force=load).numpy(), [[0.0], [-1.0]]
+        )
+        np.testing.assert_allclose(
+            linear.vjp(load).external_force.numpy(), [[0.0], [-1.0]]
+        )
+    with pytest.raises(smx.NumericalError):
+        op.linearize(p, x, external_force=wp.zeros_like(load))
+    step = runtime.integrator(smx.SemiImplicitEuler(), dt=0.001).query(
+        "step", wrt=("state",)
+    )
+    with pytest.raises(smx.NumericalError):
+        step.linearize(p, x)
+
+
+def test_pinned_rod_rollout(device: str) -> None:
+    """Replay a spatial closure on a floating, deformable mechanism.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    beam = uniform_rod("beam", 0.2)
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.2, 0.0, 0.0)))
+    tree = sm.ModelSpec(beam, root_joint=sm.JointSpec.free()).constrain(
+        "tip", anchor, beam.tip, kind="point"
+    )
+    model = tree.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, strain_components=("kappa_y", "kappa_z")
+        )
+    )
+    runtime = model.prepare(
+        backend="warp",
+        device=device,
+        dtype="float64",
+        num_worlds=2,
+        forward_dynamics_solver="recursive",
+    )
+    params = runtime.parameters()
+    initial = runtime.state(params)
+    step = runtime.integrator(
+        smx.LinearlyImplicitEuler(),
+        dt=1.0e-4,
+        projection_max_iterations=4,
+        projection_tolerance=1.0e-12,
+    )
+    expected = step.step(params, step.step(params, initial))
+    actual = step.rollout(params, initial, duration=2.0e-4).continuation.state
+    np.testing.assert_allclose(actual.v.numpy(), expected.v.numpy(), atol=1.0e-11)
+    assert np.linalg.norm(actual.v.numpy()) > 0.0
+    equations = runtime.constraint_equations(params, actual).values
+    np.testing.assert_allclose(equations.position_error.numpy(), 0.0, atol=1.0e-11)
+    np.testing.assert_allclose(equations.velocity_error.numpy(), 0.0, atol=1.0e-11)
+    if runtime.device.is_cuda:
+        status = runtime.status()
+        graph = step.capture(params, initial, runtime.control(), steps=2, status=status)
+        graph.launch()
+        status.raise_if_failed()
+        np.testing.assert_allclose(initial.v.numpy(), expected.v.numpy(), atol=1.0e-11)
+
+
+@pytest.mark.parametrize("solver", ["recursive", "dense"])
+@pytest.mark.parametrize("mode", ["mixed", "autodiff"])
+def test_impact_products(device: str, solver: str, mode: str) -> None:
+    """Differentiate the time of a coupled impact in one of two worlds.
+
+    Args:
+        device: Warp device.
+        solver: Mechanical response method.
+        mode: Local derivative rule.
+    """
+    tree = rotary_stage()
+    stop = sm.CoordinateConstraint(
+        "limit", tree.joints[1].coordinate(), 0.0, relation="upper"
+    )
+    runtime = (
+        tree.with_constraints(stop)
+        .build()
+        .prepare(
+            backend="warp",
+            device=device,
+            dtype="float64",
+            num_worlds=2,
+            forward_dynamics_solver=solver,
+        )
+    )
+    params = runtime.parameters()
+    initial = np.array([[0.0, -0.0004], [0.0, -0.002]])
+    speed = runtime.import_arrays(np.array([[0.0, 1.0], [0.0, 1.0]]))
+    state = runtime.state(params, q=runtime.import_arrays(initial), v=speed)
+    integrator = runtime.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    step = integrator.query("step", wrt=("state",), derivative_mode=mode)
+    output, linear = step.linearize(params, state)
+    with linear:
+        direction = state.tangent(q=speed)
+        gradient = linear.jvp(state=direction)
+        cotangent = linear.vjp(output.tangent(q=runtime.import_arrays(np.ones((2, 2)))))
+        np.testing.assert_allclose(
+            gradient.q.numpy(), [[1 / 16, 0.0], [0.0, 1.0]], atol=1e-10
+        )
+        np.testing.assert_allclose(
+            cotangent.state.q.numpy()[:, 1], [1 / 16, 1.0], atol=1e-10
+        )
+
+
+def test_transmission_bias(device: str) -> None:
+    """Compare signed routed accelerations with differences of physical rates.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    spec = filtered_flexor()
+    link = spec.root
+    chord = sm.Span(sm.world_frame.offset(sm.Transform(xyz=(0.0, 0.12, 0.0))), link.tip)
+    cable = sm.ActuatorSpec(
+        "cable", transmission=sm.Pushrod(chord), model=sm.DirectEffort()
+    )
+    winding = sm.Span(
+        link.frame(fraction=0.0, offset_yz=(0.003, 0)),
+        link.frame(fraction=1.0, offset_yz=(0.003, 0)),
+        routing=sm.routing.PrescribedPath.helical(radius=0.003, turns=2.0),
+    )
+    tendon = sm.ActuatorSpec(
+        "wound", transmission=sm.Tendon(winding), model=sm.DirectEffort()
+    )
+    spec = spec.with_actuators(cable, tendon).with_constraints(
+        sm.TransmissionConstraint("extension", cable, 0.0, relation="equal"),
+        sm.TransmissionConstraint("winding", tendon, 0.0, relation="upper"),
+    )
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, strain_components=("kappa_y", "kappa_z")
+        )
+    )
+    runtime = model.prepare(backend="warp", device=device, dtype="float64")
+    p = runtime.parameters()
+    q = np.array([[0.3, -0.4, 0.1, 0.2]])
+    v = np.array([[-3.0, 2.0, 1.0, -1.0]])
+
+    def state(dt: float) -> State:
+        """Advance the modal coordinates along the test velocity."""
+        return runtime.state(
+            p, q=runtime.import_arrays(q + dt * v), v=runtime.import_arrays(v)
+        )
+
+    bias = runtime.constraint_equations(p, state(0.0)).values.acceleration_bias.numpy()
+    rates = [runtime.transmission_rates(p, state(dt)).numpy() for dt in (1e-5, -1e-5)]
+    reference = (rates[0] - rates[1]) * np.array([[1.0, -1.0]]) / 2e-5
+    np.testing.assert_allclose(bias, reference, rtol=1e-7, atol=1e-10)
+    assert np.all(np.abs(bias) > 1e-9)
+
+
+def test_simultaneous_impact(device: str) -> None:
+    """Check device replay and ambiguous arrival order for two stops.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    spec = rotary_stage()
+    stops = tuple(
+        sm.CoordinateConstraint(j.name, j.coordinate(), 0.0, relation="upper")
+        for j in spec.joints
+    )
+    runtime = (
+        spec.with_constraints(*stops)
+        .build()
+        .prepare(
+            backend="warp",
+            device=device,
+            dtype="float64",
+            max_concurrent_loads=1,
+            forward_dynamics_solver="recursive",
+        )
+    )
+    p = runtime.parameters()
+    x = runtime.state(
+        p,
+        q=runtime.import_arrays(np.array([[-0.0004, -0.0004]])),
+        v=runtime.import_arrays(np.ones((1, 2))),
+    )
+    solver = runtime.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    with pytest.raises(smx.NumericalError):
+        solver.query("step", wrt=("state",)).linearize(p, x)
+    if device != "cpu":
+        status = runtime.status()
+        graph = solver.capture(p, x, runtime.control(), steps=1, status=status)
+        graph.launch()
+        status.raise_if_failed()
+        np.testing.assert_allclose(x.q.numpy(), 0.0, atol=1e-10)
+        np.testing.assert_allclose(x.v.numpy(), 0.0, atol=1e-10)
+        # The second joint hits first. Its impulse alone sends the first
+        # joint into its stop, with no change to the recorded launch graph.
+        x.q.assign(np.array([[-0.00002, -0.0004]]))
+        x.v.assign(np.array([[0.0, 1.0]]))
+        graph.launch()
+        status.raise_if_failed()
+        np.testing.assert_allclose(x.q.numpy(), 0.0, atol=1e-10)
+        np.testing.assert_allclose(x.v.numpy(), 0.0, atol=1e-10)
+
+
+def test_release_derivative(device: str) -> None:
+    """Check the derivative of release time against two nearby trajectories.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    spec = rotor().spec
+    stop = sm.CoordinateConstraint(
+        "stop", spec.root_joint.coordinate(), 0.0, relation="upper"
+    )
+    runtime = (
+        spec.with_constraints(stop)
+        .build()
+        .prepare(backend="warp", device=device, dtype="float64")
+    )
+    p = runtime.parameters()
+    speed = runtime.import_arrays(np.ones((1, 1)))
+    load = runtime.import_arrays(np.array([[-2.0]]))
+    control = runtime.control(motor=load)
+
+    def state(offset: float) -> State:
+        """Perturb the initial distance to the stop."""
+        return runtime.state(
+            p,
+            q=runtime.import_arrays(np.array([[-0.0004 + offset]])),
+            v=speed,
+            actuator_state=load,
+        )
+
+    solver = runtime.integrator(smx.RK4(), dt=0.001)
+    initial = state(0.0)
+    query = solver.query("step", wrt=("state",))
+    with query.linearize(p, initial, control)[1] as linear:
+        slope = linear.jvp(state=initial.tangent(q=speed))
+        plus, minus = (solver.step(p, state(h), control) for h in (1e-7, -1e-7))
+        for field in ("q", "v"):
+            reference = (
+                getattr(plus, field).numpy() - getattr(minus, field).numpy()
+            ) / 2e-7
+            np.testing.assert_allclose(
+                getattr(slope, field).numpy(), reference, rtol=1e-6, atol=1e-9
+            )
+
+
+def test_impact_order_products(device: str) -> None:
+    """Check derivatives for both orders of a pair of impacts.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    check_impact_order_products(
+        lambda m: m.prepare(
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        ),
+        lambda x: wp.array(x, dtype=wp.float64, device=device),
+        lambda x: x.numpy(),
+    )
+
+
+def test_repeated_impacts(device: str) -> None:
+    """Check repeated impacts and their derivatives.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    check_repeated_impacts(
+        lambda m: m.prepare(
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        ),
+        lambda x: wp.array(x, dtype=wp.float64, device=device),
+        lambda x: x.numpy(),
+    )
+
+
 def test_recursive_implicit_constraint_derivative(device: str) -> None:
     """Compare the constrained step tangent with a centered difference.
 
@@ -220,3 +649,33 @@ def test_projection_replay(device: str) -> None:
             wp.capture_launch(capture.graph)
         status.raise_if_failed()
         np.testing.assert_allclose(projected.q.numpy(), 0.0, atol=2.0e-11)
+
+
+def test_integrator_projection_budget(device: str) -> None:
+    """Apply the projection budget at step entry and report failed worlds.
+
+    Args:
+        device: Warp device alias.
+    """
+    tree = compliant_arm()
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.0)))
+    model = tree.constrain("pin", anchor, tree.links[1].tip, kind="point").build()
+    runtime = model.prepare(
+        backend="warp", device=device, dtype="float64", num_worlds=2
+    )
+    params = runtime.parameters()
+    guess = runtime.state(
+        params, q=runtime.import_arrays(np.array([[0.0, 0.0], [0.2, 0.0]]))
+    )
+    with pytest.raises(ValueError, match="max_iterations"):
+        runtime.integrator(smx.RK4(), dt=0.001, projection_max_iterations=0)
+    with pytest.raises(ValueError, match="tolerance"):
+        runtime.integrator(smx.RK4(), dt=0.001, projection_tolerance=float("nan"))
+    limited = runtime.integrator(smx.RK4(), dt=0.001, projection_max_iterations=1)
+    _, status = limited.step(params, guess, errors="return")
+    np.testing.assert_array_equal(status.code.numpy(), [0, 3])
+    solver = runtime.integrator(
+        smx.RK4(), dt=0.001, projection_max_iterations=5, projection_tolerance=1.0e-10
+    )
+    result = solver.step(params, guess)
+    np.testing.assert_allclose(result.q.numpy(), 0.0, atol=2.0e-10)

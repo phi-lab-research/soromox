@@ -20,6 +20,7 @@ def record(
     values: dict[str, Any],
     stages: Sequence[ForwardDynamicsStage],
     boundaries: list[tuple[list[int], list[int]]],
+    num_impacts: int,
 ) -> Sequence[np.ndarray | Scalar]:
     """Construct a world-independent recording in input and result field order.
 
@@ -29,6 +30,7 @@ def record(
         values: Symbolic operands and fixed frame selection.
         stages: Numerical solves captured in evaluation order.
         boundaries: Receives residual and acceleration slots for each solve.
+        num_impacts: Number of impulse updates for the accepted step.
 
     Returns:
         Symbolic arrays in the order used to flatten the primal result.
@@ -83,5 +85,6 @@ def record(
         binding.name,
         values,
         integrator=integrator,
+        num_impacts=num_impacts,
         implicit_solve=implicit_solve if stages else None,
     )
