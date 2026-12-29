@@ -33,16 +33,16 @@ def test_shared_motion() -> None:
         model = serial_model()
         run = model.prepare(backend="jax", device="cpu", dtype="float64")
         params = run.parameters()
-        path = layout.build_dynamics_layout(model, 1).motion_traversal
-        fields = jnp.concatenate(
-            [params._leaves[key][0].ravel() for key in path.fields]
+        motion_traversal = layout.build_dynamics_layout(model, 1).motion_traversal
+        packed_params = jnp.concatenate(
+            [params._leaves[key][0].ravel() for key in motion_traversal.fields]
         )
-        grid = jnp.asarray(path.material_coordinates[0])
+        material_coordinates = jnp.asarray(motion_traversal.material_coordinates[0])
         rng = np.random.default_rng(18)
         size = model.num_generalized_velocities
         q, v = jnp.asarray(rng.normal(0, 0.1, (2, size)))
-        seeds = jnp.asarray(rng.normal(size=(size, 2)))
-        com = jnp.asarray(rng.normal(0, 0.01, (len(path.targets), 3)))
+        velocity_directions = jnp.asarray(rng.normal(size=(size, 2)))
+        com = jnp.asarray(rng.normal(0, 0.01, (len(motion_traversal.targets), 3)))
 
         def poses(x: jax.Array) -> jax.Array:
             """Compose world poses without the recursive solver.
@@ -53,7 +53,9 @@ def test_shared_motion() -> None:
             Returns:
                 World poses of all nodes.
             """
-            return eval_node_motion(path, fields, x, grid)[0]
+            return eval_node_motion(
+                motion_traversal, packed_params, x, material_coordinates
+            )[0]
 
         def velocity(x: jax.Array) -> tuple[jax.Array, jax.Array]:
             """Differentiate mounted points along the velocity direction.
@@ -65,9 +67,11 @@ def test_shared_motion() -> None:
                 Angular and center velocities at each mass.
             """
             pose, delta = jax.jvp(poses, (x,), (v,))
-            twist = point_jacobians(pose, delta[..., None])[path.targets, :, 0]
+            twist = point_jacobians(pose, delta[..., None])[
+                motion_traversal.targets, :, 0
+            ]
             return twist[:, :3], twist[:, 3:] + jnp.einsum(
-                "sij,sj->si", delta[path.targets, :3, :3], com
+                "sij,sj->si", delta[motion_traversal.targets, :3, :3], com
             )
 
         (
@@ -78,13 +82,21 @@ def test_shared_motion() -> None:
             angular_bias_acceleration,
             linear_bias_acceleration,
             valid,
-        ) = eval_motion(path, fields, q, v, grid, seeds, com)
+        ) = eval_motion(
+            motion_traversal,
+            packed_params,
+            q,
+            v,
+            material_coordinates,
+            velocity_directions,
+            com,
+        )
         assert valid
         pose = poses(q)
-        expected = point_jacobians(pose, jax.jacfwd(poses)(q)) @ seeds
+        expected = point_jacobians(pose, jax.jacfwd(poses)(q)) @ velocity_directions
         (spin, _), (angular, acceleration) = jax.jvp(velocity, (q,), (v,))
         np.testing.assert_allclose(
-            centers[:, :3, :3], pose[path.targets, :3, :3], atol=1e-12
+            centers[:, :3, :3], pose[motion_traversal.targets, :3, :3], atol=1e-12
         )
         np.testing.assert_allclose(positions, pose[:, :3, 3], atol=1e-12)
         np.testing.assert_allclose(columns, expected, atol=1e-11)
@@ -133,24 +145,26 @@ def test_local_strain_columns() -> None:
         }
     )
     with jax.enable_x64(True):
-        path = layout.build_dynamics_layout(model, 1).motion_traversal
+        motion_traversal = layout.build_dynamics_layout(model, 1).motion_traversal
         params = model.prepare(
             backend="jax", device="cpu", dtype="float64"
         ).parameters()
-        fields = jnp.concatenate(
-            [params._leaves[key][0].ravel() for key in path.fields]
+        packed_params = jnp.concatenate(
+            [params._leaves[key][0].ravel() for key in motion_traversal.fields]
         )
-        rows = path.steps[path.steps[:, traversal.KIND] == traversal.BACKBONE]
+        rows = motion_traversal.steps[
+            motion_traversal.steps[:, traversal.KIND] == traversal.BACKBONE
+        ]
         q = jnp.arange(1, model.num_generalized_velocities + 1, dtype=jnp.float64)
         fraction = jnp.asarray(rows[:, traversal.LOWER])
         dense = strain_basis.eval_strain_basis(
-            path, jnp.asarray(rows), fraction, fields, traversal.LEFT
+            motion_traversal, jnp.asarray(rows), fraction, packed_params, traversal.LEFT
         )
         with patch.object(
             strain_basis, "_mode_values", wraps=strain_basis._mode_values
         ) as evaluate:
             actual = strain_basis.eval_strain_delta(
-                path, rows, fraction, fields, q, traversal.LEFT
+                motion_traversal, rows, fraction, packed_params, q, traversal.LEFT
             )
         assert evaluate.call_args.args[5].shape == (len(rows), 3)
         np.testing.assert_allclose(actual, dense @ q, atol=1e-13)
@@ -180,27 +194,38 @@ def test_grouped_motion(case: str) -> None:
         model = hinged_tree()
 
     with jax.enable_x64(True):
-        path = layout.build_dynamics_layout(model, 1).motion_traversal
-        groups = path.motion_groups
+        motion_traversal = layout.build_dynamics_layout(model, 1).motion_traversal
+        groups = motion_traversal.motion_groups
         packed = np.concatenate(
             (groups.fixed, *(g.indices for g in groups.strain), groups.joints)
         )
-        np.testing.assert_array_equal(packed[groups.order], np.arange(len(path.steps)))
-        params = model.prepare(backend="jax", dtype="float64").parameters()
-        fields = jnp.concatenate(
-            [params._leaves[key][0].ravel() for key in path.fields]
+        np.testing.assert_array_equal(
+            packed[groups.order], np.arange(len(motion_traversal.steps))
         )
-        grid = jnp.asarray(path.material_coordinates[0])
+        params = model.prepare(backend="jax", dtype="float64").parameters()
+        packed_params = jnp.concatenate(
+            [params._leaves[key][0].ravel() for key in motion_traversal.fields]
+        )
+        material_coordinates = jnp.asarray(motion_traversal.material_coordinates[0])
         q = jnp.linspace(0.1, 0.5, model.num_generalized_coordinates)
         tangent = jnp.cos(q)
 
-        motion = partial(eval_relative_motion, path, fields, coordinates=grid)
+        motion = partial(
+            eval_relative_motion,
+            motion_traversal,
+            packed_params,
+            material_coordinates=material_coordinates,
+        )
         _, derivative, valid = jax.jvp(motion, (q,), (tangent,), has_aux=True)
         assert valid
         h = 2e-6
         difference = (motion(q + h * tangent)[0] - motion(q - h * tangent)[0]) / (2 * h)
         np.testing.assert_allclose(derivative, difference, atol=2e-9, rtol=2e-9)
         if case == "mixed":
-            index = int(path.steps[groups.strain[0].indices[0], traversal.FIELD])
-            invalid = fields.at[index + 1].set(0.1)
-            assert not eval_relative_motion(path, invalid, q, grid)[1]
+            index = int(
+                motion_traversal.steps[groups.strain[0].indices[0], traversal.FIELD]
+            )
+            invalid = packed_params.at[index + 1].set(0.1)
+            assert not eval_relative_motion(
+                motion_traversal, invalid, q, material_coordinates
+            )[1]
