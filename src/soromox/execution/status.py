@@ -37,6 +37,7 @@ OPERATION_IDS = {
     "forward_dynamics": 503,
     "inertia_product": 504,
     "static_residual": 505,
+    "constraint_dynamics": 506,
     # Actuation
     "actuation": 601,
     # Integration

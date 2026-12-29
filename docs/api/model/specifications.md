@@ -10,6 +10,8 @@
 
 ::: soromox.model.Closure
 
+::: soromox.model.CoordinateConstraint
+
 ::: soromox.model.InertiaSpec
 
 ::: soromox.model.diagonal_inertia

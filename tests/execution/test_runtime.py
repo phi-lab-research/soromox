@@ -122,7 +122,7 @@ def test_world_identity_and_structure(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_tree_and_closure_binding(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Resolve open trees and reject closures before any numerical launch.
+    """Resolve trees with and without closures before any numerical launch.
 
     Args:
         monkeypatch: Supply a backend that records numerical calls.
@@ -139,10 +139,8 @@ def test_tree_and_closure_binding(monkeypatch: pytest.MonkeyPatch) -> None:
             "bridge", tree.links[1].tip, tree.links[2].tip, kind=kind
         ).build()
         mixed = ModelRuntime.from_models([model, loop, model], backend="warp")
-        with pytest.raises(UnsupportedQueryError, match=r"worlds \(1,\).*closures"):
-            mixed.query("forward_kinematics")
-        with pytest.raises(UnsupportedQueryError, match="closures"):
-            loop.prepare(backend="jax").query("forward_dynamics")
+        assert callable(mixed.query("forward_kinematics"))
+        assert callable(loop.prepare(backend="jax").query("forward_dynamics"))
     assert probe.calls == 0
 
 

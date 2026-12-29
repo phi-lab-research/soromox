@@ -66,7 +66,7 @@ def test_execution_docstrings() -> None:
     files = [
         path
         for package in (execution, execution / "jax", execution / "warp")
-        for area in ("math", "mechanics", "derivatives")
+        for area in ("math", "mechanics", "derivatives", "constraints")
         for path in (package / area).rglob("*.py")
     ]
     files.extend([execution / "derivatives.py", execution / "warp" / "fields.py"])

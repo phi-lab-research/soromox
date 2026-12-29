@@ -1,0 +1,244 @@
+# ruff: noqa: UP018
+"""Device assembly and rank aware elimination of simultaneous equations."""
+
+from typing import Any
+
+import warp as wp
+
+
+@wp.kernel(enable_backward=False)
+def coordinate_kernel(
+    q: wp.array2d[Any],
+    position: int,
+    velocity: int,
+    target: wp.float64,
+    row: int,
+    gap: wp.array2d[wp.float64],
+    jac: wp.array3d[wp.float64],
+) -> None:
+    """Write one scalar row for each world.
+
+    Args:
+        q: Configuration.
+        position: Configuration column.
+        velocity: Tangent column.
+        target: Prescribed position.
+        row: Equation offset.
+        gap: Position errors.
+        jac: Tangent columns.
+
+    Returns:
+        None. Write device outputs in place.
+    """
+    w = wp.tid()
+    gap[w, row] = wp.float64(q[w, position]) - target
+    jac[w, row, velocity] = wp.float64(1.0)
+
+
+@wp.kernel(enable_backward=False)
+def closure_kernel(
+    first: wp.array3d[Any],
+    second: wp.array3d[Any],
+    left: wp.array3d[Any],
+    right: wp.array3d[Any],
+    weld: bool,
+    row: int,
+    gap: wp.array2d[wp.float64],
+    jac: wp.array3d[wp.float64],
+) -> None:
+    """Assemble world translation and first frame rotation equations.
+
+    Args:
+        first: First frame poses.
+        second: Second frame poses.
+        left: First frame Jacobians.
+        right: Second frame Jacobians.
+        weld: Include rotation rows.
+        row: Equation offset.
+        gap: Position errors.
+        jac: Tangent columns.
+
+    Returns:
+        None. Write device outputs in place.
+    """
+    w = wp.tid()
+    a = wp.mat33d()
+    b = wp.mat33d()
+    for i in range(3):
+        gap[w, row + i] = wp.float64(second[w, i, 3]) - wp.float64(first[w, i, 3])
+        for k in range(jac.shape[2]):
+            jac[w, row + i, k] = wp.float64(right[w, 3 + i, k]) - wp.float64(
+                left[w, 3 + i, k]
+            )
+        for j in range(3):
+            a[i, j] = wp.float64(first[w, i, j])
+            b[i, j] = wp.float64(second[w, i, j])
+    if weld:
+        r = wp.transpose(a) * b
+        vector = wp.float64(0.5) * wp.vec3d(
+            r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]
+        )
+        sine = wp.length(vector)
+        cosine = (wp.trace(r) - wp.float64(1.0)) * wp.float64(0.5)
+        coefficient = wp.float64(1.0) / wp.float64(12.0)
+        if sine > wp.float64(1.0e-6):
+            angle = wp.atan2(sine, cosine)
+            vector = vector * (angle / sine)
+            if angle > wp.float64(1.0e-4):
+                coefficient = (
+                    wp.float64(1.0)
+                    - wp.float64(0.5) * angle / wp.tan(wp.float64(0.5) * angle)
+                ) / (angle * angle)
+        elif cosine < wp.float64(0.0):
+            vector = wp.vec3d(wp.float64(wp.nan))
+        for i in range(3):
+            gap[w, row + 3 + i] = vector[i]
+        for k in range(jac.shape[2]):
+            omega = wp.vec3d()
+            for i in range(3):
+                omega[i] = wp.float64(right[w, i, k]) - wp.float64(left[w, i, k])
+            omega = wp.transpose(a) * omega
+            cross = wp.cross(vector, omega)
+            column = (
+                omega - wp.float64(0.5) * cross + coefficient * wp.cross(vector, cross)
+            )
+            for i in range(3):
+                jac[w, row + 3 + i, k] = column[i]
+
+
+@wp.kernel(enable_backward=False)
+def rates_kernel(
+    jac: wp.array3d[wp.float64],
+    plus: wp.array3d[wp.float64],
+    minus: wp.array3d[wp.float64],
+    scale: wp.float64,
+    v: wp.array2d[Any],
+    rate: wp.array2d[wp.float64],
+    bias: wp.array2d[wp.float64],
+) -> None:
+    """Apply tangent rows and their directional derivative.
+
+    Args:
+        jac: Tangent rows.
+        plus: Rows after a positive displacement.
+        minus: Rows after a negative displacement.
+        scale: Reciprocal displacement interval.
+        v: Velocity.
+        rate: Velocity errors.
+        bias: Convective acceleration.
+
+    Returns:
+        None. Write device outputs in place.
+    """
+    w, i = wp.tid()
+    u = wp.float64(0.0)
+    c = wp.float64(0.0)
+    for j in range(v.shape[1]):
+        u += jac[w, i, j] * wp.float64(v[w, j])
+        c += (plus[w, i, j] - minus[w, i, j]) * wp.float64(v[w, j])
+    rate[w, i] = u
+    bias[w, i] = scale * c
+
+
+@wp.kernel(enable_backward=False)
+def solve_kernel(
+    jac: wp.array3d[wp.float64],
+    response: wp.array3d[wp.float64],
+    free: wp.array2d[Any],
+    error: wp.array2d[wp.float64],
+    position: wp.array2d[wp.float64],
+    mode: int,
+    regularization: wp.float64,
+    tolerance: wp.float64,
+    system: wp.array3d[wp.float64],
+    reaction: wp.array2d[wp.float64],
+    force: wp.array2d[wp.float64],
+    rank: wp.array[int],
+    codes: wp.array[int],
+    out: wp.array2d[Any],
+) -> None:
+    """Eliminate independent rows and check all original residuals.
+
+    Args:
+        jac: Constraint Jacobian.
+        response: Transposed response columns.
+        free: Free acceleration or velocity.
+        error: Acceleration bias or position residual.
+        position: Final position error for velocity projection.
+        mode: Zero for dynamics, one for position, two for velocity.
+        regularization: Diagonal compliance.
+        tolerance: Relative numerical threshold.
+        system: Symmetric elimination workspace.
+        reaction: Row multipliers.
+        force: Generalized reaction.
+        rank: Independent equation count.
+        codes: Per-world numerical failures.
+        out: Corrected acceleration, displacement or velocity.
+
+    Returns:
+        None. Write device outputs in place.
+    """
+    w = wp.tid()
+    count = jac.shape[1]
+    n = jac.shape[2]
+    zero = wp.float64(0.0)
+    rank[w] = 0
+    codes[w] = 0
+    for i in range(count):
+        residual = error[w, i]
+        if mode == 2:
+            residual = wp.float64(0.0)
+        if mode != 1:
+            for k in range(n):
+                residual += jac[w, i, k] * wp.float64(free[w, k])
+        reaction[w, i] = -residual
+        for j in range(i + 1):
+            value = wp.float64(0.0)
+            for k in range(n):
+                value += jac[w, i, k] * response[w, j, k]
+            initial = value
+            for k in range(j):
+                value -= system[w, i, k] * system[w, j, k] * system[w, k, k]
+            if i == j:
+                if value > tolerance * wp.abs(initial):
+                    rank[w] += 1
+                else:
+                    value = wp.float64(0.0)
+                system[w, i, i] = value + regularization
+            else:
+                factor = wp.float64(0.0)
+                if system[w, j, j] > zero:
+                    factor = value / system[w, j, j]
+                system[w, i, j] = factor
+                reaction[w, i] -= factor * reaction[w, j]
+    for index in range(count):
+        i = count - 1 - index
+        value = wp.float64(0.0)
+        if system[w, i, i] > zero:
+            value = reaction[w, i] / system[w, i, i]
+            for j in range(i + 1, count):
+                value -= system[w, j, i] * reaction[w, j]
+        reaction[w, i] = value
+    for k in range(n):
+        corrected = wp.float64(0.0)
+        if mode != 1:
+            corrected = wp.float64(free[w, k])
+        applied = wp.float64(0.0)
+        for i in range(count):
+            corrected += response[w, i, k] * reaction[w, i]
+            applied += jac[w, i, k] * reaction[w, i]
+        out[w, k] = type(free[w, k])(corrected)
+        force[w, k] = applied
+    for i in range(count):
+        check = regularization * reaction[w, i]
+        if mode != 2:
+            check += error[w, i]
+        elif not wp.isfinite(position[w, i]) or wp.abs(position[w, i]) > tolerance:
+            codes[w] = 3
+        scale = wp.float64(1.0) + wp.abs(check)
+        for k in range(n):
+            entry = jac[w, i, k] * wp.float64(out[w, k])
+            scale += wp.abs(entry)
+            check += entry
+        if not wp.isfinite(check) or wp.abs(check) > tolerance * scale:
+            codes[w] = 3

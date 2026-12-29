@@ -27,6 +27,7 @@ from .actuation.transmissions.routing.route import (
     Span,
     Spool,
 )
+from .constraints import Closure, CoordinateConstraint
 from .cross_sections import (
     CrossSection,
     CrossSectionProfile,
@@ -34,7 +35,7 @@ from .cross_sections import (
     MaterialProfile,
 )
 from .frames import Frame, FrameBinding, Transform, world_frame
-from .graph import Closure, Connection, ModelSpec
+from .graph import Connection, ModelSpec
 from .layout import JointLayout, LinkLayout
 from .model import Model
 from .parameter_refs import ModelParameters, ParameterRef, ParameterSelection
@@ -59,6 +60,7 @@ __all__ = [
     "Closure",
     "Connection",
     "Coordinate",
+    "CoordinateConstraint",
     "CoordinateImpedance",
     "CoordinateSelection",
     "CoordinateView",

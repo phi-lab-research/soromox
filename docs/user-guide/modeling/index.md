@@ -16,7 +16,13 @@ returns a new graph. To create a branch, attach two children to frames on the
 same parent. Use `constrain` for an additional point or weld closure between
 existing frames. The closure records the constraint for a solver and leaves
 the original tree intact. JAX and Warp can [execute open trees](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees).
-They reject numerical queries for mechanisms with closures.
+For a closed mechanism, evaluate `run.constraint_equations(params, guess)`
+before projecting with `run.project_state(params, guess)`. Use
+`run.constraint_dynamics(params, state, control)` for reactions or
+`run.forward_dynamics(params, state, control)` for acceleration alone.
+A point matches origins in world axes. A weld also matches orientation.
+Reactions on redundant rows can be nonunique. Compare their total generalized
+force. Bind a separate runtime for each constrained model.
 
 See the [modeling reference](../../api/model/index.md) for the accepted
 arguments and units. For a runnable dynamics example using the system
