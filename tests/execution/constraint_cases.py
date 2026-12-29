@@ -19,21 +19,23 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
     """
     tree = compliant_arm()
     fixed = sm.world_frame.offset(sm.Transform(xyz=(0.9, 0, 0)))
-    lock = sm.CoordinateConstraint("elbow", tree.joints[1].coordinate(), 0.0)
+    lock = sm.CoordinateConstraint(
+        "elbow", tree.joints[1].coordinate(), 0.0, relation="equal"
+    )
     for kind in ("point", "weld"):
         spec = tree.constrain(
             "bridge", fixed, tree.links[1].tip, kind=kind
         ).with_constraints(lock)
-        run = prepare(spec.build())
-        params = run.parameters()
-        state = run.state(params)
-        rows = run.constraint_equations(params, state)
+        runtime = prepare(spec.build())
+        params = runtime.parameters()
+        state = runtime.state(params)
+        rows = runtime.constraint_equations(params, state)
         block = rows[spec.closures[0]]
         assert block.position_error.shape == (2, 3 if kind == "point" else 6)
         np.testing.assert_allclose(
             host(block.jacobian)[0, :3], [[0, 0], [0.9, 0], [0, -0.4]], atol=1e-12
         )
-        result = run.constraint_dynamics(params, state)
+        result = runtime.constraint_dynamics(params, state)
         np.testing.assert_array_equal(host(result.rank), [2, 2])
         np.testing.assert_array_equal(
             host(result.num_dependent_rows), [2 if kind == "point" else 5] * 2
@@ -43,25 +45,27 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
             host(result.generalized_force), [[0, -0.8 * 9.81 * 0.2]] * 2, atol=1e-10
         )
         np.testing.assert_allclose(
-            host(run.forward_dynamics(params, state)), 0, atol=1e-10
+            host(runtime.forward_dynamics(params, state)), 0, atol=1e-10
         )
         assert result.reactions[lock].shape == (2, 1)
 
-    other = sm.CoordinateConstraint("other", tree.joints[1].coordinate(), 0.2)
-    run = prepare(tree.with_constraints(other).build())
-    params = run.parameters()
-    state = run.state(params)
-    projected = run.project_state(params, state, iterations=2)
+    other = sm.CoordinateConstraint(
+        "other", tree.joints[1].coordinate(), 0.2, relation="equal"
+    )
+    runtime = prepare(tree.with_constraints(other).build())
+    params = runtime.parameters()
+    state = runtime.state(params)
+    projected = runtime.project_state(params, state, iterations=2)
     np.testing.assert_allclose(host(projected.q)[:, 1], 0.2)
     np.testing.assert_allclose(host(state.q), 0)
-    run = prepare(tree.with_constraints(lock, other).build())
-    params = run.parameters()
+    runtime = prepare(tree.with_constraints(lock, other).build())
+    params = runtime.parameters()
     with pytest.raises(NumericalError):
-        run.project_state(params, run.state(params), iterations=2)
+        runtime.project_state(params, runtime.state(params), iterations=2)
     # Diagonal compliance makes the solve invertible while the two
     # physical rows still prescribe the same tangent direction.
-    regularized = run.constraint_dynamics(
-        params, run.state(params), regularization=0.01
+    regularized = runtime.constraint_dynamics(
+        params, runtime.state(params), regularization=0.01
     )
     np.testing.assert_array_equal(host(regularized.rank), [1, 1])
     np.testing.assert_array_equal(host(regularized.num_dependent_rows), [1, 1])
@@ -104,27 +108,29 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
         host: Array conversion for assertions.
     """
     model = floating_pin()
-    run = prepare(model)
-    params = run.parameters()
+    runtime = prepare(model)
+    params = runtime.parameters()
     velocity = np.linspace(-0.2, 0.3, 2 * model.num_generalized_velocities).reshape(
         2, -1
     )
-    state = run.state(params, v=run.import_arrays(velocity))
-    rows = run.constraint_equations(params, state).values
+    state = runtime.state(params, v=runtime.import_arrays(velocity))
+    rows = runtime.constraint_equations(params, state).values
     jac = host(rows.jacobian)
     displaced = []
     for interval in (1e-5, -1e-5):
-        q = run.retract_configuration(state.q, run.import_arrays(interval * velocity))
-        trial = run.state(params, q=q, v=state.v)
+        q = runtime.retract_configuration(
+            state.q, runtime.import_arrays(interval * velocity)
+        )
+        trial = runtime.state(params, q=q, v=state.v)
         displaced.append(
-            host(run.constraint_equations(params, trial).values.velocity_error)
+            host(runtime.constraint_equations(params, trial).values.velocity_error)
         )
     bias = (displaced[0] - displaced[1]) / 2e-5
     np.testing.assert_allclose(host(rows.acceleration_bias), bias, atol=2e-9)
-    result = run.constraint_dynamics(params, state)
-    mass = host(run.inertia_matrix(params, state))
+    result = runtime.constraint_dynamics(params, state)
+    mass = host(runtime.inertia_matrix(params, state))
     force = -sum(
-        host(getattr(run, name)(params, state))
+        host(getattr(runtime, name)(params, state))
         for name in ("coriolis_force", "gravity_force", "passive_force")
     )
     for w in range(2):

@@ -39,8 +39,10 @@ def test_bilateral_products(device: str, solver: str) -> None:
         solver: Mechanical factorization.
     """
     tree = compliant_arm()
-    lock = sm.CoordinateConstraint("lock", tree.joints[1].coordinate(), 0.0)
-    run = (
+    lock = sm.CoordinateConstraint(
+        "lock", tree.joints[1].coordinate(), 0.0, relation="equal"
+    )
+    runtime = (
         tree.with_constraints(lock)
         .build()
         .prepare(
@@ -51,13 +53,13 @@ def test_bilateral_products(device: str, solver: str) -> None:
             forward_dynamics_solver=solver,
         )
     )
-    params = run.parameters()
-    state = run.state(params)
-    load = run.import_arrays(np.array([[0.2, -0.8]]))
-    seed = run.import_arrays(np.array([[0.4, 0.1], [0.7, 0.2]]))
-    inertia = run.inertia_matrix(params, state).numpy()
+    params = runtime.parameters()
+    state = runtime.state(params)
+    load = runtime.import_arrays(np.array([[0.2, -0.8]]))
+    seed = runtime.import_arrays(np.array([[0.4, 0.1], [0.7, 0.2]]))
+    inertia = runtime.inertia_matrix(params, state).numpy()
     for policy in ("analytic", "autodiff", "mixed"):
-        query = run.query(
+        query = runtime.query(
             "forward_dynamics", wrt=("external_force",), derivative_mode=policy
         )
         with query.linearize(params, state, external_force=load)[1] as linear:
@@ -76,19 +78,19 @@ def test_weld_acceleration(device: str) -> None:
     """
     tree = compliant_arm()
     spec = tree.constrain("weld", sm.world_frame, tree.links[1].tip, kind="weld")
-    run = spec.build().prepare(
+    runtime = spec.build().prepare(
         backend="warp", device=device, num_worlds=2, dtype="float64"
     )
-    params = run.parameters()
+    params = runtime.parameters()
     q = np.array([[0.0, 0.0], [0.4, -0.3]])
     v = np.array([[0.3, -0.2], [-0.6, 0.4]])
 
     def equations(dt: float) -> EquationBlock:
         """Displace both joints along a fixed velocity."""
-        state = run.state(
-            params, q=run.import_arrays(q + dt * v), v=run.import_arrays(v)
+        state = runtime.state(
+            params, q=runtime.import_arrays(q + dt * v), v=runtime.import_arrays(v)
         )
-        return run.constraint_equations(params, state).values
+        return runtime.constraint_equations(params, state).values
 
     expected = (
         equations(1e-5).velocity_error.numpy() - equations(-1e-5).velocity_error.numpy()
@@ -96,9 +98,9 @@ def test_weld_acceleration(device: str) -> None:
     np.testing.assert_allclose(
         equations(0.0).acceleration_bias.numpy(), expected, atol=2e-10
     )
-    state = run.state(params)
-    load = run.import_arrays(v)
-    query = run.query(
+    state = runtime.state(params)
+    load = runtime.import_arrays(v)
+    query = runtime.query(
         "forward_dynamics", wrt=("external_force",), derivative_mode="autodiff"
     )
     with query.linearize(params, state, external_force=load)[1] as linear:

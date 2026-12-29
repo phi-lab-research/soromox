@@ -33,11 +33,11 @@ OPERATION_IDS = {
     "total_energy": 405,
     # Dynamics
     "dynamics_terms": 501,
+    "static_residual": 505,
     "inverse_dynamics": 502,
     "forward_dynamics": 503,
-    "inertia_product": 504,
-    "static_residual": 505,
     "constraint_dynamics": 506,
+    "inertia_product": 504,
     # Actuation
     "actuation": 601,
     # Integration

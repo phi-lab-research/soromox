@@ -28,7 +28,7 @@ from .recursive import record_recursive_dynamics
 
 
 def eval_query(
-    run: ModelRuntime,
+    runtime: ModelRuntime,
     graph: ExpressionGraph,
     name: str,
     values: dict[str, Any],
@@ -43,7 +43,7 @@ def eval_query(
     """Build a query from symbolic operands and an optional implicit solve.
 
     Args:
-        run: Homogeneous runtime providing the model and forward method.
+        runtime: Homogeneous runtime providing the model and forward method.
         graph: Scalar expressions shared by all worlds.
         name: Mechanical query or coupled step.
         values: Symbolic inputs and static query options.
@@ -58,13 +58,13 @@ def eval_query(
         UnsupportedQueryError: If the query or its sampling layout is unsupported.
         ValueError: If a step is requested without its integrator.
     """
-    model = run.models[0]
+    model = runtime.models[0]
     state, params = values["state"], values["params"]
     q, v, z, time = (
         state[model, None, key] for key in ("q", "v", "actuator_state", "time")
     )
     if name == "strain":
-        link, basis = strain_map(model, values["target"], run.num_worlds)
+        link, basis = strain_map(model, values["target"], runtime.num_worlds)
         weights = graph.sample(basis)
         if link.layout.spatial_discretization.normalize_rotation:
             weights = weights.astype(object)
@@ -78,14 +78,14 @@ def eval_query(
         if kinematic
         else layout.build_dynamics_layout(
             model,
-            run.num_worlds,
+            runtime.num_worlds,
             reduce_rigid=False,
-            frame_rows=run._frame_rows.get(model),
+            frame_rows=runtime._frame_rows.get(model),
         )
     )
     motion_traversal = (
         traversal.kinematics(
-            model, run.num_worlds, values["target"], run._frame_rows.get(model)
+            model, runtime.num_worlds, values["target"], runtime._frame_rows.get(model)
         )
         if kinematic
         else dynamics_layout.motion_traversal
@@ -148,7 +148,7 @@ def eval_query(
             )
             if implicit_solve is not None:
                 a = implicit_solve(dynamics_layout, packed, q, v, force)
-            elif run.forward_dynamics_solver == "recursive":
+            elif runtime.forward_dynamics_solver == "recursive":
                 a = record_recursive_dynamics(
                     graph,
                     dynamics_layout,
@@ -167,7 +167,7 @@ def eval_query(
                     graph, dynamics_layout, packed, q, v, dt
                 )
                 a = linear_algebra.record_linear_solve(mass, force - c - g - p)
-            if run.has_constraints:
+            if runtime.has_constraints:
 
                 def response(row: np.ndarray) -> np.ndarray:
                     """Apply the free inertia inverse to one Jacobian row.
@@ -178,7 +178,7 @@ def eval_query(
                     Returns:
                         One acceleration response.
                     """
-                    if run.forward_dynamics_solver == "recursive":
+                    if runtime.forward_dynamics_solver == "recursive":
                         return (
                             record_recursive_dynamics(
                                 graph,
@@ -193,7 +193,7 @@ def eval_query(
                         )
                     return linear_algebra.record_linear_solve(mass, row)
 
-                a = constrained_acceleration(run, graph, params, q, v, a, response)
+                a = constrained_acceleration(runtime, graph, params, q, v, a, response)
             return (
                 (a,)
                 if name == "forward_dynamics"

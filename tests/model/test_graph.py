@@ -174,3 +174,14 @@ def test_invalid_closure_and_inertia_owners() -> None:
     body = smx.InertiaSpec("payload", tree.root.tip, 0.1)
     with pytest.raises(ValueError, match="only once"):
         tree.with_inertias(body, body)
+
+
+def test_coordinate_constraint_relation() -> None:
+    """Require an explicit relation when prescribing a scalar coordinate."""
+    joint = compliant_arm().joints[1].coordinate()
+    with pytest.raises(TypeError, match="relation"):
+        smx.CoordinateConstraint("hold", joint, 0.0)
+    with pytest.raises(ValueError, match="constraint"):
+        smx.CoordinateConstraint("hold", joint, 0.0, relation="unknown")
+    hold = smx.CoordinateConstraint("hold", joint, 0.0, relation="equal")
+    assert hold.relation == "equal"

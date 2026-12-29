@@ -20,14 +20,14 @@ def test_floating_pin_precision() -> None:
         8, -1
     )
     with jax.enable_x64(True), jax.default_device(jax.devices("gpu")[0]):
-        run = model.prepare(
+        runtime = model.prepare(
             backend="jax", device="cuda:0", num_worlds=8, dtype="float64"
         )
-        params = run.parameters()
-        state = run.state(params, v=run.import_arrays(velocity))
-        rows = run.constraint_equations(params, state).values
+        params = runtime.parameters()
+        state = runtime.state(params, v=runtime.import_arrays(velocity))
+        rows = runtime.constraint_equations(params, state).values
         jac = np.asarray(rows.jacobian)
-        terms = run.dynamics_terms(params, state)
+        terms = runtime.dynamics_terms(params, state)
         matrix = np.block(
             [
                 [np.asarray(terms.inertia_matrix), -jac.swapaxes(1, 2)],

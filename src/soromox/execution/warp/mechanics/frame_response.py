@@ -77,22 +77,22 @@ def frame_response(
     Returns:
         Pose rows, full Jacobian, velocity and convective acceleration in world axes.
     """
-    run = state.runtime
-    model = run.models[0]
-    local = run._workspaces
+    runtime = state.runtime
+    model = runtime.models[0]
+    local = runtime._workspaces
     if not hasattr(local, "frame_responses"):
         local.frame_responses = {}
-    key = (wp.get_stream(run.device) if run.device.is_cuda else None, frame)
+    key = (wp.get_stream(runtime.device) if runtime.device.is_cuda else None, frame)
     if key not in local.frame_responses:
-        workspace = allocate_workspace(run, "jacobian", target=frame)
+        workspace = allocate_workspace(runtime, "jacobian", target=frame)
         local.frame_responses[key] = workspace.groups[model]
     group = local.frame_responses[key]
     launch_pack_operands(group, params, state, None)
-    worlds = run.num_worlds
+    worlds = runtime.num_worlds
     dofs = model.num_generalized_velocities
-    pose = wp.empty((worlds, 3, 4), dtype=wp.float64, device=run.device)
-    columns = wp.empty((worlds, 6, dofs), dtype=wp.float64, device=run.device)
-    bias = wp.empty((worlds, 6), dtype=wp.float64, device=run.device)
+    pose = wp.empty((worlds, 3, 4), dtype=wp.float64, device=runtime.device)
+    columns = wp.empty((worlds, 6, dofs), dtype=wp.float64, device=runtime.device)
+    bias = wp.empty((worlds, 6), dtype=wp.float64, device=runtime.device)
     velocity = wp.empty_like(bias)
     if group.motion_workspace.strain_basis.components.shape[0] < dofs:
         submit.zero(columns)
@@ -106,7 +106,7 @@ def frame_response(
             group.dof_indices,
         ],
         outputs=[pose, columns, velocity, bias],
-        device=run.device,
+        device=runtime.device,
         block_dim=32,
     )
     return pose, columns, velocity, bias

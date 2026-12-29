@@ -7,7 +7,7 @@ from math import isfinite
 from typing import Any, NamedTuple
 
 from ..arrays import Control, Parameters, State
-from ..queries import UnsupportedQueryError
+from ..queries import ErrorPolicy, UnsupportedQueryError
 from ..status import Status
 
 
@@ -140,7 +140,7 @@ class ConstrainedDynamics:
         state: State,
         *,
         iterations: int = 8,
-        errors: str = "raise",
+        errors: ErrorPolicy = "raise",
     ) -> Any:
         """Retract position corrections, then project velocity at the final pose.
 
@@ -174,9 +174,12 @@ class ConstrainedDynamics:
         *,
         external_force: Any = None,
         regularization: float = 0.0,
-        errors: str = "raise",
+        errors: ErrorPolicy = "raise",
     ) -> Any:
-        """Solve simultaneous bilateral equations with optional diagonal compliance.
+        """Return the acceleration and reactions for simultaneous bilateral equations.
+
+        Pass the same loads as for ``forward_dynamics``. The keyword-only
+        ``regularization`` controls the diagonal compliance of the constraint solve.
 
         Args:
             params: Physical fields.

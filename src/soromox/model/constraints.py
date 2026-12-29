@@ -1,6 +1,6 @@
 """Bilateral conditions outside the primary kinematic tree."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from typing import Literal
 
@@ -47,19 +47,23 @@ class Closure:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CoordinateConstraint:
-    """Prescribe one scalar motion or strain coefficient.
+    """Constrain a scalar joint motion or strain coefficient to equal a target.
 
     Args:
         name: Unique label within the mechanism.
         coordinate: Joint member or strain selector.
         target: Constant value in the coordinate's physical units.
+        relation: Use ``"equal"`` to enforce coordinate = target.
     """
 
     name: str
     coordinate: Coordinate
     target: float
+    relation: Literal["equal"] = field(kw_only=True)
 
     def __post_init__(self) -> None:
         """Validate the selector and target before binding."""
+        if self.relation != "equal":
+            raise ValueError("Expected an equality constraint")
         if not isinstance(self.coordinate, Coordinate) or not isfinite(self.target):
             raise ValueError("Expected a scalar coordinate and finite target")

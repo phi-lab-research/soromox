@@ -9,7 +9,8 @@ from jax import Array
 from ....model import Closure
 from ...arrays import Parameters, State
 from ...constraints import ConstraintResult, ConstraintRows, EquationBlock, shifted
-from ...status import Status
+from ...status import OPERATION_IDS, Status
+from ..math.lie_algebra import so3
 from ..mechanics.inertia_solve import solve_generalized_loads
 from ..status import make_status, merge_status
 
@@ -18,28 +19,10 @@ jax.tree_util.register_dataclass(
 )
 
 
-def _log_rotation(rotation: Array) -> Array:
-    """Compute the principal rotation vector, flagging the cut at pi.
-
-    Args:
-        rotation: Relative rotation matrix.
-
-    Returns:
-        Rotation vector in first frame axes.
-    """
-    skew = rotation - rotation.T
-    vector = jnp.stack([skew[2, 1], skew[0, 2], skew[1, 0]]) / 2
-    squared = vector @ vector
-    cosine = (jnp.trace(rotation) - 1) / 2
-    sine = jnp.sqrt(jnp.where(squared > 1e-12, squared, 1.0))
-    factor = jnp.where(
-        squared > 1e-12, jnp.arctan2(sine, cosine) / sine, 1 + squared / 6
-    )
-    return vector * jnp.where((cosine < 0) & (squared <= 1e-12), jnp.nan, factor)
-
-
-def _geometry(params: Parameters, state: State, owners: tuple) -> tuple[Array, Array]:
-    """Stack position residuals and velocity columns.
+def _constraint_kinematics(
+    params: Parameters, state: State, owners: tuple
+) -> tuple[Array, Array]:
+    """Assemble constraint position errors and their tangent Jacobians.
 
     Args:
         params: Physical fields.
@@ -49,18 +32,18 @@ def _geometry(params: Parameters, state: State, owners: tuple) -> tuple[Array, A
     Returns:
         Position errors and tangent Jacobians in world order.
     """
-    run = state.runtime
-    model = next(iter(run.groups))
+    runtime = state.runtime
+    model = next(iter(runtime.groups))
     gaps = []
     rows = []
     for entry in owners:
         if isinstance(entry, Closure):
             first, second = (
-                run.forward_kinematics(params, state, f, errors="return")[0]
+                runtime.forward_kinematics(params, state, f, errors="return")[0]
                 for f in (entry.first, entry.second)
             )
             left, right = (
-                run.jacobian(params, state, f, errors="return")[0]
+                runtime.jacobian(params, state, f, errors="return")[0]
                 for f in (entry.first, entry.second)
             )
             gaps.append(second[:, :3, 3] - first[:, :3, 3])
@@ -69,15 +52,15 @@ def _geometry(params: Parameters, state: State, owners: tuple) -> tuple[Array, A
                 axes = first[:, :3, :3].swapaxes(1, 2)
                 relative = axes @ second[:, :3, :3]
                 omega = axes @ (right[:, :3] - left[:, :3])
-                gaps.append(jax.vmap(_log_rotation)(relative))
+                gaps.append(jax.vmap(so3.log)(relative))
                 rows.append(
-                    jax.vmap(jax.jacfwd(_log_rotation))(relative).reshape((-1, 3, 9))
+                    jax.vmap(jax.jacfwd(so3.log))(relative).reshape((-1, 3, 9))
                     @ jnp.cross(
                         omega.swapaxes(1, 2)[:, :, None, :],
                         relative.swapaxes(1, 2)[:, None, :, :],
                     )
                     .swapaxes(-1, -2)
-                    .reshape((run.num_worlds, omega.shape[2], 9))
+                    .reshape((runtime.num_worlds, omega.shape[2], 9))
                     .swapaxes(1, 2)
                 )
         else:
@@ -113,7 +96,7 @@ def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
         Returns:
             Positions and tangent rows.
         """
-        return _geometry(params, shifted(state, q, state.v), owners)
+        return _constraint_kinematics(params, shifted(state, q, state.v), owners)
 
     (gap, jac), (_, rate) = jax.jvp(
         along, (state.q,), (state.runtime.configuration_derivative(state.q, state.v),)
@@ -166,7 +149,12 @@ def _solve(
     correction = _product(response, multipliers)
     error = residual + _product(jac, correction) + regularization * multipliers
     ok = jnp.all(jnp.abs(error) <= 100 * tol * (1 + jnp.abs(residual)), axis=1)
-    return correction, multipliers, rank, make_status(jnp.where(ok, 0, 3), 506)
+    return (
+        correction,
+        multipliers,
+        rank,
+        make_status(jnp.where(ok, 0, 3), OPERATION_IDS["constraint_dynamics"]),
+    )
 
 
 @jax.default_matmul_precision("highest")
@@ -189,8 +177,8 @@ def dynamics(
     Returns:
         Constrained dynamics and per-world diagnostics.
     """
-    run = state.runtime
-    query = run.query("forward_dynamics")
+    runtime = state.runtime
+    query = runtime.query("forward_dynamics")
     block = equations(params, state, owners)
     jac = block.jacobian
     force = options.pop("generalized_input", None)
@@ -232,7 +220,7 @@ def project(
     Returns:
         Projected state and consistency check.
     """
-    run = state.runtime
+    runtime = state.runtime
 
     def correct(_: int, q: Array) -> Array:
         """Take a tangent Newton step.
@@ -244,14 +232,14 @@ def project(
         Returns:
             Retracted configuration.
         """
-        gap, jac = _geometry(params, shifted(state, q, state.v), owners)
+        gap, jac = _constraint_kinematics(params, shifted(state, q, state.v), owners)
         delta = _solve(jac, jac.swapaxes(1, 2), gap, 0.0)[0]
-        return run.retract_configuration(q, delta)
+        return runtime.retract_configuration(q, delta)
 
     q = jax.lax.fori_loop(0, iterations, correct, state.q)
-    gap, jac = _geometry(params, shifted(state, q, state.v), owners)
+    gap, jac = _constraint_kinematics(params, shifted(state, q, state.v), owners)
     dv, _, _, check = _solve(jac, jac.swapaxes(1, 2), _product(jac, state.v), 0.0)
     ok = jnp.all(jnp.abs(gap) < 256 * jnp.finfo(gap.dtype).eps, axis=1)
     return shifted(state, q, state.v + dv), merge_status(
-        check, make_status(jnp.where(ok, 0, 3), 506)
+        check, make_status(jnp.where(ok, 0, 3), OPERATION_IDS["constraint_dynamics"])
     )

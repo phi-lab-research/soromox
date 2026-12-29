@@ -5,6 +5,8 @@ from typing import Any
 
 import warp as wp
 
+from ..math.lie_algebra import so3
+
 
 @wp.kernel(enable_backward=False)
 def coordinate_kernel(
@@ -85,17 +87,8 @@ def closure_kernel(
             a[i, j] = wp.float64(first[w, i, j])
             b[i, j] = wp.float64(second[w, i, j])
     if weld:
-        r = wp.transpose(a) * b
-        vector = wp.float64(0.5) * wp.vec3d(
-            r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]
-        )
-        sine = wp.length(vector)
-        cosine = (wp.trace(r) - wp.float64(1.0)) * wp.float64(0.5)
-        angle = wp.atan2(sine, cosine)
-        if sine > wp.float64(1.0e-10):
-            vector = vector * (angle / sine)
-        elif cosine < wp.float64(0.0):
-            vector = wp.vec3d(wp.float64(wp.nan))
+        vector = so3.log(wp.transpose(a) * b)
+        angle = wp.length(vector)
         # Inverse left Jacobian of log(A.T B) and its directional derivative.
         squared = angle * angle
         coefficient = wp.float64(1.0 / 12.0) + squared * (

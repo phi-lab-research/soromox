@@ -275,25 +275,25 @@ def _force_products(
     Returns:
         Acceleration and a reusable linearization of the symmetric solve.
     """
-    run = binding.runtime
+    runtime = binding.runtime
     cache = binding._cache
-    stream = wp.get_stream(run.device) if run.device.is_cuda else None
+    stream = wp.get_stream(runtime.device) if runtime.device.is_cuda else None
     if not hasattr(cache, "workspace") or cache.stream != stream:
-        cache.workspace = allocate_workspace(run, binding.name)
+        cache.workspace = allocate_workspace(runtime, binding.name)
         cache.indices = wp.array(
-            np.arange(run.models[0].num_generalized_velocities),
+            np.arange(runtime.models[0].num_generalized_velocities),
             dtype=int,
-            device=run.device,
+            device=runtime.device,
         )
         cache.stream = stream
     value = binding.operation(**values, workspace=cache.workspace)
     force = values["external_force"]
-    group = cache.workspace.groups[run.models[0]]
+    group = cache.workspace.groups[runtime.models[0]]
     factors = EffectiveInertiaFactors.from_workspace(group, copy=True)
     indices = cache.indices
     project = (
         force_response(values["params"], values["state"], factors)
-        if run.has_constraints
+        if runtime.has_constraints
         else None
     )
 
@@ -309,7 +309,7 @@ def _force_products(
         """
         result = wp.empty_like(target)
         if result.size:
-            scratch = wp.empty(value.shape, dtype=wp.float64, device=run.device)
+            scratch = wp.empty(value.shape, dtype=wp.float64, device=runtime.device)
             factors.solve_generalized_load(seed, scratch)
             if project is not None:
                 scratch = project(scratch)
@@ -317,7 +317,7 @@ def _force_products(
                 _read_kernel,
                 result.shape,
                 inputs=[scratch, indices, result.shape[0] == 1, result.flatten()],
-                device=run.device,
+                device=runtime.device,
             )
         return result
 
@@ -334,7 +334,7 @@ def _force_products(
         Raises:
             ValueError: If the seed shape differs from the acceleration shape.
         """
-        run._ops.validate(run, seed, "cotangent")
+        runtime._ops.validate(runtime, seed, "cotangent")
         if seed.shape != value.shape:
             raise ValueError("Cotangent shape mismatch")
         return InputCotangents(external_force=solve(seed, force))
@@ -362,11 +362,11 @@ def linearize(
     Returns:
         Original query result and an independent reusable recording.
     """
-    run = binding.runtime
-    device = run.device
-    if len(run.groups) > 1:
+    runtime = binding.runtime
+    device = runtime.device
+    if len(runtime.groups) > 1:
         return groups.linearize(binding, values, active)
-    num_worlds = run.num_worlds
+    num_worlds = runtime.num_worlds
     selected, pack, unpack = inputs(binding, active)
     if (
         binding.derivative_mode != "autodiff"
@@ -377,7 +377,7 @@ def linearize(
     arrays = tuple(selected.values())
     stages: list[ForwardDynamicsStage] = []
     if (
-        not run.has_constraints
+        not runtime.has_constraints
         and binding.derivative_mode == "mixed"
         and binding.name
         in (
@@ -393,7 +393,7 @@ def linearize(
             value = binding.operation(**values)
         finally:
             observe_solve.reset(token)
-        if run.models[0].num_generalized_velocities and not stages:
+        if runtime.models[0].num_generalized_velocities and not stages:
             raise RuntimeError("Missing forward dynamics factors for mixed products")
     else:
         value = binding.operation(**values)
@@ -416,7 +416,7 @@ def linearize(
     )
     cache = binding._cache
     if getattr(cache, "key", None) != key:
-        cache.instructions = run._derivative_cache.get_or_build(
+        cache.instructions = runtime._derivative_cache.get_or_build(
             binding, values, key, stages
         )
         cache.key = key
@@ -425,7 +425,7 @@ def linearize(
     if len(cache.leaves) != len(leaves) or any(
         a is not b for a, b in zip(cache.leaves, leaves, strict=True)
     ):
-        cache.fields = describe_fields(run, tuple(leaves))
+        cache.fields = describe_fields(runtime, tuple(leaves))
         cache.leaves = tuple(leaves)
     instructions = cache.instructions
     rows, sources, targets = (
@@ -490,7 +490,7 @@ def linearize(
             _seed_kernel,
             num_worlds,
             inputs=[
-                describe_fields(run, tuple(data)),
+                describe_fields(runtime, tuple(data)),
                 targets if is_reverse else sources,
                 derivative_values,
             ],
@@ -547,9 +547,9 @@ def linearize(
         outputs = replay(pack(directions), False)
         if isinstance(value, State):
             return State(
-                run,
+                runtime,
                 {
-                    (run.models[0], None, k): y
+                    (runtime.models[0], None, k): y
                     for k, y in zip(
                         ("time", "q", "v", "actuator_state"), outputs, strict=True
                     )
@@ -572,7 +572,7 @@ def linearize(
         if type(seed) is not type(value):
             raise ValueError("Cotangent structure mismatch")
         for x, y in zip(_parts(value), _parts(seed), strict=True):
-            run._ops.validate(run, y, "cotangent")
+            runtime._ops.validate(runtime, y, "cotangent")
             if x.shape != y.shape:
                 raise ValueError("Cotangent shape mismatch")
         return InputCotangents(**unpack(replay(_parts(seed), True), gradients=True))

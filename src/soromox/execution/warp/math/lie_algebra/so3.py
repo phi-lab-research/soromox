@@ -71,3 +71,27 @@ def exp(omega: wp.vec3d) -> wp.mat33d:
         for col in range(3):
             result[row, col] = _rotation_entry(omega, angle_sq, coefficients, row, col)
     return result
+
+
+@wp.func
+def log(rotation: wp.mat33d) -> wp.vec3d:
+    """Compute the principal rotation vector.
+
+    Args:
+        rotation: Rotation matrix.
+
+    Returns:
+        Rotation vector in radians, or NaNs at the half turn singularity.
+    """
+    vector = wp.float64(0.5) * wp.vec3d(
+        rotation[2, 1] - rotation[1, 2],
+        rotation[0, 2] - rotation[2, 0],
+        rotation[1, 0] - rotation[0, 1],
+    )
+    sine = wp.length(vector)
+    cosine = (wp.trace(rotation) - wp.float64(1.0)) * wp.float64(0.5)
+    if sine > wp.float64(1.0e-10):
+        return vector * (wp.atan2(sine, cosine) / sine)
+    if cosine < wp.float64(0.0):
+        return wp.vec3d(wp.float64(wp.nan))
+    return vector

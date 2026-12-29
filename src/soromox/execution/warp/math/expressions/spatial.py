@@ -180,3 +180,38 @@ def retract_configuration(q: np.ndarray, v: np.ndarray, dt: float) -> np.ndarray
             q[4:] + v[3:] * dt,
         ]
     )
+
+
+def log_so3(rotation: np.ndarray) -> np.ndarray:
+    """Record the rotation logarithm away from the half turn singularity.
+
+    Args:
+        rotation: Numeric or symbolic rotation matrix of shape (3, 3).
+
+    Returns:
+        Principal rotation vector in radians for angles below pi.
+    """
+    vector = (
+        np.array(
+            [
+                rotation[2, 1] - rotation[1, 2],
+                rotation[0, 2] - rotation[2, 0],
+                rotation[1, 0] - rotation[0, 1],
+            ],
+            object,
+        )
+        * 0.5
+    )
+    # Halve five times so the sine is below 0.1. The asin series then
+    # converges at machine precision without a square root at identity.
+    cosine = (rotation.trace() - 1) * 0.5
+    for _ in range(5):
+        cosine = sqrt(0.5 * (1 + cosine))
+        vector = vector * (0.5 / cosine)
+    squared = vector @ vector
+    coefficient = 1.0
+    factor = 1.0
+    for i in range(1, 10):
+        coefficient *= (2 * i - 1) ** 2 / (2 * i * (2 * i + 1))
+        factor += coefficient * squared**i
+    return vector * (32 * factor)

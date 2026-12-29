@@ -14,6 +14,7 @@ from ...constraints import (
     shifted,
     width,
 )
+from ...status import OPERATION_IDS
 from ..mechanics.frame_response import frame_response
 from ..mechanics.inertia_solve import EffectiveInertiaFactors
 from ..mechanics.workspace import allocate_step_workspace, runtime_workspace
@@ -21,7 +22,7 @@ from ..status import WarpStatus
 from .kernels import closure_kernel, coordinate_kernel, rates_kernel, solve_kernel
 
 
-def _geometry(
+def _constraint_kinematics(
     params: Parameters, state: State, owners: tuple
 ) -> tuple[wp.array, wp.array, wp.array]:
     """Stack frame and scalar coordinate rows on the runtime device.
@@ -34,14 +35,14 @@ def _geometry(
     Returns:
         Position residuals, tangent columns and convective acceleration.
     """
-    run = state.runtime
-    model = next(iter(run.groups))
+    runtime = state.runtime
+    model = next(iter(runtime.groups))
     count = sum(map(width, owners))
-    gap = wp.empty((run.num_worlds, count), dtype=wp.float64, device=run.device)
+    gap = wp.empty((runtime.num_worlds, count), dtype=wp.float64, device=runtime.device)
     jac = wp.zeros(
         (*gap.shape, model.num_generalized_velocities),
         dtype=wp.float64,
-        device=run.device,
+        device=runtime.device,
     )
     bias = wp.zeros_like(gap)
     row = 0
@@ -51,7 +52,7 @@ def _geometry(
             second, right, vb, bb = frame_response(params, state, entry.second)
             wp.launch(
                 closure_kernel,
-                run.num_worlds,
+                runtime.num_worlds,
                 inputs=[
                     first,
                     second,
@@ -67,13 +68,13 @@ def _geometry(
                     gap,
                     jac,
                 ],
-                device=run.device,
+                device=runtime.device,
             )
         else:
             column = model[entry.coordinate]
             wp.launch(
                 coordinate_kernel,
-                run.num_worlds,
+                runtime.num_worlds,
                 inputs=[
                     state.q,
                     column.q.start,
@@ -83,7 +84,7 @@ def _geometry(
                     gap,
                     jac,
                 ],
-                device=run.device,
+                device=runtime.device,
             )
         row += width(entry)
     return gap, jac, bias
@@ -100,7 +101,7 @@ def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
     Returns:
         All physical equations in declaration order.
     """
-    gap, jac, bias = _geometry(params, state, owners)
+    gap, jac, bias = _constraint_kinematics(params, state, owners)
     rate = wp.empty_like(gap)
     if gap.size:
         wp.launch(
@@ -175,7 +176,7 @@ def _solve(
         device=device,
     )
     if mode != 1:
-        status.record(codes, 506)
+        status.record(codes, OPERATION_IDS["constraint_dynamics"])
     return ConstraintResult(
         out, ConstraintRows(owners, reaction), force, rank, num_dependent_rows
     )
@@ -200,23 +201,23 @@ def dynamics(
     Returns:
         Constrained dynamics and per-world diagnostics.
     """
-    run = state.runtime
-    model = next(iter(run.groups))
+    runtime = state.runtime
+    model = next(iter(runtime.groups))
     block = equations(params, state, owners)
     if options.get("workspace") is None:
         method = options.get("implicit_integrator")
         options["workspace"] = (
             allocate_step_workspace(method)
             if method
-            else runtime_workspace(run, "forward_dynamics")
+            else runtime_workspace(runtime, "forward_dynamics")
         )
-    free, status = run.query("forward_dynamics").evaluate(params, state, **options)
+    free, status = runtime.query("forward_dynamics").evaluate(params, state, **options)
     factors = EffectiveInertiaFactors.from_workspace(
         options["workspace"].groups[model], copy=False
     )
     response = wp.empty_like(block.jacobian)
     factors.solve_generalized_loads(
-        block.jacobian, response, max_concurrent_loads=run.max_concurrent_loads
+        block.jacobian, response, max_concurrent_loads=runtime.max_concurrent_loads
     )
     return _solve(
         owners,
@@ -246,13 +247,13 @@ def project(
     Returns:
         Projected state and consistency check.
     """
-    run = state.runtime
-    status = run.status()
+    runtime = state.runtime
+    status = runtime.status()
     for _ in range(iterations):
-        gap, jac, _ = _geometry(params, state, owners)
+        gap, jac, _ = _constraint_kinematics(params, state, owners)
         delta = _solve(owners, jac, jac, state.v, gap, gap, 1, 0.0, status).acceleration
-        state = shifted(state, run.retract_configuration(state.q, delta), state.v)
-    gap, jac, _ = _geometry(params, state, owners)
+        state = shifted(state, runtime.retract_configuration(state.q, delta), state.v)
+    gap, jac, _ = _constraint_kinematics(params, state, owners)
     velocity = _solve(owners, jac, jac, state.v, gap, gap, 2, 0.0, status).acceleration
     return shifted(state, state.q, velocity), status
 
@@ -270,12 +271,12 @@ def force_response(
     Returns:
         A map from free responses to constrained responses.
     """
-    run = state.runtime
-    owners = run._constraints(params, state)
-    gap, jac, _ = _geometry(params, state, owners)
+    runtime = state.runtime
+    owners = runtime._constraints(params, state)
+    gap, jac, _ = _constraint_kinematics(params, state, owners)
     response = wp.empty_like(jac)
     factors.solve_generalized_loads(
-        jac, response, max_concurrent_loads=run.max_concurrent_loads
+        jac, response, max_concurrent_loads=runtime.max_concurrent_loads
     )
     zeros = wp.zeros_like(gap)
 
@@ -289,7 +290,7 @@ def force_response(
             Tangent acceleration derivative.
         """
         return _solve(
-            owners, jac, response, free, zeros, zeros, 0, 0.0, run.status()
+            owners, jac, response, free, zeros, zeros, 0, 0.0, runtime.status()
         ).acceleration
 
     return apply

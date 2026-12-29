@@ -225,6 +225,17 @@ def test_mechanical_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     assert probe.calls == 0
 
 
+def test_constraint_dynamics_signature() -> None:
+    """Keep mechanical inputs in forward dynamics order before solver options."""
+    forward = signature(ModelRuntime.forward_dynamics).parameters
+    constrained = signature(ModelRuntime.constraint_dynamics).parameters
+    assert tuple(constrained) == (*tuple(forward)[:5], "regularization", "errors")
+    for name in ("params", "state", "control", "external_force"):
+        assert constrained[name].kind == forward[name].kind
+        assert constrained[name].default == forward[name].default
+    assert constrained["regularization"].kind == Parameter.KEYWORD_ONLY
+
+
 def test_operation_ids() -> None:
     """Keep operation IDs distinct and independent of method order."""
     assert set(mechanics.OPERATIONS) <= OPERATION_IDS.keys()
@@ -240,6 +251,7 @@ def test_operation_ids() -> None:
             "static_residual",
             "inverse_dynamics",
             "forward_dynamics",
+            "constraint_dynamics",
             "inertia_product",
         ),
         6: ("actuation",),
@@ -251,7 +263,12 @@ def test_operation_ids() -> None:
     assert OPERATION_IDS["static_residual"] == 505
     assert OPERATION_IDS["inverse_dynamics"] == 502
     assert OPERATION_IDS["forward_dynamics"] == 503
+    assert OPERATION_IDS["constraint_dynamics"] == 506
     assert OPERATION_IDS["inertia_product"] == 504
+    assert (
+        tuple(name for name in OPERATION_IDS if OPERATION_IDS[name] // 100 == 5)
+        == families[5]
+    )
 
 
 def test_actuation_signatures(monkeypatch: pytest.MonkeyPatch) -> None:

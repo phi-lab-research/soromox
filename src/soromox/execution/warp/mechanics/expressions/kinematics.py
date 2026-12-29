@@ -4,7 +4,9 @@ from dataclasses import replace
 
 import numpy as np
 
+from .....model import Frame
 from ....mechanics import traversal
+from ....runtime import ModelRuntime
 from ...math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin
 from ...math.expressions.spatial import (
     configuration_rate,
@@ -167,3 +169,30 @@ def pack_traversal(
         )
     packed = np.concatenate([params[k].ravel() for k in motion_traversal.fields])
     return packed
+
+
+def attachment_pose(
+    runtime: ModelRuntime,
+    graph: ExpressionGraph,
+    params: dict,
+    q: np.ndarray,
+    frame: Frame,
+) -> np.ndarray:
+    """Record a frame pose for a single attachment.
+
+    Args:
+        runtime: Runtime of the model group.
+        graph: Scalar expression recording.
+        params: Symbolic parameter fields.
+        q: Configuration.
+        frame: Selected attachment.
+
+    Returns:
+        World transform of the attachment.
+    """
+    model = runtime.models[0]
+    path = traversal.kinematics(
+        model, runtime.num_worlds, frame, runtime._frame_rows.get(model)
+    )
+    packed = pack_traversal(graph, path, params)
+    return eval_frame_poses(path, packed, q)[0]

@@ -30,3 +30,16 @@ def test_rotation_angle() -> None:
         np.testing.assert_array_equal(so3.rotation_angle(vectors[1, :, None]), 0.125)
         np.testing.assert_array_equal(angles, [0.0, 0.0, 0.5])
         np.testing.assert_array_equal(gradients, np.diag([0.0, 0.0, 1.0]))
+
+
+def test_rotation_logarithm() -> None:
+    """Recover principal rotations and the exact tangent at identity."""
+    with jax.enable_x64(True):
+        vectors = jnp.asarray(TWISTS[:-1, :3])
+        rotations = jax.vmap(so3.exp)(vectors)
+        np.testing.assert_allclose(
+            jax.jit(jax.vmap(so3.log))(rotations), vectors, atol=2e-14
+        )
+        _, tangent = jax.jvp(so3.log, (jnp.eye(3),), (jnp.asarray(skew(AXIS)),))
+        np.testing.assert_allclose(tangent, AXIS)
+        assert jnp.isnan(so3.log(jnp.diag(jnp.array([1.0, -1.0, -1.0])))).all()

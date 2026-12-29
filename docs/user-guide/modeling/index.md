@@ -17,9 +17,13 @@ same parent. Use `constrain` to close a loop between existing frames while
 keeping the original tree. A point closure matches the frame origins.
 A weld also matches their orientations.
 
-For a closed mechanism, use `state = run.project_state(params, guess)` to
+To hold a joint motion or strain coefficient at a fixed value, pass a
+`CoordinateConstraint("hold", joint.coordinate(), target=0.0, relation="equal")`
+to `spec.with_constraints(...)`.
+
+For a closed mechanism, use `state = runtime.project_state(params, guess)` to
 obtain a consistent configuration and velocity. To inspect or extract the
-constraint equations at any state, call `run.constraint_equations(params, state)`.
+constraint equations at any state, call `runtime.constraint_equations(params, state)`.
 See [constraint reactions](../kinematics-and-dynamics.md#interpreting-constraint-reactions)
 for how to compute accelerations and forces.
 
