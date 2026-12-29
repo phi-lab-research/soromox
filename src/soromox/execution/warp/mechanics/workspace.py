@@ -34,6 +34,7 @@ from ...mechanics.strain import StrainMap, strain_map
 from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..fields import bind_fields
+from ..math.spatial import Mat6
 from .assembly import DynamicsWorkspace, MassProperties
 from .coordinate_impedance import (
     CoordinateImpedanceWorkspace,
@@ -41,7 +42,11 @@ from .coordinate_impedance import (
 )
 from .kernels import SiteContributions
 from .kinematics import Motion, MotionWorkspace, Vec6d
-from .recursive import RecursiveFactors, allocate_recursive_factors
+from .recursive import (
+    BlockSiteContributions,
+    RecursiveFactors,
+    allocate_recursive_factors,
+)
 
 
 @dataclass(frozen=True)
@@ -212,6 +217,42 @@ class _RecursiveStages:
     fixed_sites: wp.array
     valid: wp.array
     block_status_codes: wp.array
+
+
+def _allocate_block_sites(
+    block_schedule: BlockSchedule, num_sites: int, num_worlds: int, device: Any
+) -> BlockSiteContributions:
+    """Pack site projection scratch by the width of the owning block.
+
+    Args:
+        block_schedule: Coordinate blocks and their ordered sources.
+        num_sites: Number of mass sites including fixed attachments.
+        num_worlds: Size of this homogeneous group.
+        device: CUDA device for the group.
+
+    Returns:
+        Private site contributions reused by subsequent evaluations.
+    """
+    ranges = np.zeros((num_sites, 4), dtype=np.int32)
+    columns = entries = 0
+    for first, stop, _, _, begin, end in block_schedule.blocks:
+        width = int(stop - first)
+        for node, site, _ in block_schedule.sources[begin:end]:
+            if site >= 0:
+                ranges[site] = node, width, columns, entries
+                columns += width
+                entries += width * (width + 1) // 2
+    sites = BlockSiteContributions()
+    sites.ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
+    sites.inertia = wp.empty((num_sites, num_worlds), dtype=Mat6, device=device)
+    sites.wrench = wp.empty((num_sites, num_worlds), dtype=Vec6d, device=device)
+    sites.momentum = wp.empty((columns, num_worlds), dtype=Vec6d, device=device)
+    sites.effort = wp.empty((columns, num_worlds), dtype=wp.float64, device=device)
+    sites.passive_force = wp.empty_like(sites.effort)
+    sites.inertia_triangle = wp.empty(
+        (entries, num_worlds), dtype=wp.float64, device=device
+    )
+    return sites
 
 
 def _allocate_cuda_tree_stages(
@@ -605,6 +646,7 @@ def _allocate_workspace(
         recursive = name in EFFORT_QUERIES or recursive_forward
         factors = None
         recursive_stages = None
+        project_sites = False
         width = num_dofs
         impedance_decomposition = (
             implicit_integrator._impedance_decomposition(model)
@@ -695,6 +737,18 @@ def _allocate_workspace(
                 factors = allocate_recursive_factors(
                     block_schedule, num_worlds, num_dofs, device
                 )
+                project_sites = (
+                    recursive_stages is not None
+                    and not description.rigid_site_ranges
+                    and _use_stages(num_dofs, motion_traversal)
+                )
+                if project_sites:
+                    factors.projected_sites = _allocate_block_sites(
+                        block_schedule,
+                        len(motion_traversal.targets),
+                        num_worlds,
+                        device,
+                    )
             elif recursive:
                 terms_width = 4 * num_dofs
                 width = max(
@@ -749,22 +803,25 @@ def _allocate_workspace(
             dense_stages = _allocate_cuda_dense_stages(
                 num_worlds, num_dofs, motion_traversal, device
             )
+        if project_sites or (
+            dense_stages is not None and implicit_integrator is not None
+        ):
+            # One compact triangle per deformable site. Rigid attachments
+            # can target a deformable node but add no stiffness.
+            ranges = np.zeros((len(motion_traversal.targets), 3), dtype=np.int32)
+            entry_count = 0
+            for site, node in enumerate(motion_traversal.targets):
+                if description.mass_sites[site, offsets.SHAPE] == offsets.BODY:
+                    continue
+                first = int(motion_traversal.steps[node, traversal.START])
+                stop = int(motion_traversal.steps[node, traversal.STOP])
+                ranges[site] = first, stop, entry_count
+                site_width = stop - first
+                entry_count += site_width * (site_width + 1) // 2
+            dynamics_workspace.site_stiffness_ranges = wp.array(
+                ranges, dtype=wp.vec3i, device=device
+            )
             if implicit_integrator is not None:
-                # One compact triangle per deformable site. Rigid attachments
-                # can target a deformable node but add no stiffness.
-                ranges = np.zeros((len(motion_traversal.targets), 3), dtype=np.int32)
-                entry_count = 0
-                for site, node in enumerate(motion_traversal.targets):
-                    if description.mass_sites[site, offsets.SHAPE] == offsets.BODY:
-                        continue
-                    first = int(motion_traversal.steps[node, traversal.START])
-                    stop = int(motion_traversal.steps[node, traversal.STOP])
-                    ranges[site] = first, stop, entry_count
-                    site_width = stop - first
-                    entry_count += site_width * (site_width + 1) // 2
-                dynamics_workspace.site_stiffness_ranges = wp.array(
-                    ranges, dtype=wp.vec3i, device=device
-                )
                 dynamics_workspace.site_inertia_corrections = wp.empty(
                     (entry_count, num_worlds), dtype=wp.float64, device=device
                 )

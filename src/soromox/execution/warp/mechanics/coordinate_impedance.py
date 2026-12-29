@@ -8,8 +8,10 @@ import warp as wp
 from ...mechanics.coordinate_impedance import CoordinateImpedanceDecomposition
 from ...status import StatusCode
 from ..math.spatial import Vec6d
+from .assembly import DynamicsWorkspace
 from .dense import factor_and_solve, solve_dense_load
-from .recursive import RecursiveFactors, solve_recursive_load
+from .kinematics import MotionWorkspace
+from .recursive import RecursiveFactors, solve_recursive_dynamics, solve_recursive_load
 
 wp.set_module_options({"enable_backward": False})
 _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
@@ -136,9 +138,9 @@ def _apply_effort(
     return int(0)
 
 
-@wp.kernel
-def solve_impedance_efforts_kernel(
-    first_world: int,
+@wp.func
+def _solve_impedance_efforts(
+    world: int,
     impedance_workspace: CoordinateImpedanceWorkspace,
     recursive_factors: RecursiveFactors,
     motion_columns: wp.array3d[Vec6d],
@@ -151,7 +153,7 @@ def solve_impedance_efforts_kernel(
     """Solve for coupled effort without applying stiff spring loads twice.
 
     Args:
-        first_world: First world assigned to this worker.
+        world: Packed row to correct.
         impedance_workspace: Impedance directions and reduced storage.
         recursive_factors: Local factors and load scratch.
         motion_columns: Local motion columns.
@@ -164,7 +166,6 @@ def solve_impedance_efforts_kernel(
     Returns:
         None. Retain response columns and reduced factors for derivatives.
     """
-    world = first_world + wp.tid()
     if status_codes[world] != 0:
         return
     factors = impedance_workspace.factors
@@ -214,6 +215,104 @@ def solve_impedance_efforts_kernel(
     if code != 0:
         for j in range(num_dofs):
             result[world, j] = wp.float64(wp.nan)
+
+
+@wp.kernel
+def solve_impedance_efforts_kernel(
+    first_world: int,
+    impedance_workspace: CoordinateImpedanceWorkspace,
+    recursive_factors: RecursiveFactors,
+    motion_columns: wp.array3d[Vec6d],
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    dt: wp.float64,
+    result: wp.array2d[wp.float64],
+    status_codes: wp.array[int],
+) -> None:
+    """Apply the joint correction after the CUDA tree solve.
+
+    Args:
+        first_world: First world assigned to this worker.
+        impedance_workspace: Impedance directions and reduced storage.
+        recursive_factors: Local factors and load scratch.
+        motion_columns: Local motion columns.
+        packed_params: Packed mechanical operands.
+        configuration_offset: Configuration start aligned with the velocity columns.
+        dt: Integration step in seconds.
+        result: Free acceleration updated in place.
+        status_codes: Per-world solver status.
+
+    Returns:
+        None. Retain response columns and reduced factors for derivatives.
+    """
+    _solve_impedance_efforts(
+        first_world + wp.tid(),
+        impedance_workspace,
+        recursive_factors,
+        motion_columns,
+        packed_params,
+        configuration_offset,
+        dt,
+        result,
+        status_codes,
+    )
+
+
+# Keep the fused CPU traversal out of the CUDA joint correction module.
+@wp.kernel(module="unique", enable_backward=False)
+def forward_dynamics_with_impedance_kernel(
+    first_world: int,
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
+    factors: RecursiveFactors,
+    impedance_workspace: CoordinateImpedanceWorkspace,
+    result: wp.array2d[wp.float64],
+    status_codes: wp.array[int],
+) -> None:
+    """Solve the tree and its coupled joints in one CPU worker dispatch.
+
+    Args:
+        first_world: First packed row assigned to this launch.
+        packed_params: Packed fields, configuration, velocity and total effort.
+        configuration_offset: Start of the velocity aligned configuration slice.
+        num_dofs: Generalized velocity width.
+        motion_workspace: Local motion increments and world poses.
+        dynamics_workspace: Mass descriptors, passive effort and armature.
+        factors: Elimination order and reusable factors.
+        impedance_workspace: Impedance modes and reduced solve buffers.
+        result: Corrected acceleration buffer.
+        status_codes: Per-world status.
+
+    Returns:
+        None. Factor each local inertia with reverse LDL elimination. A
+        nonpositive pivot fails even when the applied load vanishes.
+    """
+    world = first_world + wp.tid()
+    solve_recursive_dynamics(
+        world,
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        factors,
+        result,
+        status_codes,
+    )
+    _solve_impedance_efforts(
+        world,
+        impedance_workspace,
+        factors,
+        motion_workspace.motion_columns,
+        packed_params,
+        configuration_offset,
+        dynamics_workspace.dt,
+        result,
+        status_codes,
+    )
 
 
 @wp.kernel

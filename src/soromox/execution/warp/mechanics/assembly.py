@@ -34,7 +34,7 @@ class DynamicsWorkspace:
         dt: Step duration for implicit passive loads, or zero.
         max_block_dofs: Local column capacity for recursive step corrections.
         site_stiffness_ranges: First coordinate, exclusive end and storage offset per
-            dense CUDA site, when integrating passive forces implicitly.
+            CUDA site for material force and implicit stiffness projection.
         site_inertia_corrections: Packed lower triangles of the site corrections by world.
         compute_stiffness: Whether to assemble elastic stiffness terms.
         mass_sites: Quadrature and mass site descriptors in traversal order.
@@ -415,11 +415,6 @@ def eval_mass_site(
                 )
                 if dynamics_workspace.compute_stiffness:
                     dynamics_workspace.terms[world, j * num_dofs + k] += stiffness_entry
-                elif dynamics_workspace.recursive:
-                    # Store lower diagonals relative to the row. A block may
-                    # include several sites with different starting indices.
-                    slot = 2 * num_dofs + j * dynamics_workspace.max_block_dofs + j - k
-                    dynamics_workspace.terms[world, slot] += h * h * stiffness_entry
                 elif dynamics_workspace.site_stiffness_ranges.shape[0] > 0:
                     # CUDA projects sites concurrently. Give each a private
                     # triangle so assembly can reduce them in quadrature order.
@@ -433,6 +428,11 @@ def eval_mass_site(
                     dynamics_workspace.site_inertia_corrections[slot, world] = (
                         h * h * stiffness_entry
                     )
+                elif dynamics_workspace.recursive:
+                    # Store lower diagonals relative to the row. A block may
+                    # include several sites with different starting indices.
+                    slot = 2 * num_dofs + j * dynamics_workspace.max_block_dofs + j - k
+                    dynamics_workspace.terms[world, slot] += h * h * stiffness_entry
                 else:
                     dynamics_workspace.terms[world, j * num_dofs + k] += (
                         h * h * stiffness_entry

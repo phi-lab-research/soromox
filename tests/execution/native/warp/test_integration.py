@@ -392,4 +392,8 @@ def test_implicit_workspace(device: str, coupled: bool) -> None:
         assert sum(
             call.args[3] is queries.solve_impedance_efforts_kernel
             for call in launches.call_args_list
-        ) == (2 if coupled else 0)
+        ) == (2 if coupled and device != "cpu" else 0)
+        assert sum(
+            call.args[3] is queries.forward_dynamics_with_impedance_kernel
+            for call in launches.call_args_list
+        ) == (2 if coupled and device == "cpu" else 0)

@@ -21,7 +21,10 @@ from .. import commands as submit
 from .. import groups as batches
 from ..status import WarpStatus
 from . import kernels, recursive
-from .coordinate_impedance import solve_impedance_efforts_kernel
+from .coordinate_impedance import (
+    forward_dynamics_with_impedance_kernel,
+    solve_impedance_efforts_kernel,
+)
 from .dynamics_terms import evaluate_dynamics_term_kernel
 from .kernels import tree as tree_kernels
 from .strain import evaluate_strain_kernel
@@ -205,6 +208,15 @@ def _launch_cuda_tree_stages(
                 recursive_stages.motion.ranges,
                 first_branch,
             ],
+            device=device,
+            block_dim=32,
+        )
+    sites = group.factors.projected_sites
+    if sites.ranges is not None:
+        submit.launch(
+            tree_kernels.project_block_sites_kernel,
+            dim=(sites.ranges.shape[0], num_worlds),
+            inputs=[*motion, group.dynamics_workspace, sites],
             device=device,
             block_dim=32,
         )
@@ -434,8 +446,11 @@ def _launch_packed(
                 group.dynamics_workspace,
                 group.factors if group.factors is not None else operation_id,
             ]
+            if device.is_cpu and group.impedance_workspace is not None:
+                kernel = forward_dynamics_with_impedance_kernel
+                inputs.append(group.impedance_workspace)
         _launch_worlds(runtime, group, operation_id, kernel, inputs)
-    if group.impedance_workspace is not None:
+    if device.is_cuda and group.impedance_workspace is not None:
         _launch_worlds(
             runtime,
             group,

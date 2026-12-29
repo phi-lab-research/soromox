@@ -258,3 +258,39 @@ def test_branch_schedule(device: str) -> None:
     assert tree.block_status_codes.shape == (4, 3)
     assert group.motion_workspace.motion_columns.shape[2] == 2
     assert len(tree.motion.levels) != len(tree.blocks.levels)
+
+
+def test_block_site_projection(device: str) -> None:
+    """Size the CUDA projection by the actual width of each source block.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    model = mixed_tree()
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    work = api.allocate_workspace(run, "forward_dynamics")
+    group = work.groups[model]
+    sites = group.factors.projected_sites
+    if device == "cpu":
+        assert sites.ranges is None
+        return
+    widths = sites.ranges.numpy()[:, 1]
+    assert set(widths) == {1, 2}
+    assert sites.effort.shape == (sum(widths), 3)
+    assert sites.inertia_triangle.shape == (sum(widths * (widths + 1) // 2), 3)
+    assert group.dynamics_workspace.site_inertia_corrections is None
+    params = run.parameters()
+    state = run.state(params)
+    reference = run.forward_dynamics(params, state, workspace=work).numpy().copy()
+    # Every evaluation must refresh the projected loads before elimination.
+    sites.effort.fill_(float("nan"))
+    sites.passive_force.fill_(float("nan"))
+    sites.inertia_triangle.fill_(float("nan"))
+    actual = run.forward_dynamics(params, state, workspace=work)
+    np.testing.assert_array_equal(actual.numpy(), reference)
