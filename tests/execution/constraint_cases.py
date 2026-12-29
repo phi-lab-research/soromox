@@ -7,7 +7,7 @@ import pytest
 
 from soromox import NumericalError
 from soromox import model as sm
-from tests.cases.mechanisms import compliant_arm, uniform_rod
+from tests.cases.mechanisms import compliant_arm, rotary_stage, uniform_rod
 
 
 def check_constraints(prepare: Callable, host: Callable) -> None:
@@ -139,3 +139,41 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
         np.testing.assert_allclose(
             host(result.acceleration)[w], reference[:-3], rtol=1e-7, atol=3e-7
         )
+
+
+def check_projection_momentum(prepare: Callable, host: Callable) -> None:
+    """Check momentum balance and physical regularization at a small row.
+
+    Args:
+        prepare: Bind a two-world model in double precision.
+        host: Copy native arrays for independent reference computations.
+    """
+    tree = rotary_stage()
+    lock = sm.CoordinateConstraint(
+        "lock", tree.joints[1].coordinate(), 0.0, relation="equal"
+    )
+    runtime = prepare(tree.with_constraints(lock).build())
+    params = runtime.parameters()
+    state = runtime.state(
+        params, v=runtime.import_arrays(np.array([[0.0, 1.0], [0.0, -1.0]]))
+    )
+    projected = runtime.project_state(params, state)
+    inertia = host(runtime.inertia_matrix(params, state))
+    impulse = np.einsum("wij,wj->wi", inertia, host(projected.v) - host(state.v))
+    np.testing.assert_allclose(impulse[:, 0], 0.0, atol=1.0e-12)
+    np.testing.assert_allclose(host(projected.v)[:, 1], 0.0, atol=1.0e-12)
+
+    tree = compliant_arm()
+    runtime = prepare(
+        tree.constrain("pin", sm.world_frame, tree.links[1].tip, kind="point").build()
+    )
+    params = runtime.parameters()
+    state = runtime.state(
+        params, q=runtime.import_arrays(np.array([[1.0e-9, 0.0], [0.0, 0.0]]))
+    )
+    rows = runtime.constraint_equations(params, state).values
+    result = runtime.constraint_dynamics(params, state, regularization=0.01)
+    residual = np.einsum("wij,wj->wi", host(rows.jacobian), host(result.acceleration))
+    np.testing.assert_allclose(
+        residual + 0.01 * host(result.reactions.values), 0.0, atol=1.0e-11
+    )

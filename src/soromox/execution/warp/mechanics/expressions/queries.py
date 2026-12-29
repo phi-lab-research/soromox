@@ -188,6 +188,12 @@ def eval_query(
                                 v,
                                 np.zeros_like(v),
                                 effort=force + row,
+                                dt=dt,
+                                impedance_decomposition=integrator._impedance_decomposition(
+                                    model
+                                )
+                                if integrator
+                                else None,
                             )
                             - a
                         )

@@ -7,6 +7,7 @@ import pytest
 from tests.execution.constraint_cases import (
     check_constraints,
     check_floating_pin,
+    check_projection_momentum,
     floating_pin,
 )
 
@@ -61,7 +62,7 @@ def test_floating_pin_precision() -> None:
 def test_constraints() -> None:
     """Check simultaneous rank deficient closure equations."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
-        for check in (check_constraints, check_floating_pin):
+        for check in (check_constraints, check_floating_pin, check_projection_momentum):
             check(
                 lambda m: m.prepare(
                     backend="jax", device="cpu", num_worlds=2, dtype="float64"

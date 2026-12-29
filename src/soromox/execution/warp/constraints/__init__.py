@@ -182,6 +182,40 @@ def _solve(
     )
 
 
+def _response(
+    params: Parameters, state: State, jac: wp.array, **options: Any
+) -> tuple[wp.array, wp.array, WarpStatus]:
+    """Apply the selected inertia inverse to all transposed rows.
+
+    Args:
+        params: Physical fields.
+        state: State at the evaluation point.
+        jac: Constraint Jacobian.
+        **options: Optional load, implicit method and solve storage.
+
+    Returns:
+        Free acceleration, response columns and diagnostics.
+    """
+    runtime = state.runtime
+    model = next(iter(runtime.groups))
+    if options.get("workspace") is None:
+        method = options.get("implicit_integrator")
+        options["workspace"] = (
+            allocate_step_workspace(method)
+            if method
+            else runtime_workspace(runtime, "forward_dynamics")
+        )
+    free, status = runtime.query("forward_dynamics").evaluate(params, state, **options)
+    factors = EffectiveInertiaFactors.from_workspace(
+        options["workspace"].groups[model], copy=False
+    )
+    response = wp.empty_like(jac)
+    factors.solve_generalized_loads(
+        jac, response, max_concurrent_loads=runtime.max_concurrent_loads
+    )
+    return free, response, status
+
+
 def dynamics(
     params: Parameters,
     state: State,
@@ -201,24 +235,8 @@ def dynamics(
     Returns:
         Constrained dynamics and per-world diagnostics.
     """
-    runtime = state.runtime
-    model = next(iter(runtime.groups))
     block = equations(params, state, owners)
-    if options.get("workspace") is None:
-        method = options.get("implicit_integrator")
-        options["workspace"] = (
-            allocate_step_workspace(method)
-            if method
-            else runtime_workspace(runtime, "forward_dynamics")
-        )
-    free, status = runtime.query("forward_dynamics").evaluate(params, state, **options)
-    factors = EffectiveInertiaFactors.from_workspace(
-        options["workspace"].groups[model], copy=False
-    )
-    response = wp.empty_like(block.jacobian)
-    factors.solve_generalized_loads(
-        block.jacobian, response, max_concurrent_loads=runtime.max_concurrent_loads
-    )
+    free, response, status = _response(params, state, block.jacobian, **options)
     return _solve(
         owners,
         block.jacobian,
@@ -254,7 +272,12 @@ def project(
         delta = _solve(owners, jac, jac, state.v, gap, gap, 1, 0.0, status).acceleration
         state = shifted(state, runtime.retract_configuration(state.q, delta), state.v)
     gap, jac, _ = _constraint_kinematics(params, state, owners)
-    velocity = _solve(owners, jac, jac, state.v, gap, gap, 2, 0.0, status).acceleration
+    response = jac
+    if state.v.shape[1] > 1:
+        _, response, status = _response(params, state, jac, status=status)
+    velocity = _solve(
+        owners, jac, response, state.v, gap, gap, 2, 0.0, status
+    ).acceleration
     return shifted(state, state.q, velocity), status
 
 

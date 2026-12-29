@@ -137,15 +137,19 @@ def _solve(
     scaled = scale[:, :, None] * matrix * scale[:, None, :]
     tol = 32 * jnp.finfo(matrix.dtype).eps * matrix.shape[1]
     rank = jnp.sum(jnp.linalg.eigvalsh(scaled) > tol, axis=1)
-    system = (
-        scaled
-        + regularization
-        * jnp.eye(jac.shape[1], dtype=jac.dtype)
-        * scale[:, None, :] ** 2
-    )
-    multipliers = -scale * _product(
-        jnp.linalg.pinv(system, rtol=tol, hermitian=True), scale * residual
-    )
+    if regularization:
+        # Rank describes the physical rows. Equilibrate the regularized
+        # system separately so a vanishing physical row cannot dominate it.
+        system = matrix + regularization * jnp.eye(jac.shape[1], dtype=jac.dtype)
+        scale = jax.lax.rsqrt(jnp.diagonal(system, axis1=1, axis2=2))
+        system = scale[:, :, None] * system * scale[:, None, :]
+        multipliers = (
+            -scale * jnp.linalg.solve(system, (scale * residual)[..., None])[..., 0]
+        )
+    else:
+        multipliers = -scale * _product(
+            jnp.linalg.pinv(scaled, rtol=tol, hermitian=True), scale * residual
+        )
     correction = _product(response, multipliers)
     error = residual + _product(jac, correction) + regularization * multipliers
     ok = jnp.all(jnp.abs(error) <= 100 * tol * (1 + jnp.abs(residual)), axis=1)
@@ -155,6 +159,38 @@ def _solve(
         rank,
         make_status(jnp.where(ok, 0, 3), OPERATION_IDS["constraint_dynamics"]),
     )
+
+
+@jax.default_matmul_precision("highest")
+def _response(
+    params: Parameters, state: State, jac: Array, **options: Any
+) -> tuple[Array, Array, Status]:
+    """Apply the selected inertia inverse to transposed rows.
+
+    Args:
+        params: Physical fields.
+        state: State at the evaluation point.
+        jac: Constraint Jacobian.
+        **options: Optional load, implicit method and solve storage.
+
+    Returns:
+        Free acceleration, response columns and diagnostics.
+    """
+    runtime = state.runtime
+    query = runtime.query("forward_dynamics")
+    force = options.pop("generalized_input", None)
+    load = (
+        jnp.zeros_like(state.v)
+        if force is None
+        else jnp.broadcast_to(force, state.v.shape)
+    )
+    free, solve, status = jax.linearize(
+        lambda x: query.evaluate(params, state, generalized_input=x, **options),
+        load,
+        has_aux=True,
+    )
+    response = solve_generalized_loads(solve, jac)
+    return free, response, status
 
 
 @jax.default_matmul_precision("highest")
@@ -177,22 +213,9 @@ def dynamics(
     Returns:
         Constrained dynamics and per-world diagnostics.
     """
-    runtime = state.runtime
-    query = runtime.query("forward_dynamics")
     block = equations(params, state, owners)
     jac = block.jacobian
-    force = options.pop("generalized_input", None)
-    load = (
-        jnp.zeros_like(state.v)
-        if force is None
-        else jnp.broadcast_to(force, state.v.shape)
-    )
-    free, solve, status = jax.linearize(
-        lambda x: query.evaluate(params, state, generalized_input=x, **options),
-        load,
-        has_aux=True,
-    )
-    response = solve_generalized_loads(solve, jac)
+    free, response, status = _response(params, state, jac, **options)
     residual = block.acceleration_bias + _product(jac, free)
     delta, reaction, rank, check = _solve(jac, response, residual, regularization)
     result = ConstraintResult(
@@ -238,7 +261,12 @@ def project(
 
     q = jax.lax.fori_loop(0, iterations, correct, state.q)
     gap, jac = _constraint_kinematics(params, shifted(state, q, state.v), owners)
-    dv, _, _, check = _solve(jac, jac.swapaxes(1, 2), _product(jac, state.v), 0.0)
+    response = jac.swapaxes(1, 2)
+    if state.v.shape[1] > 1:
+        _, response, inertia_status = _response(params, shifted(state, q, state.v), jac)
+    dv, _, _, check = _solve(jac, response, _product(jac, state.v), 0.0)
+    if state.v.shape[1] > 1:
+        check = merge_status(inertia_status, check)
     ok = jnp.all(jnp.abs(gap) < 256 * jnp.finfo(gap.dtype).eps, axis=1)
     return shifted(state, q, state.v + dv), merge_status(
         check, make_status(jnp.where(ok, 0, 3), OPERATION_IDS["constraint_dynamics"])

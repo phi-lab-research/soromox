@@ -3,10 +3,15 @@
 import numpy as np
 import pytest
 
+import soromox as smx
 from soromox import model as sm
 from soromox.execution.constraints import EquationBlock
 from tests.cases.mechanisms import compliant_arm
-from tests.execution.constraint_cases import check_constraints, check_floating_pin
+from tests.execution.constraint_cases import (
+    check_constraints,
+    check_floating_pin,
+    check_projection_momentum,
+)
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -17,7 +22,7 @@ def test_constraints(device: str, solver: str) -> None:
         device: CPU or CUDA device.
         solver: Inertia algorithm.
     """
-    for check in (check_constraints, check_floating_pin):
+    for check in (check_constraints, check_floating_pin, check_projection_momentum):
         check(
             lambda m: m.prepare(
                 backend="warp",
@@ -107,3 +112,42 @@ def test_weld_acceleration(device: str) -> None:
         np.testing.assert_allclose(
             linear.jvp(external_force=load).numpy(), 0.0, atol=1e-10
         )
+
+
+def test_recursive_implicit_constraint_derivative(device: str) -> None:
+    """Compare the constrained step tangent with a centered difference.
+
+    Args:
+        device: Warp device alias.
+    """
+    tree = compliant_arm()
+    lock = sm.CoordinateConstraint(
+        "lock", tree.joints[1].coordinate(), 0.0, relation="equal"
+    )
+    runtime = (
+        tree.with_constraints(lock)
+        .build()
+        .prepare(
+            backend="warp",
+            device=device,
+            dtype="float64",
+            forward_dynamics_solver="recursive",
+        )
+    )
+    params = runtime.parameters()
+    solver = runtime.integrator(smx.LinearlyImplicitEuler(), dt=0.05)
+    direction = runtime.import_arrays(np.array([[1.0, 0.0]]))
+    state = runtime.state(params, q=runtime.import_arrays(np.array([[0.3, 0.0]])))
+    with solver.query("step", wrt=("state",)).linearize(params, state)[1] as linear:
+        tangent = linear.jvp(state=state.tangent(q=direction)).v.numpy()
+    h = 1.0e-5
+    plus, minus = [
+        solver.step(
+            params,
+            runtime.state(
+                params, q=runtime.import_arrays(np.array([[0.3 + offset, 0.0]]))
+            ),
+        ).v.numpy()
+        for offset in (h, -h)
+    ]
+    np.testing.assert_allclose(tangent, (plus - minus) / (2 * h), atol=1.0e-8)
