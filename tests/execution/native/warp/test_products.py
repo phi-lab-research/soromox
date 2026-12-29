@@ -341,3 +341,16 @@ def test_response_columns(device: str, solver: str) -> None:
     np.testing.assert_allclose(
         result.numpy() @ inertia, np.repeat(loads, 2, axis=0), atol=1e-12
     )
+
+    single = wp.empty((2, 1, 2), dtype=wp.float64, device=device)
+    factors.solve_columns(run.import_arrays(loads[:, :1].copy()), single)
+    np.testing.assert_allclose(single.numpy(), result.numpy()[:, :1], atol=1.0e-12)
+    with pytest.raises(ValueError, match="independent"):
+        factors.solve_columns(single, single)
+    if device != "cpu":
+        inputs = run.import_arrays(loads)
+        with wp.ScopedCapture(device=device) as capture:
+            factors.solve_columns(inputs, result)
+        inputs.fill_(2.0)
+        wp.capture_launch(capture.graph)
+        np.testing.assert_allclose(result.numpy() @ inertia, 2.0, atol=1.0e-12)

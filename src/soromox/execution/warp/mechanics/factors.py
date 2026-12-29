@@ -115,8 +115,8 @@ class DynamicsFactors:
         """Solve a batch of load columns using the saved factors.
 
         Args:
-            loads: Double precision forces with shape (1 or W, K, nv).
-            result: Independent double precision destination of shape (W, K, nv).
+            loads: Contiguous double precision forces with shape (1 or W, K, nv).
+            result: Contiguous independent double precision destination of shape (W, K, nv).
 
         Raises:
             ValueError: If dimensions, precision or device disagree.
@@ -144,7 +144,19 @@ class DynamicsFactors:
         ):
             raise ValueError("Expected matching double precision load columns")
         count = loads.shape[1]
-        if not count:
+        if not count or not dofs:
+            return
+        if not loads.is_contiguous or not result.is_contiguous:
+            raise ValueError("Response columns require contiguous arrays")
+        if (
+            loads.ptr < result.ptr + 8 * result.size
+            and result.ptr < loads.ptr + 8 * loads.size
+        ):
+            raise ValueError("Response loads and destination must be independent")
+        if count == 1:
+            self.solve(
+                loads.reshape((loads.shape[0], dofs)), result.reshape((worlds, dofs))
+            )
             return
         if dense is None:
             boundaries = wp.empty(
