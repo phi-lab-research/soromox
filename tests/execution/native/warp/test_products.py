@@ -9,6 +9,8 @@ import warp as wp
 from soromox import model as sm
 from soromox.execution.warp.derivatives import instructions, products
 from soromox.execution.warp.mechanics.expressions import assembly
+from soromox.execution.warp.mechanics.factors import DynamicsFactors
+from soromox.execution.warp.mechanics.workspace import runtime_workspace
 from tests.cases.mechanisms import (
     compliant_arm,
     filtered_flexor,
@@ -308,4 +310,34 @@ def test_straight_rod_jacobian(device: str) -> None:
     check_straight_rod_jacobian(
         lambda m: m.prepare(backend="warp", device=device, dtype="float64"),
         lambda x: x.numpy(),
+    )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_response_columns(device: str, solver: str) -> None:
+    """Compare batched load responses with the dense inertia reference.
+
+    Args:
+        device: CPU or CUDA device.
+        solver: Factorization retained after the primal.
+    """
+    model = compound_joint()
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = run.parameters()
+    state = run.state(params, q=run.import_arrays(np.array([[0.1, 0.3], [0.0, 0.2]])))
+    workspace = runtime_workspace(run, "forward_dynamics")
+    run.forward_dynamics(params, state, workspace=workspace)
+    factors = DynamicsFactors.capture(workspace.groups[model])
+    loads = np.array([[[1.0, 0.0], [0.0, 1.0], [1.0, -2.0]]])
+    result = wp.empty((2, 3, 2), dtype=wp.float64, device=device)
+    factors.solve_columns(run.import_arrays(loads), result)
+    inertia = run.inertia_matrix(params, state).numpy()
+    np.testing.assert_allclose(
+        result.numpy() @ inertia, np.repeat(loads, 2, axis=0), atol=1e-12
     )

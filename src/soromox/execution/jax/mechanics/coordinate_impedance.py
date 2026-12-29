@@ -2,11 +2,11 @@
 
 from collections.abc import Callable
 
-import jax
 import jax.numpy as jnp
 from jax import Array
 
 from ..math.linear_algebra import factor_block, solve_block, solve_with_factors
+from .response import solve_columns
 
 
 def solve_with_coordinate_impedance(
@@ -51,9 +51,12 @@ def solve_with_coordinate_impedance(
         uncoupled_acceleration, recursive_factors = eliminate_blocks(
             inertia_blocks, attachment_maps, loads[0]
         )
-        impedance_response = jax.vmap(
-            solve_with_recursive_factors, in_axes=(None, None, 0), out_axes=1
-        )(recursive_factors, attachment_maps, impedance_factor)
+        impedance_response = solve_columns(
+            lambda force: solve_with_recursive_factors(
+                recursive_factors, attachment_maps, force
+            ),
+            impedance_factor,
+        )
         reduced_cholesky_factor = factor_block(
             jnp.eye(len(impedance_factor), dtype=impedance_factor.dtype)
             + impedance_factor @ impedance_response

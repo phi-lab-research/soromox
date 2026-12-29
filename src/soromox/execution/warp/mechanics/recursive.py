@@ -505,6 +505,35 @@ def solve_recursive_load(
     return _recover_accelerations(factors, motion_columns, world, result)
 
 
+@wp.func
+def solve_response_column(
+    factors: RecursiveFactors,
+    motion_columns: wp.array3d[Vec6d],
+    boundary_vectors: wp.array2d[Vec6d],
+    world: int,
+    response: wp.array2d[wp.float64],
+) -> int:
+    """Apply shared elimination factors with private scratch for one load.
+
+    Args:
+        factors: Read-only tree factors.
+        motion_columns: Retained local motion columns.
+        boundary_vectors: Independent spatial scratch for this column.
+        world: Local model row.
+        response: Load overwritten by its acceleration.
+
+    Returns:
+        Numerical status for the column.
+    """
+    local = RecursiveFactors()
+    local.elimination_blocks = factors.elimination_blocks
+    local.block_sources = factors.block_sources
+    local.local_ldl_factors = factors.local_ldl_factors
+    local.inertia_coupling_columns = factors.inertia_coupling_columns
+    local.boundary_vectors = boundary_vectors
+    return solve_recursive_load(local, motion_columns, world, response)
+
+
 @wp.kernel
 def solve_recursive_load_kernel(
     factors: RecursiveFactors,

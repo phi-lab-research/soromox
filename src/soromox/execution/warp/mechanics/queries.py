@@ -23,6 +23,7 @@ from ..status import WarpStatus
 from . import kernels, recursive
 from .coordinate_impedance import (
     forward_dynamics_with_impedance_cpu_kernel,
+    impedance_responses_cuda_kernel,
     solve_impedance_efforts_cuda_kernel,
 )
 from .dynamics_terms import evaluate_dynamics_term_kernel
@@ -452,6 +453,20 @@ def _launch_packed(
                 inputs.append(group.impedance_workspace)
         _launch_worlds(runtime, group, operation_id, kernel, inputs)
     if device.is_cuda and group.impedance_workspace is not None:
+        impedance = group.impedance_workspace
+        if impedance.response_status is not None:
+            submit.launch(
+                impedance_responses_cuda_kernel,
+                dim=impedance.response_status.shape,
+                inputs=[
+                    impedance,
+                    group.factors,
+                    group.motion_workspace.motion_columns,
+                    group.status_codes,
+                ],
+                device=device,
+                block_dim=32,
+            )
         _launch_worlds(
             runtime,
             group,

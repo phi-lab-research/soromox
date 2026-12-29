@@ -20,6 +20,10 @@ def test_cholesky_solve() -> None:
     x, failed = solve(jnp.stack((matrix, jnp.zeros_like(matrix))), rhs)
     np.testing.assert_array_equal(failed, [False, True])
     np.testing.assert_allclose(matrix @ x[0], rhs, atol=1e-6)
+    loads = jnp.stack([rhs, -rhs, rhs * 2], axis=1)
+    columns, failed = solve(jnp.stack((matrix, jnp.zeros_like(matrix))), loads)
+    np.testing.assert_array_equal(failed, [False, True])
+    np.testing.assert_allclose(matrix @ columns[0], loads, atol=1e-6)
 
 
 @pytest.mark.parametrize("width", [1, 2, 3, 6])

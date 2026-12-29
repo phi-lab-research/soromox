@@ -11,7 +11,12 @@ from ..math.spatial import Vec6d
 from .assembly import DynamicsWorkspace
 from .dense import factor_and_solve, solve_dense_load
 from .kinematics import MotionWorkspace
-from .recursive import RecursiveFactors, solve_recursive_dynamics, solve_recursive_load
+from .recursive import (
+    RecursiveFactors,
+    solve_recursive_dynamics,
+    solve_recursive_load,
+    solve_response_column,
+)
 
 wp.set_module_options({"enable_backward": False})
 _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
@@ -43,16 +48,21 @@ class CoordinateImpedanceWorkspace:
         projected_spring_coefficients: Projected spring coefficients in velocity order.
         projected_preload: Projected preload at zero position.
         factors: Constant directions and per-world response buffers.
+        response_scratch: Independent boundary vectors for parallel CUDA solves.
+        response_status: Numerical status for each load and world.
     """
 
     projected_spring_coefficients: wp.array2d[wp.float64]
     projected_preload: wp.array[wp.float64]
     factors: CoordinateImpedanceFactors
+    response_scratch: wp.array3d[Vec6d]
+    response_status: wp.array2d[int]
 
 
 def allocate_impedance_workspace(
     impedance_decomposition: CoordinateImpedanceDecomposition,
     num_worlds: int,
+    num_blocks: int,
     device: Any,
 ) -> CoordinateImpedanceWorkspace:
     """Prepare only the active impedance directions.
@@ -60,6 +70,7 @@ def allocate_impedance_workspace(
     Args:
         impedance_decomposition: Static coefficients for this mechanism and step.
         num_worlds: Number of rows sharing this layout.
+        num_blocks: Number of eliminated blocks per response.
         device: Warp device for this group.
 
     Returns:
@@ -88,6 +99,13 @@ def allocate_impedance_workspace(
     factors.projected_effort = wp.empty(
         (num_worlds, impedance_rank), dtype=wp.float64, device=device
     )
+    if device.is_cuda and impedance_rank > 1:
+        impedance_workspace.response_scratch = wp.empty(
+            (impedance_rank, num_worlds, num_blocks), dtype=Vec6d, device=device
+        )
+        impedance_workspace.response_status = wp.empty(
+            (impedance_rank, num_worlds), dtype=int, device=device
+        )
     impedance_workspace.factors = factors
     return impedance_workspace
 
@@ -138,6 +156,33 @@ def _apply_effort(
     return int(0)
 
 
+@wp.kernel
+def impedance_responses_cuda_kernel(
+    workspace: CoordinateImpedanceWorkspace,
+    factors: RecursiveFactors,
+    motion_columns: wp.array3d[Vec6d],
+    status_codes: wp.array[int],
+) -> None:
+    """Solve independent effort directions using the same tree factorization.
+
+    Args:
+        workspace: Preallocated responses, scratch and per-column status.
+        factors: Immutable elimination factors.
+        motion_columns: Local motion columns for every world.
+        status_codes: Status of the free acceleration solve.
+    """
+    column, world = wp.tid()
+    if status_codes[world] != 0:
+        return
+    loads = workspace.factors.impedance_factor
+    response = workspace.factors.impedance_response[column]
+    for j in range(loads.shape[1]):
+        response[world, j] = loads[column, j]
+    workspace.response_status[column, world] = solve_response_column(
+        factors, motion_columns, workspace.response_scratch[column], world, response
+    )
+
+
 @wp.func
 def _solve_impedance_efforts(
     world: int,
@@ -176,7 +221,8 @@ def _solve_impedance_efforts(
         projected_load = impedance_workspace.projected_preload[i]
         for j in range(num_dofs):
             u = factors.impedance_factor[i, j]
-            factors.impedance_response[i, world, j] = u
+            if impedance_workspace.response_status.shape[0] == 0:
+                factors.impedance_response[i, world, j] = u
             projected_load -= (
                 impedance_workspace.projected_spring_coefficients[i, j]
                 * packed_params[world, configuration_offset + j]
@@ -186,9 +232,12 @@ def _solve_impedance_efforts(
                 + result[world, j]
             )
         factors.projected_effort[world, i] = projected_load
-        code = solve_recursive_load(
-            recursive_factors, motion_columns, world, factors.impedance_response[i]
-        )
+        if impedance_workspace.response_status.shape[0] != 0:
+            code = impedance_workspace.response_status[i, world]
+        else:
+            code = solve_recursive_load(
+                recursive_factors, motion_columns, world, factors.impedance_response[i]
+            )
         if code != 0:
             break
         for k in range(i + 1):
@@ -315,6 +364,26 @@ def forward_dynamics_with_impedance_cpu_kernel(
     )
 
 
+@wp.func
+def correct_impedance_load(
+    factors: CoordinateImpedanceFactors, world: int, result: wp.array2d[wp.float64]
+) -> None:
+    """Apply the retained nonlocal correction to one response.
+
+    Args:
+        factors: Impedance factors and private projected effort scratch.
+        world: Local world row.
+        result: Acceleration updated in place.
+    """
+    for i in range(factors.impedance_factor.shape[0]):
+        value = wp.float64(0.0)
+        for j in range(result.shape[1]):
+            value -= factors.impedance_factor[i, j] * result[world, j]
+        factors.projected_effort[world, i] = value
+    solve_dense_load(factors.reduced_cholesky_factor, factors.projected_effort, world)
+    _apply_effort(factors, world, result)
+
+
 @wp.kernel
 def solve_impedance_load_kernel(
     recursive_factors: RecursiveFactors,
@@ -341,10 +410,4 @@ def solve_impedance_load_kernel(
             generalized_load[world % generalized_load.shape[0], j]
         )
     solve_recursive_load(recursive_factors, motion_columns, world, result)
-    for i in range(factors.impedance_factor.shape[0]):
-        value = wp.float64(0.0)
-        for j in range(result.shape[1]):
-            value -= factors.impedance_factor[i, j] * result[world, j]
-        factors.projected_effort[world, i] = value
-    solve_dense_load(factors.reduced_cholesky_factor, factors.projected_effort, world)
-    _apply_effort(factors, world, result)
+    correct_impedance_load(factors, world, result)

@@ -16,7 +16,7 @@ def cholesky_solve(matrix: Array, rhs: Array) -> tuple[Array, Array]:
 
     Args:
         matrix: Square coefficient matrix of shape ``(n, n)``.
-        rhs: Right hand side of shape ``(n,)``.
+        rhs: One load of shape ``(n,)`` or columns of shape ``(n, k)``.
 
     Returns:
         Solution and a scalar failure flag. A failed factorization substitutes
@@ -24,7 +24,7 @@ def cholesky_solve(matrix: Array, rhs: Array) -> tuple[Array, Array]:
     """
     factor = jnp.linalg.cholesky(matrix)
     singular = ~jnp.isfinite(factor).all()
-    safe = jnp.where(singular, jnp.eye(rhs.size, dtype=rhs.dtype), factor)
+    safe = jnp.where(singular, jnp.eye(matrix.shape[0], dtype=rhs.dtype), factor)
     return jax.scipy.linalg.cho_solve((safe, True), rhs), singular
 
 
@@ -34,10 +34,10 @@ def implicit_solve(matrix: Array, rhs: Array) -> Array:
 
     Args:
         matrix: Positive definite inertia of shape (nv, nv) in velocity order.
-        rhs: Net generalized force of shape (nv,).
+        rhs: One force or multiple force columns in velocity order.
 
     Returns:
-        Generalized acceleration of shape (nv,).
+        Accelerations with the same shape as the loads.
     """
     return cholesky_solve(matrix, rhs)[0]
 
