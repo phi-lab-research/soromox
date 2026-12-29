@@ -74,6 +74,24 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
     )
 
 
+def floating_pin() -> sm.Model:
+    """Build a floating deformable rod with a pinned tip.
+
+    Returns:
+        Spatial model with four strain coordinates and a free root.
+    """
+    beam = uniform_rod("beam", 0.2)
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.2, 0.0, 0.0)))
+    spec = sm.ModelSpec(beam, root_joint=sm.JointSpec.free()).constrain(
+        "pin", anchor, beam.tip, kind="point"
+    )
+    return spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, strain_components=("kappa_y", "kappa_z")
+        )
+    )
+
+
 def check_floating_pin(prepare: Callable, host: Callable) -> None:
     """Compare a pin on a floating GVS rod to the full saddle point system.
 
@@ -81,16 +99,7 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
         prepare: Backend binding for two worlds.
         host: Array conversion for assertions.
     """
-    beam = uniform_rod("beam", 0.2)
-    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.2, 0.0, 0.0)))
-    spec = sm.ModelSpec(beam, root_joint=sm.JointSpec.free()).constrain(
-        "pin", anchor, beam.tip, kind="point"
-    )
-    model = spec.build(
-        spatial_discretization=sm.GVS.legendre(
-            order=1, strain_components=("kappa_y", "kappa_z")
-        )
-    )
+    model = floating_pin()
     run = prepare(model)
     params = run.parameters()
     velocity = np.linspace(-0.2, 0.3, 2 * model.num_generalized_velocities).reshape(

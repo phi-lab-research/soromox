@@ -2,8 +2,60 @@
 
 import jax
 import numpy as np
+import pytest
 
-from tests.execution.constraint_cases import check_constraints, check_floating_pin
+from tests.execution.constraint_cases import (
+    check_constraints,
+    check_floating_pin,
+    floating_pin,
+)
+
+
+def test_floating_pin_precision() -> None:
+    """Check GPU matrix precision against a double precision saddle point solve."""
+    if jax.default_backend() != "gpu":
+        pytest.skip("Reduced precision GPU matrix products require CUDA")
+    model = floating_pin()
+    velocity = np.linspace(-0.3, 0.3, 8 * model.num_generalized_velocities).reshape(
+        8, -1
+    )
+    with jax.enable_x64(True), jax.default_device(jax.devices("gpu")[0]):
+        run = model.prepare(
+            backend="jax", device="cuda:0", num_worlds=8, dtype="float64"
+        )
+        params = run.parameters()
+        state = run.state(params, v=run.import_arrays(velocity))
+        rows = run.constraint_equations(params, state).values
+        jac = np.asarray(rows.jacobian)
+        terms = run.dynamics_terms(params, state)
+        matrix = np.block(
+            [
+                [np.asarray(terms.inertia_matrix), -jac.swapaxes(1, 2)],
+                [jac, np.zeros((8, 3, 3))],
+            ]
+        )
+        load = -np.asarray(
+            terms.coriolis_force + terms.gravity_force + terms.passive_force
+        )
+        rhs = np.c_[load, -np.asarray(rows.acceleration_bias)]
+        reference = np.linalg.solve(matrix, rhs[..., None])[:, :-3, 0]
+        for solver in ("recursive", "dense"):
+            single = model.prepare(
+                backend="jax",
+                device="cuda:0",
+                num_worlds=8,
+                dtype="float32",
+                forward_dynamics_solver=solver,
+            )
+            physical = single.parameters()
+            trial = single.state(
+                physical, v=single.import_arrays(velocity.astype(np.float32))
+            )
+            evaluate = jax.jit(single.constraint_dynamics, static_argnames=("errors",))
+            result, status = evaluate(physical, trial, errors="return")
+            status.raise_if_failed()
+            error = np.linalg.norm(np.asarray(result.acceleration) - reference)
+            assert error < 1e-4 * np.linalg.norm(reference)
 
 
 def test_constraints() -> None:
