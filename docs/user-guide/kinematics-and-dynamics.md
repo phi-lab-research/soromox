@@ -334,24 +334,30 @@ caller buffers.
 
 Use `DirectEffort` with a signed `JointTransmission`, tendon, pushrod or
 constant area chamber. A chord joins two frame origins. Prescribed spans
-follow a linear, piecewise linear or helical profile on a rod. A chamber
-uses volume as its coordinate and pressure as its effort. A positive tendon tension pulls in the
-direction of shortening. Its transmission coordinate is the negative length.
-For the projection matrix B, the transmission rates are `B.T @ v` per world.
-Each column of B converts one unit of effort into generalized force.
+follow a linear, piecewise linear, helical or custom profile on a rod. A
+chamber uses volume as its coordinate and pressure as its effort. A positive
+tendon tension pulls in the direction of shortening. Its transmission
+coordinate is the negative length.
+
+To compute the generalized force, call `runtime.actuation_force` directly.
+It accumulates the actuator contributions without assembling the matrix.
 
 ```python
 control = runtime.control()
+force = runtime.actuation_force(params, state, control)
+```
+
+Each of the following queries can also run independently. Each column of
+the actuation matrix B converts one unit of effort into generalized force.
+The transmission rates are `B.T @ v` per world.
+
+```python
 matrix = runtime.actuation_matrix(params, state)
 coordinates = runtime.transmission_coordinates(params, state)
 velocities = runtime.transmission_rates(params, state)
 efforts = runtime.actuator_efforts(params, state, control)
-force = runtime.actuation_force(params, state, control)
 rates = runtime.state_derivative(params, state, control)
 ```
-
-Force queries accumulate efforts directly. Only request the matrix when
-you need the individual columns.
 
 The hinge example has no actuators, so the matrix has zero columns.
 Pass commands through `runtime.control()` on an actuated model. Command limits
