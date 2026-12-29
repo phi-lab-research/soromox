@@ -41,6 +41,11 @@ def closure_kernel(
     second: wp.array3d[Any],
     left: wp.array3d[Any],
     right: wp.array3d[Any],
+    va: wp.array2d[wp.float64],
+    vb: wp.array2d[wp.float64],
+    ba: wp.array2d[wp.float64],
+    bb: wp.array2d[wp.float64],
+    bias: wp.array2d[wp.float64],
     weld: bool,
     row: int,
     gap: wp.array2d[wp.float64],
@@ -53,6 +58,11 @@ def closure_kernel(
         second: Second frame poses.
         left: First frame Jacobians.
         right: Second frame Jacobians.
+        va: First frame velocity.
+        vb: Second frame velocity.
+        ba: First convective acceleration.
+        bb: Second convective acceleration.
+        bias: Acceleration bias of the closure.
         weld: Include rotation rows.
         row: Equation offset.
         gap: Position errors.
@@ -65,6 +75,7 @@ def closure_kernel(
     a = wp.mat33d()
     b = wp.mat33d()
     for i in range(3):
+        bias[w, row + i] = bb[w, i + 3] - ba[w, i + 3]
         gap[w, row + i] = wp.float64(second[w, i, 3]) - wp.float64(first[w, i, 3])
         for k in range(jac.shape[2]):
             jac[w, row + i, k] = wp.float64(right[w, 3 + i, k]) - wp.float64(
@@ -80,19 +91,51 @@ def closure_kernel(
         )
         sine = wp.length(vector)
         cosine = (wp.trace(r) - wp.float64(1.0)) * wp.float64(0.5)
-        coefficient = wp.float64(1.0) / wp.float64(12.0)
-        if sine > wp.float64(1.0e-6):
-            angle = wp.atan2(sine, cosine)
+        angle = wp.atan2(sine, cosine)
+        if sine > wp.float64(1.0e-10):
             vector = vector * (angle / sine)
-            if angle > wp.float64(1.0e-4):
-                coefficient = (
-                    wp.float64(1.0)
-                    - wp.float64(0.5) * angle / wp.tan(wp.float64(0.5) * angle)
-                ) / (angle * angle)
         elif cosine < wp.float64(0.0):
             vector = wp.vec3d(wp.float64(wp.nan))
+        # Inverse left Jacobian of log(A.T B) and its directional derivative.
+        squared = angle * angle
+        coefficient = wp.float64(1.0 / 12.0) + squared * (
+            wp.float64(1.0 / 720.0) + squared / wp.float64(30240.0)
+        )
+        derivative = wp.float64(1.0 / 360.0) + squared / wp.float64(7560.0)
+        if angle > wp.float64(0.01):
+            cot = wp.float64(1.0) / wp.tan(wp.float64(0.5) * angle)
+            coefficient = (wp.float64(1.0) - wp.float64(0.5) * angle * cot) / squared
+            derivative = (
+                (
+                    wp.float64(0.25) * (wp.float64(1.0) + cot * cot)
+                    - wp.float64(0.5) * cot / angle
+                )
+                - wp.float64(2.0) * coefficient
+            ) / squared
+        base = wp.vec3d()
+        relative = wp.vec3d()
+        acceleration = wp.vec3d()
+        for i in range(3):
+            base[i] = va[w, i]
+            relative[i] = vb[w, i] - base[i]
+            acceleration[i] = bb[w, i] - ba[w, i]
+        speed = wp.transpose(a) * relative
+        rate = wp.transpose(a) * (acceleration - wp.cross(base, relative))
+        bracket = wp.cross(vector, speed)
+        rotation_rate = (
+            speed - wp.float64(0.5) * bracket + coefficient * wp.cross(vector, bracket)
+        )
+        bracket_rate = wp.cross(rotation_rate, speed) + wp.cross(vector, rate)
+        rotation_bias = (
+            rate
+            - wp.float64(0.5) * bracket_rate
+            + coefficient
+            * (wp.cross(rotation_rate, bracket) + wp.cross(vector, bracket_rate))
+            + derivative * wp.dot(vector, rotation_rate) * wp.cross(vector, bracket)
+        )
         for i in range(3):
             gap[w, row + 3 + i] = vector[i]
+            bias[w, row + 3 + i] = rotation_bias[i]
         for k in range(jac.shape[2]):
             omega = wp.vec3d()
             for i in range(3):
@@ -109,35 +152,24 @@ def closure_kernel(
 @wp.kernel(enable_backward=False)
 def rates_kernel(
     jac: wp.array3d[wp.float64],
-    plus: wp.array3d[wp.float64],
-    minus: wp.array3d[wp.float64],
-    scale: wp.float64,
     v: wp.array2d[Any],
     rate: wp.array2d[wp.float64],
-    bias: wp.array2d[wp.float64],
 ) -> None:
-    """Apply tangent rows and their directional derivative.
+    """Apply tangent rows to the velocity.
 
     Args:
         jac: Tangent rows.
-        plus: Rows after a positive displacement.
-        minus: Rows after a negative displacement.
-        scale: Reciprocal displacement interval.
         v: Velocity.
         rate: Velocity errors.
-        bias: Convective acceleration.
 
     Returns:
         None. Write device outputs in place.
     """
     w, i = wp.tid()
     u = wp.float64(0.0)
-    c = wp.float64(0.0)
     for j in range(v.shape[1]):
         u += jac[w, i, j] * wp.float64(v[w, j])
-        c += (plus[w, i, j] - minus[w, i, j]) * wp.float64(v[w, j])
     rate[w, i] = u
-    bias[w, i] = scale * c
 
 
 @wp.kernel(enable_backward=False)

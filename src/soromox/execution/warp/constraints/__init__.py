@@ -1,5 +1,6 @@
 """Device resident constraint assembly and projection using Warp."""
 
+from collections.abc import Callable
 from typing import Any
 
 import warp as wp
@@ -13,8 +14,8 @@ from ...constraints import (
     shifted,
     width,
 )
-from ..integration.state_updates import add_rate
 from ..mechanics.factors import DynamicsFactors
+from ..mechanics.frame_response import frame_response
 from ..mechanics.workspace import allocate_step_workspace, runtime_workspace
 from ..status import WarpStatus
 from .kernels import closure_kernel, coordinate_kernel, rates_kernel, solve_kernel
@@ -22,7 +23,7 @@ from .kernels import closure_kernel, coordinate_kernel, rates_kernel, solve_kern
 
 def _geometry(
     params: Parameters, state: State, owners: tuple
-) -> tuple[wp.array, wp.array]:
+) -> tuple[wp.array, wp.array, wp.array]:
     """Stack frame and scalar coordinate rows on the runtime device.
 
     Args:
@@ -31,7 +32,7 @@ def _geometry(
         owners: Ordered declarations.
 
     Returns:
-        Position residuals and tangent columns.
+        Position residuals, tangent columns and convective acceleration.
     """
     run = state.runtime
     model = next(iter(run.groups))
@@ -42,18 +43,30 @@ def _geometry(
         dtype=wp.float64,
         device=run.device,
     )
+    bias = wp.zeros_like(gap)
     row = 0
     for entry in owners:
         if isinstance(entry, Closure):
-            frames = [
-                query(params, state, f, errors="return")[0]
-                for query in (run.forward_kinematics, run.jacobian)
-                for f in (entry.first, entry.second)
-            ]
+            first, left, va, ba = frame_response(params, state, entry.first)
+            second, right, vb, bb = frame_response(params, state, entry.second)
             wp.launch(
                 closure_kernel,
                 run.num_worlds,
-                inputs=[*frames, entry.kind == "weld", row, gap, jac],
+                inputs=[
+                    first,
+                    second,
+                    left,
+                    right,
+                    va,
+                    vb,
+                    ba,
+                    bb,
+                    bias,
+                    entry.kind == "weld",
+                    row,
+                    gap,
+                    jac,
+                ],
                 device=run.device,
             )
         else:
@@ -73,11 +86,11 @@ def _geometry(
                 device=run.device,
             )
         row += width(entry)
-    return gap, jac
+    return gap, jac, bias
 
 
 def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
-    """Evaluate the Jacobian rate by symmetric tangent displacements.
+    """Evaluate the equations using the spatial acceleration of each frame.
 
     Args:
         params: Physical fields.
@@ -87,26 +100,14 @@ def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
     Returns:
         All physical equations in declaration order.
     """
-    run = state.runtime
-    gap, jac = _geometry(params, state, owners)
-    step = 1.0e-5 if run.dtype == "float64" else 0.003
-    plus = minus = jac
-    if any(isinstance(entry, Closure) for entry in owners):
-        delta = wp.empty_like(state.v)
-        displaced = []
-        for sign in (1.0, -1.0):
-            add_rate(state.v, state.v, sign * step - 1.0, delta)
-            q = run.retract_configuration(state.q, delta)
-            displaced.append(_geometry(params, shifted(state, q, state.v), owners)[1])
-        plus, minus = displaced
+    gap, jac, bias = _geometry(params, state, owners)
     rate = wp.empty_like(gap)
-    bias = wp.empty_like(gap)
     if gap.size:
         wp.launch(
             rates_kernel,
             gap.shape,
-            inputs=[jac, plus, minus, wp.float64(0.5 / step), state.v, rate, bias],
-            device=run.device,
+            inputs=[jac, state.v, rate],
+            device=state.runtime.device,
         )
     return EquationBlock(gap, rate, jac, bias)
 
@@ -240,9 +241,45 @@ def project(
     run = state.runtime
     status = run.status()
     for _ in range(iterations):
-        gap, jac = _geometry(params, state, owners)
+        gap, jac, _ = _geometry(params, state, owners)
         delta = _solve(owners, jac, jac, state.v, gap, gap, 1, 0.0, status).acceleration
         state = shifted(state, run.retract_configuration(state.q, delta), state.v)
-    gap, jac = _geometry(params, state, owners)
+    gap, jac, _ = _geometry(params, state, owners)
     velocity = _solve(owners, jac, jac, state.v, gap, gap, 2, 0.0, status).acceleration
     return shifted(state, state.q, velocity), status
+
+
+def force_response(
+    params: Parameters, state: State, factors: DynamicsFactors
+) -> Callable[[wp.array], wp.array]:
+    """Retain the bilateral projection for a symmetric load derivative.
+
+    Args:
+        params: Physical parameters at the linearization.
+        state: State at the linearization.
+        factors: Independent factors of the inertia.
+
+    Returns:
+        A map from free responses to constrained responses.
+    """
+    run = state.runtime
+    owners = run._constraints(params, state)
+    gap, jac, _ = _geometry(params, state, owners)
+    response = wp.empty_like(jac)
+    factors.solve_columns(jac, response)
+    zeros = wp.zeros_like(gap)
+
+    def apply(free: wp.array) -> wp.array:
+        """Remove motion normal to the constraint surface.
+
+        Args:
+            free: Unconstrained acceleration derivative.
+
+        Returns:
+            Tangent acceleration derivative.
+        """
+        return _solve(
+            owners, jac, response, free, zeros, zeros, 0, 0.0, run.status()
+        ).acceleration
+
+    return apply

@@ -13,6 +13,7 @@ from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, 
 from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
 from .. import commands as submit
+from ..constraints import force_response
 from ..fields import describe_fields
 from ..math.expressions import graph as ops
 from ..math.expressions.evaluation import eval_operation
@@ -290,6 +291,11 @@ def _force_products(
     group = cache.workspace.groups[run.models[0]]
     factors = EffectiveInertiaFactors.from_workspace(group, copy=True)
     indices = cache.indices
+    project = (
+        force_response(values["params"], values["state"], factors)
+        if run.has_constraints
+        else None
+    )
 
     def solve(seed: wp.array, target: wp.array) -> wp.array:
         """Solve all worlds, summing cotangents for shared external loads.
@@ -305,6 +311,8 @@ def _force_products(
         if result.size:
             scratch = wp.empty(value.shape, dtype=wp.float64, device=run.device)
             factors.solve_generalized_load(seed, scratch)
+            if project is not None:
+                scratch = project(scratch)
             submit.launch(
                 _read_kernel,
                 result.shape,
@@ -368,10 +376,15 @@ def linearize(
         return _force_products(binding, values, pack)
     arrays = tuple(selected.values())
     stages: list[ForwardDynamicsStage] = []
-    if binding.derivative_mode == "mixed" and binding.name in (
-        "forward_dynamics",
-        "state_derivative",
-        "step",
+    if (
+        not run.has_constraints
+        and binding.derivative_mode == "mixed"
+        and binding.name
+        in (
+            "forward_dynamics",
+            "state_derivative",
+            "step",
+        )
     ):
         token = observe_solve.set(
             lambda group: stages.append(ForwardDynamicsStage.capture(group))

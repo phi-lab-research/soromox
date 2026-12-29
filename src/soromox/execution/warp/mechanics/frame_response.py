@@ -1,0 +1,112 @@
+"""Evaluate frame pose, tangent columns and origin acceleration together."""
+
+import warp as wp
+
+from ....model import Frame
+from ...arrays import Parameters, State
+from .. import commands as submit
+from ..math.spatial import angular_part, linear_part
+from .kinematics import MotionWorkspace, eval_frame_motion, point_column
+from .queries import launch_pack_operands
+from .workspace import allocate_workspace
+
+
+@wp.kernel(enable_backward=False)
+def _frame_response_kernel(
+    motion: MotionWorkspace,
+    packed: wp.array2d[wp.float64],
+    offset: int,
+    indices: wp.array[int],
+    pose: wp.array3d[wp.float64],
+    jac: wp.array3d[wp.float64],
+    velocity: wp.array2d[wp.float64],
+    bias: wp.array2d[wp.float64],
+) -> None:
+    """Propagate one target through the frame traversal.
+
+    Args:
+        motion: Traversal and private motion storage.
+        packed: Physical fields and state.
+        offset: Start of the velocity aligned configuration.
+        indices: Full velocity columns for a compact traversal.
+        pose: Rotation and translation rows.
+        jac: Angular and point velocity columns.
+        velocity: Angular and origin velocity.
+        bias: Angular and origin acceleration at zero generalized acceleration.
+
+    Returns:
+        None. Write the outputs for each world.
+    """
+    w = wp.tid()
+    count = motion.strain_basis.components.shape[0]
+    valid = eval_frame_motion(motion, packed, w, offset, count, True, True)
+    node = motion.targets[0]
+    frame = motion.poses[w, node]
+    speed = point_column(frame.velocity, frame.position)
+    acceleration = point_column(frame.bias_acceleration, frame.position)
+    linear = linear_part(acceleration) + wp.cross(
+        angular_part(speed), linear_part(speed)
+    )
+    for i in range(3):
+        pose[w, i, 3] = wp.where(valid, frame.position[i], wp.float64(wp.nan))
+        for j in range(3):
+            pose[w, i, j] = frame.rotation[i, j]
+        velocity[w, i] = speed[i]
+        velocity[w, i + 3] = speed[i + 3]
+        bias[w, i] = acceleration[i]
+        bias[w, i + 3] = wp.where(valid, linear[i], wp.float64(wp.nan))
+    for j in range(count):
+        column = point_column(motion.motion_columns[w, node, j], frame.position)
+        index = j
+        if count < jac.shape[2]:
+            index = indices[j]
+        for i in range(6):
+            jac[w, i, index] = column[i]
+
+
+def frame_response(
+    params: Parameters, state: State, frame: Frame
+) -> tuple[wp.array, wp.array, wp.array, wp.array]:
+    """Reuse a stream-local frame layout for all quantities at an attachment.
+
+    Args:
+        params: Physical parameters.
+        state: Current configuration and velocity.
+        frame: One material point per world.
+
+    Returns:
+        Pose rows, full Jacobian, velocity and convective acceleration in world axes.
+    """
+    run = state.runtime
+    model = run.models[0]
+    local = run._workspaces
+    if not hasattr(local, "frame_responses"):
+        local.frame_responses = {}
+    key = (wp.get_stream(run.device) if run.device.is_cuda else None, frame)
+    if key not in local.frame_responses:
+        workspace = allocate_workspace(run, "jacobian", target=frame)
+        local.frame_responses[key] = workspace.groups[model]
+    group = local.frame_responses[key]
+    launch_pack_operands(group, params, state, None)
+    worlds = run.num_worlds
+    dofs = model.num_generalized_velocities
+    pose = wp.empty((worlds, 3, 4), dtype=wp.float64, device=run.device)
+    columns = wp.empty((worlds, 6, dofs), dtype=wp.float64, device=run.device)
+    bias = wp.empty((worlds, 6), dtype=wp.float64, device=run.device)
+    velocity = wp.empty_like(bias)
+    if group.motion_workspace.strain_basis.components.shape[0] < dofs:
+        submit.zero(columns)
+    submit.launch(
+        _frame_response_kernel,
+        worlds,
+        inputs=[
+            group.motion_workspace,
+            group.packed_params,
+            group.config_start + model.num_generalized_coordinates - dofs,
+            group.dof_indices,
+        ],
+        outputs=[pose, columns, velocity, bias],
+        device=run.device,
+        block_dim=32,
+    )
+    return pose, columns, velocity, bias

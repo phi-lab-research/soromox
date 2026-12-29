@@ -247,14 +247,6 @@ class ModelRuntime(ConstrainedDynamics):
                     )
             self._queries[name] = self._ops.resolve(self, name)
         if coordinates != "storage" or modes or wrt or derivative_mode != "mixed":
-            if (
-                self.has_constraints
-                and self.backend == "warp"
-                and name in ("forward_dynamics", "state_derivative")
-            ):
-                raise UnsupportedQueryError(
-                    "Warp derivatives of constrained dynamics are unavailable"
-                )
             return DifferentiableQuery(
                 self,
                 name,

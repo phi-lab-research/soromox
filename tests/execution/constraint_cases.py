@@ -7,7 +7,7 @@ import pytest
 
 from soromox import NumericalError
 from soromox import model as sm
-from tests.cases.mechanisms import compliant_arm
+from tests.cases.mechanisms import compliant_arm, uniform_rod
 
 
 def check_constraints(prepare: Callable, host: Callable) -> None:
@@ -55,3 +55,51 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
     params = run.parameters()
     with pytest.raises(NumericalError):
         run.project_state(params, run.state(params), iterations=2)
+
+
+def check_floating_pin(prepare: Callable, host: Callable) -> None:
+    """Compare a pin on a floating GVS rod to the full saddle point system.
+
+    Args:
+        prepare: Backend binding for two worlds.
+        host: Array conversion for assertions.
+    """
+    beam = uniform_rod("beam", 0.2)
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.2, 0.0, 0.0)))
+    spec = sm.ModelSpec(beam, root_joint=sm.JointSpec.free()).constrain(
+        "pin", anchor, beam.tip, kind="point"
+    )
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, strain_components=("kappa_y", "kappa_z")
+        )
+    )
+    run = prepare(model)
+    params = run.parameters()
+    velocity = np.linspace(-0.2, 0.3, 2 * model.num_generalized_velocities).reshape(
+        2, -1
+    )
+    state = run.state(params, v=run.import_arrays(velocity))
+    rows = run.constraint_equations(params, state).values
+    jac = host(rows.jacobian)
+    displaced = []
+    for interval in (1e-5, -1e-5):
+        q = run.retract_configuration(state.q, run.import_arrays(interval * velocity))
+        trial = run.state(params, q=q, v=state.v)
+        displaced.append(
+            host(run.constraint_equations(params, trial).values.velocity_error)
+        )
+    bias = (displaced[0] - displaced[1]) / 2e-5
+    np.testing.assert_allclose(host(rows.acceleration_bias), bias, atol=2e-9)
+    result = run.constraint_dynamics(params, state)
+    mass = host(run.inertia_matrix(params, state))
+    force = -sum(
+        host(getattr(run, name)(params, state))
+        for name in ("coriolis_force", "gravity_force", "passive_force")
+    )
+    for w in range(2):
+        matrix = np.block([[mass[w], -jac[w].T], [jac[w], np.zeros((3, 3))]])
+        reference = np.linalg.solve(matrix, np.r_[force[w], -bias[w]])
+        np.testing.assert_allclose(
+            host(result.acceleration)[w], reference[:-3], rtol=1e-7, atol=3e-7
+        )

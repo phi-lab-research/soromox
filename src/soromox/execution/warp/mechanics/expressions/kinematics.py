@@ -1,5 +1,7 @@
 """Parent-relative increments, strain bases and frame poses in scalar expressions."""
 
+from dataclasses import replace
+
 import numpy as np
 
 from ....mechanics import traversal
@@ -140,3 +142,28 @@ def eval_frame_poses(
     for i, row in enumerate(motion_traversal.steps[1:], 1):
         poses[i] = poses[int(row[traversal.PARENT])] @ poses[i]
     return [poses[i] for i in motion_traversal.targets]
+
+
+def pack_traversal(
+    graph: ExpressionGraph, motion_traversal: traversal.Traversal, params: dict
+) -> np.ndarray:
+    """Bind world samples and pack the physical inputs.
+
+    Args:
+        graph: Expression recording.
+        motion_traversal: New motion traversal to bind.
+        params: Symbolic physical parameters.
+
+    Returns:
+        Physical fields in traversal order.
+    """
+    motion_traversal.reference_abscissas = graph.sample(
+        motion_traversal.reference_abscissas
+    )[None]
+    if len(motion_traversal.strain_basis.samples) > 1:
+        motion_traversal.strain_basis = replace(
+            motion_traversal.strain_basis,
+            samples=graph.sample(motion_traversal.strain_basis.samples)[None],
+        )
+    packed = np.concatenate([params[k].ravel() for k in motion_traversal.fields])
+    return packed

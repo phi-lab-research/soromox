@@ -1,7 +1,6 @@
 """Bind scalar mechanics expressions once for a homogeneous batch."""
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -18,12 +17,13 @@ from ....mechanics.strain import strain_map
 from ....queries import UnsupportedQueryError
 from ....runtime import ModelRuntime
 from ...actuation.expressions import eval_actuation
+from ...constraints.expressions import constrained_acceleration
 from ...integration import expressions as integration
 from ...math.expressions import ExpressionGraph, linear_algebra
 from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import configuration_rate
 from . import assembly
-from .kinematics import eval_frame_jacobian, eval_frame_poses
+from .kinematics import eval_frame_jacobian, eval_frame_poses, pack_traversal
 from .recursive import record_recursive_dynamics
 
 
@@ -90,15 +90,7 @@ def eval_query(
         if kinematic
         else dynamics_layout.motion_traversal
     )
-    motion_traversal.reference_abscissas = graph.sample(
-        motion_traversal.reference_abscissas
-    )[None]
-    if len(motion_traversal.strain_basis.samples) > 1:
-        motion_traversal.strain_basis = replace(
-            motion_traversal.strain_basis,
-            samples=graph.sample(motion_traversal.strain_basis.samples)[None],
-        )
-    packed = np.concatenate([params[k].ravel() for k in motion_traversal.fields])
+    packed = pack_traversal(graph, motion_traversal, params)
     if kinematic:
         poses = eval_frame_poses(motion_traversal, packed, q)
         if values.get("expressed_in") == "local":
@@ -175,6 +167,33 @@ def eval_query(
                     graph, dynamics_layout, packed, q, v, dt
                 )
                 a = linear_algebra.record_linear_solve(mass, force - c - g - p)
+            if run.has_constraints:
+
+                def response(row: np.ndarray) -> np.ndarray:
+                    """Apply the free inertia inverse to one Jacobian row.
+
+                    Args:
+                        row: Transposed constraint load.
+
+                    Returns:
+                        One acceleration response.
+                    """
+                    if run.forward_dynamics_solver == "recursive":
+                        return (
+                            record_recursive_dynamics(
+                                graph,
+                                dynamics_layout,
+                                packed,
+                                q,
+                                v,
+                                np.zeros_like(v),
+                                effort=force + row,
+                            )
+                            - a
+                        )
+                    return linear_algebra.record_linear_solve(mass, row)
+
+                a = constrained_acceleration(run, graph, params, q, v, a, response)
             return (
                 (a,)
                 if name == "forward_dynamics"

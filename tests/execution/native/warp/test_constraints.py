@@ -1,8 +1,12 @@
 """Constraint equations in Warp."""
 
+import numpy as np
 import pytest
 
-from tests.execution.constraint_cases import check_constraints
+from soromox import model as sm
+from soromox.execution.constraints import EquationBlock
+from tests.cases.mechanisms import compliant_arm
+from tests.execution.constraint_cases import check_constraints, check_floating_pin
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -13,13 +17,91 @@ def test_constraints(device: str, solver: str) -> None:
         device: CPU or CUDA device.
         solver: Inertia algorithm.
     """
-    check_constraints(
-        lambda m: m.prepare(
+    for check in (check_constraints, check_floating_pin):
+        check(
+            lambda m: m.prepare(
+                backend="warp",
+                device=device,
+                num_worlds=2,
+                dtype="float64",
+                forward_dynamics_solver=solver,
+            ),
+            lambda value: value.numpy(),
+        )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_bilateral_products(device: str, solver: str) -> None:
+    """Check shared force gradients with a locked downstream hinge.
+
+    Args:
+        device: Warp device.
+        solver: Mechanical factorization.
+    """
+    tree = compliant_arm()
+    lock = sm.CoordinateConstraint("lock", tree.joints[1].coordinate(), 0.0)
+    run = (
+        tree.with_constraints(lock)
+        .build()
+        .prepare(
             backend="warp",
             device=device,
             num_worlds=2,
             dtype="float64",
             forward_dynamics_solver=solver,
-        ),
-        lambda value: value.numpy(),
+        )
     )
+    params = run.parameters()
+    state = run.state(params)
+    load = run.import_arrays(np.array([[0.2, -0.8]]))
+    seed = run.import_arrays(np.array([[0.4, 0.1], [0.7, 0.2]]))
+    inertia = run.inertia_matrix(params, state).numpy()
+    for policy in ("analytic", "autodiff", "mixed"):
+        query = run.query(
+            "forward_dynamics", wrt=("external_force",), derivative_mode=policy
+        )
+        with query.linearize(params, state, external_force=load)[1] as linear:
+            tangent = linear.jvp(external_force=load).numpy()
+            adjoint = linear.vjp(seed).external_force.numpy()
+        np.testing.assert_allclose(tangent[:, 0], 0.2 / inertia[:, 0, 0])
+        np.testing.assert_allclose(tangent[:, 1], 0.0, atol=1e-12)
+        np.testing.assert_allclose(adjoint, [[1.1 / inertia[0, 0, 0], 0]], atol=1e-12)
+
+
+def test_weld_acceleration(device: str) -> None:
+    """Check a moving weld against a directional difference of its twist.
+
+    Args:
+        device: Warp device.
+    """
+    tree = compliant_arm()
+    spec = tree.constrain("weld", sm.world_frame, tree.links[1].tip, kind="weld")
+    run = spec.build().prepare(
+        backend="warp", device=device, num_worlds=2, dtype="float64"
+    )
+    params = run.parameters()
+    q = np.array([[0.0, 0.0], [0.4, -0.3]])
+    v = np.array([[0.3, -0.2], [-0.6, 0.4]])
+
+    def equations(dt: float) -> EquationBlock:
+        """Displace both joints along a fixed velocity."""
+        state = run.state(
+            params, q=run.import_arrays(q + dt * v), v=run.import_arrays(v)
+        )
+        return run.constraint_equations(params, state).values
+
+    expected = (
+        equations(1e-5).velocity_error.numpy() - equations(-1e-5).velocity_error.numpy()
+    ) / 2e-5
+    np.testing.assert_allclose(
+        equations(0.0).acceleration_bias.numpy(), expected, atol=2e-10
+    )
+    state = run.state(params)
+    load = run.import_arrays(v)
+    query = run.query(
+        "forward_dynamics", wrt=("external_force",), derivative_mode="autodiff"
+    )
+    with query.linearize(params, state, external_force=load)[1] as linear:
+        np.testing.assert_allclose(
+            linear.jvp(external_force=load).numpy(), 0.0, atol=1e-10
+        )
