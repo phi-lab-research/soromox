@@ -4,7 +4,7 @@ import warp as wp
 
 from ...math.spatial import angular_part, linear_part
 from ..assembly import DynamicsWorkspace
-from .projection import SiteContributions
+from .projection import CudaSiteContributions
 
 wp.set_module_options({"enable_backward": False})
 
@@ -12,7 +12,7 @@ wp.set_module_options({"enable_backward": False})
 @wp.kernel
 def assemble_terms_cuda_kernel(
     num_dofs: int,
-    sites: SiteContributions,
+    sites: CudaSiteContributions,
     dynamics_workspace: DynamicsWorkspace,
 ) -> None:
     """Assign one writer to each symmetric pair or generalized force entry.

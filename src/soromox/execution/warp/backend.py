@@ -10,7 +10,7 @@ from ..queries import Query
 from . import groups, integration
 from .actuation import queries as projection
 from .capture import bind as bind_step
-from .capture import bind_product, capture_steps
+from .capture import bind_product, capture_cuda_steps
 from .commands import cpu_workers
 from .derivatives import products
 from .derivatives.instructions import _DerivativeInstructionCache
@@ -45,7 +45,7 @@ __all__ = [
     "create_derivative_cache",
     "bind_step",
     "bind_product",
-    "capture_steps",
+    "capture_cuda_steps",
     "products",
     "apply_configuration_operation",
     "configuration_rates",

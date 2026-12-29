@@ -18,7 +18,7 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.struct
-class SiteContributions:
+class CudaSiteContributions:
     """Per site and world, store point columns, angular momenta and loads.
 
     The last axis of loads holds Coriolis, gravity and passive efforts in
@@ -42,7 +42,7 @@ def project_sites_cuda_kernel(
     num_dofs: int,
     motion_workspace: MotionWorkspace,
     dynamics_workspace: DynamicsWorkspace,
-    sites: SiteContributions,
+    sites: CudaSiteContributions,
 ) -> None:
     """Project each quadrature sample or attached mass independently.
 

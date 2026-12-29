@@ -277,11 +277,11 @@ def test_rigid_tool_inertia_after_length_edits(device: str, solver: str) -> None
     work = api.allocate_workspace(run, "forward_dynamics")
     group = work.groups[model]
     if device == "cpu":
-        assert group.dense_stages is group.recursive_stages is None
+        assert group.cuda_dense_stages is group.cuda_recursive_stages is None
     elif solver == "dense":
-        assert group.dense_stages.sites.loads.shape[0] == 6
+        assert group.cuda_dense_stages.sites.loads.shape[0] == 6
     else:
-        sites = group.recursive_stages.projected_sites
+        sites = group.cuda_recursive_stages.projected_sites
         assert sites.ranges.shape == (6,)
         assert sites.inertia.shape[0] == sites.momentum.shape[0] == 0
     for length in (0.1, 0.25, 0.1):

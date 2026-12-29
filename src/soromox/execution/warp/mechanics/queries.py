@@ -95,7 +95,7 @@ def _launch_cuda_dense_stages(
     Returns:
         None. Enqueue a fixed number of commands independent of refinement.
     """
-    dense_stages = group.dense_stages
+    dense_stages = group.cuda_dense_stages
     dynamics_workspace = group.dynamics_workspace
     assert dense_stages is not None and dynamics_workspace is not None
     device = group.packed_params.device
@@ -166,7 +166,7 @@ def _launch_cuda_tree_stages(
     Returns:
         None. Write accelerations, status and reusable factors.
     """
-    recursive_stages = group.recursive_stages
+    recursive_stages = group.cuda_recursive_stages
     assert recursive_stages is not None
     device = group.packed_params.device
     num_worlds = len(group.layout.world_ids)
@@ -409,7 +409,7 @@ def _launch_packed(
             block_dim=32,
         )
         return
-    if group.recursive_stages is not None:
+    if group.cuda_recursive_stages is not None:
         if device.runtime.tape is not None:
             _launch_cuda_tree_stages(group, configuration_offset, num_dofs)
         else:
@@ -418,7 +418,7 @@ def _launch_packed(
                     _launch_cuda_tree_stages(group, configuration_offset, num_dofs)
                 group.bound_commands[operation_id] = partial(_execute_cuda_tree, calls)
             submit.execute(group.bound_commands[operation_id])
-    elif group.dense_stages is not None:
+    elif group.cuda_dense_stages is not None:
         _launch_cuda_dense_stages(group, configuration_offset, num_dofs)
     else:
         if group.dynamics_workspace is None:

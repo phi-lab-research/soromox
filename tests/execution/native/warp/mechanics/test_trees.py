@@ -258,9 +258,9 @@ def test_branch_schedule(device: str) -> None:
     )
     group = api.allocate_workspace(run, "forward_dynamics").groups[model]
     if device == "cpu":
-        assert group.recursive_stages is None
+        assert group.cuda_recursive_stages is None
         return
-    tree = group.recursive_stages
+    tree = group.cuda_recursive_stages
     assert tree is not None
     assert tree.blocks.levels == ((0, 1), (1, 2))
     np.testing.assert_array_equal(tree.blocks.ranges.numpy(), [0, 1, 3, 4])
@@ -287,9 +287,9 @@ def test_block_site_projection(device: str) -> None:
     work = api.allocate_workspace(run, "forward_dynamics")
     group = work.groups[model]
     if device == "cpu":
-        assert group.recursive_stages is None
+        assert group.cuda_recursive_stages is None
         return
-    sites = group.recursive_stages.projected_sites
+    sites = group.cuda_recursive_stages.projected_sites
     widths = sites.ranges.numpy()[:, 1]
     assert set(widths) == {1, 2}
     has_parent = sites.boundary_offsets.numpy()[:, 0] >= 0

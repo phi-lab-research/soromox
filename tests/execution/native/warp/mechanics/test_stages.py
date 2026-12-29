@@ -49,7 +49,7 @@ def test_staged_solve(device: str, intervals: int, dtype: str) -> None:
     model = serial_model(intervals)
     run = model.prepare(backend="warp", device=device, num_worlds=7, dtype=dtype)
     work = api.allocate_workspace(run, _FORWARD)
-    stages = work.groups[model].dense_stages
+    stages = work.groups[model].cuda_dense_stages
     if not run.device.is_cuda:
         assert stages is None
         return
@@ -82,7 +82,7 @@ def test_staged_solve(device: str, intervals: int, dtype: str) -> None:
         selected = [c for c in launches.call_args_list if c.args[0] in _STAGES]
         assert tuple(c.args[0] for c in selected) == _STAGES
         assert all(c.kwargs["block_dim"] == 32 for c in selected)
-        assert work.groups[model].dense_stages is stages
+        assert work.groups[model].cuda_dense_stages is stages
         np.testing.assert_allclose(
             out.numpy(), reference.numpy(), rtol=1e-9, atol=1e-10
         )
@@ -121,7 +121,7 @@ def test_replay(device: str, joint: sm.JointSpec, solver: str) -> None:
     q = run.retract_configuration(run.state(params).q, velocity)
     state = run.state(params, q=q, v=velocity)
     work = api.allocate_workspace(run, _FORWARD)
-    assert (work.groups[model].dense_stages is not None) == (solver == "dense")
+    assert (work.groups[model].cuda_dense_stages is not None) == (solver == "dense")
     if solver == "recursive":
         with pytest.raises(ValueError, match="dense"):
             api.allocate_workspace(run, _FORWARD, fused=True)
@@ -232,7 +232,7 @@ def test_planar_forward_dynamics(device: str, rolling: bool) -> None:
     run = model.prepare(backend="warp", device=device, dtype="float64")
     params = run.parameters()
     work = api.allocate_workspace(run, "forward_dynamics")
-    assert (work.groups[model].dense_stages is not None) == run.device.is_cuda
+    assert (work.groups[model].cuda_dense_stages is not None) == run.device.is_cuda
     q = wp.full(
         (1, model.num_generalized_coordinates), 0.2, dtype=wp.float64, device=device
     )

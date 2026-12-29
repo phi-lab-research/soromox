@@ -40,7 +40,7 @@ from .coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     allocate_impedance_workspace,
 )
-from .kernels import SiteContributions
+from .kernels import CudaSiteContributions
 from .kinematics import Motion, MotionWorkspace
 from .recursive import (
     BlockSiteContributions,
@@ -83,8 +83,8 @@ class _StrainBuffers:
 
 
 @dataclass(frozen=True)
-class _DenseStages:
-    """Reuse the intermediate results of the staged forward solve.
+class _CudaDenseStages:
+    """Reuse the intermediate results of the dense CUDA solve.
 
     Args:
         valid: One validity flag per increment and world.
@@ -93,7 +93,7 @@ class _DenseStages:
 
     valid: wp.array
     """Increment validity in traversal order."""
-    sites: SiteContributions
+    sites: CudaSiteContributions
     """Per-site scratch shared by projection, assembly and solve."""
 
 
@@ -123,7 +123,7 @@ def _use_cuda_projection(num_dofs: int, motion_traversal: traversal.Traversal) -
 
 def _allocate_cuda_dense_stages(
     num_worlds: int, num_dofs: int, motion_traversal: traversal.Traversal, device: Any
-) -> _DenseStages:
+) -> _CudaDenseStages:
     """Allocate dense projection scratch for active sites only.
 
     Args:
@@ -136,19 +136,19 @@ def _allocate_cuda_dense_stages(
         Private buffers reused by direct queries and prepared launches.
     """
     shape = (len(motion_traversal.targets), num_worlds)
-    sites = SiteContributions()
+    sites = CudaSiteContributions()
     sites.columns = wp.empty((*shape, num_dofs), dtype=Vec6d, device=device)
     sites.moments = wp.empty((*shape, num_dofs), dtype=wp.vec3d, device=device)
     sites.loads = wp.empty((*shape, 3 * num_dofs + 1), dtype=wp.float64, device=device)
     valid = wp.empty(
         (len(motion_traversal.steps) - 1, num_worlds), dtype=wp.int32, device=device
     )
-    return _DenseStages(valid, sites)
+    return _CudaDenseStages(valid, sites)
 
 
 @dataclass(frozen=True)
-class _BranchSchedule:
-    """Group serial stretches between forks for concurrent execution.
+class _CudaBranchSchedule:
+    """Group serial stretches between forks for concurrent execution on CUDA.
 
     Attributes:
         nodes: Flattened nodes within branches in parent order.
@@ -161,7 +161,9 @@ class _BranchSchedule:
     levels: tuple[tuple[int, int], ...]
 
 
-def _build_cuda_branch_schedule(parents: np.ndarray, device: Any) -> _BranchSchedule:
+def _build_cuda_branch_schedule(
+    parents: np.ndarray, device: Any
+) -> _CudaBranchSchedule:
     """Pack each unbranched stretch into a single thread's work.
 
     Args:
@@ -191,7 +193,7 @@ def _build_cuda_branch_schedule(parents: np.ndarray, device: Any) -> _BranchSche
         for index in level:
             nodes.extend(branches[index])
             ranges.append(len(nodes))
-    return _BranchSchedule(
+    return _CudaBranchSchedule(
         wp.array(nodes, dtype=int, device=device),
         wp.array(ranges, dtype=int, device=device),
         tuple(levels),
@@ -199,7 +201,7 @@ def _build_cuda_branch_schedule(parents: np.ndarray, device: Any) -> _BranchSche
 
 
 @dataclass(frozen=True)
-class _RecursiveStages:
+class _CudaRecursiveStages:
     """Own a recursive solve's CUDA schedule and diagnostics.
 
     Attributes:
@@ -212,8 +214,8 @@ class _RecursiveStages:
         projected_sites: Per-site scratch for the inward pass, empty for rigid trees.
     """
 
-    motion: _BranchSchedule
-    blocks: _BranchSchedule
+    motion: _CudaBranchSchedule
+    blocks: _CudaBranchSchedule
     prefixes: wp.array
     fixed_sites: wp.array
     valid: wp.array
@@ -273,7 +275,7 @@ def _allocate_cuda_tree_stages(
     active_sites: np.ndarray | None,
     num_worlds: int,
     device: Any,
-) -> _RecursiveStages:
+) -> _CudaRecursiveStages:
     """Prepare independent motion and factor schedules once per layout.
 
     Args:
@@ -299,8 +301,8 @@ def _allocate_cuda_tree_stages(
     motion = _build_cuda_branch_schedule(parents, device)
     # Node zero is initialized separately. A fork at the identity needs no launch.
     if np.count_nonzero(parents == 0) > 1:
-        motion = _BranchSchedule(motion.nodes, motion.ranges, motion.levels[1:])
-    return _RecursiveStages(
+        motion = _CudaBranchSchedule(motion.nodes, motion.ranges, motion.levels[1:])
+    return _CudaRecursiveStages(
         motion,
         _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device),
         wp.array(prefixes, dtype=int, device=device),
@@ -330,8 +332,8 @@ class _MechanicsBuffers:
         result: Group output in native storage.
         status_codes: First failure code per local world.
         factors: Local factors for direct recursive forward dynamics.
-        dense_stages: Optional CUDA scratch for dense projection.
-        recursive_stages: Optional CUDA schedules for recursive forward dynamics.
+        cuda_dense_stages: Optional CUDA scratch for dense projection.
+        cuda_recursive_stages: Optional CUDA schedules for recursive forward dynamics.
         impedance_workspace: Reduced impedance factors for coupled recursive steps.
         dof_indices: Model columns for a compact frame query, otherwise None.
         bound_commands: Cached execution on stable internal arrays.
@@ -357,10 +359,10 @@ class _MechanicsBuffers:
     """Group diagnostics before global scatter."""
     factors: RecursiveFactors | None
     """Private recursive factors for this model group."""
-    dense_stages: _DenseStages | None
-    """Present only when the forward solve uses separate passes."""
-    recursive_stages: _RecursiveStages | None
-    """Branch schedules and recursive diagnostics."""
+    cuda_dense_stages: _CudaDenseStages | None
+    """Scratch buffers for dense CUDA projection and assembly."""
+    cuda_recursive_stages: _CudaRecursiveStages | None
+    """Branch schedules and diagnostics for recursive CUDA execution."""
     impedance_workspace: CoordinateImpedanceWorkspace | None
     """Impedance directions and per-world reduced solve scratch."""
     dof_indices: wp.array | None
@@ -668,7 +670,7 @@ def _allocate_workspace(
         )
         recursive = name in EFFORT_QUERIES or recursive_forward
         factors = None
-        recursive_stages = None
+        cuda_recursive_stages = None
         project_sites = False
         width = num_dofs
         impedance_decomposition = (
@@ -755,7 +757,7 @@ def _allocate_workspace(
                         )
                     )
                 ):
-                    recursive_stages = _allocate_cuda_tree_stages(
+                    cuda_recursive_stages = _allocate_cuda_tree_stages(
                         motion_traversal,
                         block_schedule,
                         rigid_group_sizes,
@@ -809,7 +811,7 @@ def _allocate_workspace(
         direct = (
             name in DERIVED_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES
         )
-        dense_stages = None
+        cuda_dense_stages = None
         if (
             device.is_cuda
             and name == "forward_dynamics"
@@ -818,17 +820,17 @@ def _allocate_workspace(
             and isinstance(description, offsets.DynamicsLayout)
             and _use_cuda_projection(num_dofs, motion_traversal)
         ):
-            dense_stages = _allocate_cuda_dense_stages(
+            cuda_dense_stages = _allocate_cuda_dense_stages(
                 num_worlds, num_dofs, description.mass_traversal, device
             )
         if (
-            project_sites or dense_stages is not None
+            project_sites or cuda_dense_stages is not None
         ) and description.site_layout.rigid_site_ranges:
             dynamics_workspace.active_site_indices = wp.array(
                 description.site_layout.active_site_indices, dtype=int, device=device
             )
         if project_sites or (
-            dense_stages is not None and implicit_integrator is not None
+            cuda_dense_stages is not None and implicit_integrator is not None
         ):
             # One compact triangle per deformable site. Rigid attachments
             # can target a deformable node but add no stiffness.
@@ -871,8 +873,8 @@ def _allocate_workspace(
             else wp.empty((num_worlds, width), dtype=wp.float64, device=device),
             status_codes,
             factors,
-            dense_stages,
-            recursive_stages,
+            cuda_dense_stages,
+            cuda_recursive_stages,
             allocate_impedance_workspace(impedance_decomposition, num_worlds, device)
             if impedance_decomposition is not None
             else None,

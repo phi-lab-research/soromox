@@ -9,11 +9,11 @@ from .fused import (
     scatter_status_codes_kernel,
 )
 from .motion import compose_motion_cuda_kernel, evaluate_increments_cuda_kernel
-from .projection import SiteContributions, project_sites_cuda_kernel
+from .projection import CudaSiteContributions, project_sites_cuda_kernel
 from .solve import solve_forward_dynamics_cuda_kernel
 
 __all__ = [
-    "SiteContributions",
+    "CudaSiteContributions",
     "assemble_terms_cuda_kernel",
     "cast_output_kernel",
     "compose_motion_cuda_kernel",

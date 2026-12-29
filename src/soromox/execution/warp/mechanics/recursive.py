@@ -830,7 +830,7 @@ def forward_dynamics_kernel(
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],
 ) -> None:
-    """Solve independent worlds in a single traversal kernel.
+    """Solve each world in one fused traversal on CPU or CUDA.
 
     Args:
         first_world: First packed row assigned to this launch.

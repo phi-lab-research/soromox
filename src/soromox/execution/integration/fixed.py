@@ -246,7 +246,7 @@ class FixedStepIntegrator:
             raise UnsupportedQueryError("Step capture requires Warp CUDA")
         if type(steps) is not int or steps < 1:
             raise ValueError("Expected a positive step count")
-        return self.runtime._ops.capture_steps(
+        return self.runtime._ops.capture_cuda_steps(
             self, params, state, control, steps, status
         )
 
