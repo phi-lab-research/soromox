@@ -6,6 +6,7 @@ import numpy as np
 
 from ... import model as sm
 from . import traversal
+from .coordinate_impedance import assemble_coordinate_impedance
 
 BODY, RECTANGLE, CIRCLE, ELLIPSE = range(4)
 # Site metadata, common to host and device.
@@ -49,31 +50,31 @@ REST, STIFFNESS, DAMPING, ARMATURE = range(4)
 
 
 @dataclass
-class Dynamics:
+class DynamicsLayout:
     """Shared layout for the mass sites and elastic elements of one group.
 
     Args:
-        path: Motion traversal with a target at each mass site.
-        sites: Site geometry, quadrature weights and interpolation indices.
-        joints: Coordinate indices and parameter offsets of joint axes.
-        impedance: Preload, stiffness and damping coefficients by velocity row.
-        rest_energy: Constant contribution to elastic energy in joules.
-        rigid_groups: Half-open site ranges reduced to rigid link inertias.
+        motion_traversal: Motion traversal with a target at each mass site.
+        mass_sites: Site geometry, quadrature weights and interpolation indices.
+        scalar_joint_offsets: Velocity index, axis offset and passive field offset per scalar joint.
+        coordinate_impedance: Preload, stiffness and damping coefficients by velocity row.
+        elastic_energy_offset: Constant contribution to elastic energy in joules.
+        rigid_site_ranges: Half-open site ranges reduced to rigid link inertias.
         supports_planar_inertia: Whether the whole mechanism admits planar inertia projection.
         planar_link_offsets: Packed offsets of links with a local xy restriction.
     """
 
-    path: traversal.Traversal
+    motion_traversal: traversal.Traversal
     """Motion nodes in parent order."""
-    sites: np.ndarray
+    mass_sites: np.ndarray
     """One row per attached mass or quadrature point."""
-    joints: np.ndarray
-    """Joint offsets in the packed physical fields."""
-    impedance: np.ndarray
-    """Linear passive effort coefficients."""
-    rest_energy: float
+    scalar_joint_offsets: np.ndarray
+    """Velocity index and packed offsets of the axis and rest position per scalar joint."""
+    coordinate_impedance: np.ndarray
+    """Preload, stiffness and damping in generalized velocity order."""
+    elastic_energy_offset: float
     """Elastic energy offset in joules."""
-    rigid_groups: tuple[tuple[int, int], ...]
+    rigid_site_ranges: tuple[tuple[int, int], ...]
     """Start and exclusive stop of each rigid aggregate in quadrature order."""
     supports_planar_inertia: bool
     """Use the planar inertia formula for an isolated fixed planar rod."""
@@ -81,14 +82,14 @@ class Dynamics:
     """Start of each planar link block for reference strain validation."""
 
 
-def dynamics(
+def build_dynamics_layout(
     model: sm.Model,
     num_worlds: int,
     *,
     reduce_rigid: bool = True,
     sample_polynomials: bool = False,
     frame_rows: tuple[int, ...] | None = None,
-) -> Dynamics:
+) -> DynamicsLayout:
     """Map physical masses and springs to motion nodes and velocity slices.
 
     Args:
@@ -102,16 +103,18 @@ def dynamics(
         Topology and offsets. Numerical parameters stay in the caller arrays.
     """
     builder = traversal.Builder(model, num_worlds, frame_rows)
-    joints = []
+    scalar_joint_offsets = []
     for motion in model.joint_layouts:
         joint = motion.joint
         if joint.kind in ("fixed", "planar", "free"):
             continue
-        joints.append((motion.v.start, builder.offsets[joint], builder.width))
+        scalar_joint_offsets.append(
+            (motion.v.start, builder.offsets[joint], builder.width)
+        )
         for name in ("rest", "stiffness", "damping", "armature"):
             builder.add_field(joint, name)
     targets = []
-    sites = []
+    mass_sites = []
     groups = []
     for link_layout in model.link_layouts:
         link = link_layout.link
@@ -126,7 +129,9 @@ def dynamics(
             sections = section.cross_sections
             section = sections[0]
         material = link.material
-        elastic = material.knots if isinstance(material, sm.MaterialProfile) else (0.0,)
+        material_knots = (
+            material.knots if isinstance(material, sm.MaterialProfile) else (0.0,)
+        )
         cavity = np.array([(x.inner_dimensions or (0.0,)) * 2 for x in sections])[:, :2]
         assert isinstance(section, sm.CrossSection)
         shape, dimensions = {
@@ -148,19 +153,19 @@ def dynamics(
                 if name == "density"
                 else len(knots)
                 if name == "cross_section_angle"
-                else len(elastic),
+                else len(material_knots),
             )
         for dimension in dimensions:
             builder.add_field(link, "cross_section_" + dimension, len(knots))
         rigid = reduce_rigid and link_layout.spatial_discretization.basis is None
         if rigid:
-            groups.append((len(sites), len(sites) + len(grid.fractions)))
+            groups.append((len(mass_sites), len(mass_sites) + len(grid.fractions)))
         for fraction, weight in zip(grid.fractions, grid.weights, strict=True):
             targets.append(
                 builder.frame(link.base if rigid else link.frame(fraction=fraction))
             )
             inner = [np.interp(fraction, knots, values) for values in cavity.T]
-            sites.append(
+            mass_sites.append(
                 (
                     shape,
                     field,
@@ -168,7 +173,7 @@ def dynamics(
                     fraction,
                     weight,
                     *interval(knots, fraction),
-                    *interval(elastic, fraction),
+                    *interval(material_knots, fraction),
                     *inner,
                 )
             )
@@ -182,19 +187,19 @@ def dynamics(
         *[(body, body.frame) for body in model.spec.inertias],
     ]:
         targets.append(builder.frame(frame))
-        sites.append((BODY, builder.width, *([0.0] * 11)))
+        mass_sites.append((BODY, builder.width, *([0.0] * 11)))
         builder.add_field(owner, "mass")
         builder.add_field(owner, "com", 3)
         builder.add_field(owner, "inertia_com", 9)
-    return Dynamics(
+    return DynamicsLayout(
         builder.finish(targets, sample_polynomials=sample_polynomials),
-        np.asarray(sites, float),
-        np.array(joints, np.int32).reshape(-1, 3),
-        coupling(model),
+        np.asarray(mass_sites, float),
+        np.array(scalar_joint_offsets, np.int32).reshape(-1, 3),
+        assemble_coordinate_impedance(model),
         sum(
             0.5 * np.asarray(x.rest) @ np.asarray(x.stiffness) @ np.asarray(x.rest)
             for x in model.spec.passive_elements
-            if isinstance(x, sm.JointImpedance)
+            if isinstance(x, sm.CoordinateImpedance)
         ),
         tuple(groups),
         bool(
@@ -208,27 +213,3 @@ def dynamics(
         ),
         tuple(builder.offsets[x] for x in model.spec.links if x.strain_plane == "xy"),
     )
-
-
-def coupling(model: sm.Model) -> np.ndarray:
-    """Assemble physical spring preload, stiffness and damping in joint order.
-
-    Args:
-        model: Supported built mechanism.
-
-    Returns:
-        Rows containing preload and two dense coupling matrices.
-    """
-    num_dofs = model.num_generalized_velocities
-    out = np.zeros((num_dofs, 1 + 2 * num_dofs))
-    for element in model.spec.passive_elements:
-        if isinstance(element, sm.JointImpedance):
-            velocity_indices = np.array(
-                [model[j].layout.v.start for j in element.joints]
-            )
-            out[velocity_indices, 0] += np.asarray(element.stiffness) @ element.rest
-            out[np.ix_(velocity_indices, velocity_indices + 1)] += element.stiffness
-            out[np.ix_(velocity_indices, velocity_indices + num_dofs + 1)] += (
-                element.damping
-            )
-    return out

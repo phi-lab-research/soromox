@@ -10,7 +10,7 @@ from .strain_basis import cell_strain_map
 
 
 class StrainMap(NamedTuple):
-    """Reference field owner and basis at the requested material coordinates."""
+    """Reference field owner and basis at the requested reference abscissas."""
 
     link: Link
     """Rod link containing the selected frame."""

@@ -1,4 +1,4 @@
-"""Passive joint impedance and unilateral cable declarations."""
+"""Passive coordinate impedance and unilateral cable declarations."""
 
 from __future__ import annotations
 
@@ -41,12 +41,14 @@ def _matrix(values: _Matrix, size: int, name: str) -> _Matrix:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class JointImpedance:
-    """Apply a coupled spring and damper to selected scalar joint motions.
+class CoordinateImpedance:
+    """Apply linear spring and damping forces to scalar joint coordinates.
+
+    The material and cross section determine link elasticity.
 
     Args:
         name: Passive element name.
-        joints: Scalar joints in matrix row and column order.
+        coordinates: Scalar joints in matrix row and column order.
         rest: Unloaded positions [rad or m], shape (n,).
         stiffness: Passive matrix [row effort per column position], shape (n, n).
         damping: Passive matrix [row effort per column velocity], shape (n, n).
@@ -56,9 +58,9 @@ class JointImpedance:
     """
 
     name: str
-    """Coupling name for diagnostics."""
+    """Element name for diagnostics."""
     _: KW_ONLY
-    joints: tuple[JointSpec, ...]
+    coordinates: tuple[JointSpec, ...]
     """Ordered scalar coordinates."""
     rest: tuple[float, ...]
     """Unloaded joint positions [rad or m]."""
@@ -69,8 +71,8 @@ class JointImpedance:
 
     def __post_init__(self) -> None:
         """Freeze the ordered coordinates, rest vector and coupling matrices."""
-        joints = _scalar_joints(self.joints)
-        object.__setattr__(self, "joints", joints)
+        joints = _scalar_joints(self.coordinates)
+        object.__setattr__(self, "coordinates", joints)
         object.__setattr__(self, "rest", _as_vector(self.rest, len(joints), "rest"))
         for key in ("stiffness", "damping"):
             object.__setattr__(self, key, _matrix(getattr(self, key), len(joints), key))
@@ -112,4 +114,4 @@ class ElasticTendon:
             object.__setattr__(self, key, _finite(getattr(self, key), key, minimum=0))
 
 
-PassiveElement = JointImpedance | ElasticTendon
+PassiveElement = CoordinateImpedance | ElasticTendon

@@ -14,7 +14,7 @@ from tests.cases.mechanisms import (
     floating_rod_with_payload,
     serial_model,
 )
-from tests.execution.integration_cases import rotor
+from tests.execution.integration_cases import coupled_joints, rotor
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])
@@ -182,19 +182,25 @@ def test_stream_ownership() -> None:
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
 @pytest.mark.parametrize("steps", [1, 2, 3])
-def test_consecutive_steps(solver: str, steps: int) -> None:
+@pytest.mark.parametrize(
+    "method", [smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler()]
+)
+def test_consecutive_steps(
+    solver: str, steps: int, method: smx.IntegrationMethod
+) -> None:
     """Continue from the accepted state on heterogeneous CUDA graphs.
 
     Args:
         solver: Mechanical solver.
         steps: Consecutive advances per submission.
+        method: Partitioned Euler method to capture.
     """
     if not wp.is_cuda_available():
         pytest.skip("Requires CUDA")
     rod = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
     )
-    models = [rod, serial_model(), floating_rod_with_payload(), rod]
+    models = [rod, serial_model(), floating_rod_with_payload(), rod, coupled_joints()]
     run = smx.ModelRuntime.from_models(
         models,
         backend="warp",
@@ -208,7 +214,7 @@ def test_consecutive_steps(solver: str, steps: int) -> None:
         run.control(),
         run.status(),
     )
-    integrator = run.integrator(smx.SemiImplicitEuler(), dt=1e-5)
+    integrator = run.integrator(method, dt=1e-5)
     state[rod].v.fill_(0.2)
     with pytest.raises(ValueError, match="positive"):
         integrator.capture(params, state, control, steps=0, status=status)

@@ -34,25 +34,25 @@ class Motion:
 
 
 @wp.struct
-class Path:
+class MotionWorkspace:
     """Device traversal shared by the dense and recursive evaluations.
 
     Attributes:
         steps: Parent indices, motion kinds and local coordinate slices.
-        coordinates: Material locations for each shared or world specific row.
+        reference_abscissas: Reference endpoints in meters or link fractions, indexed by world and node.
         strain_basis: Shared strain component maps and mode values.
         targets: Output node indices in query order.
         poses: Writable motion records by world and node.
-        columns: Spatial velocity columns by world, node and coordinate.
+        motion_columns: Spatial velocity columns by world, node and coordinate.
         recursive: Whether to retain relative columns for force recursion.
     """
 
     steps: wp.array2d[wp.float64]
-    coordinates: wp.array2d[wp.float64]
+    reference_abscissas: wp.array2d[wp.float64]
     strain_basis: StrainBasisTable
     targets: wp.array[int]
     poses: wp.array2d[Motion]
-    columns: wp.array3d[Vec6d]
+    motion_columns: wp.array3d[Vec6d]
     recursive: bool
 
 
@@ -128,19 +128,19 @@ def point_column(value: Vec6d, position: wp.vec3d) -> Vec6d:
 
 
 @wp.func
-def active_columns(path: Path, node: int) -> tuple[int, int]:
+def active_columns(motion_workspace: MotionWorkspace, node: int) -> tuple[int, int]:
     """Read the active coordinate range of a relative motion.
 
     Args:
-        path: Parent ordered increments.
+        motion_workspace: Parent ordered increments.
         node: Motion index.
 
     Returns:
         First index and exclusive upper limit.
     """
-    start = int(path.steps[node, traversal.START])
-    stop = int(path.steps[node, traversal.STOP])
-    kind = int(path.steps[node, traversal.KIND])
+    start = int(motion_workspace.steps[node, traversal.START])
+    stop = int(motion_workspace.steps[node, traversal.STOP])
+    kind = int(motion_workspace.steps[node, traversal.KIND])
     if kind == traversal.FREE:
         stop = 6
     elif kind == traversal.PLANAR:
@@ -150,7 +150,7 @@ def active_columns(path: Path, node: int) -> tuple[int, int]:
 
 @wp.func
 def eval_increment(
-    path: Path,
+    motion_workspace: MotionWorkspace,
     packed_params: wp.array2d[wp.float64],
     local_world_id: int,
     offset: int,
@@ -164,7 +164,7 @@ def eval_increment(
     """Evaluate one motion increment in its parent frame or in world axes.
 
     Args:
-        path: Motion descriptors and output buffers.
+        motion_workspace: Motion descriptors and output buffers.
         packed_params: Physical inputs and state by world.
         local_world_id: Row in the model group.
         offset: Configuration start adjusted for floating coordinates.
@@ -178,7 +178,7 @@ def eval_increment(
     Returns:
         Whether the supplied motion was valid.
     """
-    steps = path.steps
+    steps = motion_workspace.steps
     parent = int(steps[node, traversal.PARENT])
     valid = bool(True)
     kind = int(steps[node, traversal.KIND])
@@ -218,7 +218,7 @@ def eval_increment(
         if compute_columns:
             base_speed = Vec6d()
             limit = num_dofs
-            if path.recursive:
+            if motion_workspace.recursive:
                 limit = count
             for j in range(limit):
                 col = Vec6d()
@@ -227,7 +227,7 @@ def eval_increment(
                     base_speed[shift + j] = packed_params[
                         local_world_id, offset + num_dofs + j
                     ]
-                path.columns[local_world_id, node, j] = transport(
+                motion_workspace.motion_columns[local_world_id, node, j] = transport(
                     base, point_column(col, -position)
                 )
             root_motion.velocity = transport(base, point_column(base_speed, -position))
@@ -238,7 +238,7 @@ def eval_increment(
                     -wp.cross(angular_part(base_speed), linear_part(base_speed)),
                 ),
             )
-        path.poses[local_world_id, node] = root_motion
+        motion_workspace.poses[local_world_id, node] = root_motion
         return valid
     if kind == traversal.FIXED:
         for a in range(4):
@@ -248,12 +248,12 @@ def eval_increment(
         if kind == traversal.BACKBONE:
             samples, ok = eval_link_motion(
                 steps,
-                path.strain_basis,
+                motion_workspace.strain_basis,
                 packed_params,
                 local_world_id,
                 node,
                 offset,
-                path.coordinates[local_world_id, node],
+                motion_workspace.reference_abscissas[local_world_id, node],
             )
             if not ok:
                 valid = False
@@ -290,16 +290,16 @@ def eval_increment(
             )
         lo = int(0)
         hi = num_dofs
-        if path.recursive or independent:
+        if motion_workspace.recursive or independent:
             lo = start
             hi = stop
         shift_col = int(0)
-        if path.recursive:
+        if motion_workspace.recursive:
             shift_col = lo
         for j in range(lo, hi):
             col = Vec6d()
-            if not path.recursive and not independent:
-                col = path.columns[local_world_id, parent, j]
+            if not motion_workspace.recursive and not independent:
+                col = motion_workspace.motion_columns[local_world_id, parent, j]
             if j >= start and j < stop:
                 local = screw
                 if kind == traversal.BACKBONE:
@@ -310,7 +310,7 @@ def eval_increment(
                     ]
                     left = strain_basis_column(
                         steps,
-                        path.strain_basis,
+                        motion_workspace.strain_basis,
                         local_world_id,
                         length,
                         node,
@@ -321,7 +321,7 @@ def eval_increment(
                     if not is_constant_strain:
                         right = strain_basis_column(
                             steps,
-                            path.strain_basis,
+                            motion_workspace.strain_basis,
                             local_world_id,
                             length,
                             node,
@@ -346,7 +346,7 @@ def eval_increment(
                             xi, delta_xi, spatial_coefficients
                         )
                 col = col + transport(base, local)
-            path.columns[local_world_id, node, j - shift_col] = col
+            motion_workspace.motion_columns[local_world_id, node, j - shift_col] = col
         if compute_bias_acceleration:
             local_velocity = Vec6d()
             local_bias_acceleration = Vec6d()
@@ -385,13 +385,13 @@ def eval_increment(
             )
             current.velocity = composed_velocity
             current.bias_acceleration = bias_acceleration
-    path.poses[local_world_id, node] = current
+    motion_workspace.poses[local_world_id, node] = current
     return valid
 
 
 @wp.func
 def eval_frame_motion(
-    path: Path,
+    motion_workspace: MotionWorkspace,
     packed_params: wp.array2d[wp.float64],
     local_world_id: int,
     offset: int,
@@ -402,7 +402,7 @@ def eval_frame_motion(
     """Propagate poses and velocity columns through the shared path.
 
     Args:
-        path: Increments and reusable motion buffers.
+        motion_workspace: Increments and reusable motion buffers.
         packed_params: Physical inputs and state by world.
         local_world_id: Group row.
         offset: Configuration start.
@@ -413,26 +413,26 @@ def eval_frame_motion(
     Returns:
         Whether all increments were valid.
     """
-    steps = path.steps
+    steps = motion_workspace.steps
     root = Motion()
     root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
-    path.poses[local_world_id, 0] = root
+    motion_workspace.poses[local_world_id, 0] = root
     valid = bool(True)
     for j in range(num_dofs):
-        if compute_columns and not path.recursive:
-            path.columns[local_world_id, 0, j] = Vec6d()
+        if compute_columns and not motion_workspace.recursive:
+            motion_workspace.motion_columns[local_world_id, 0, j] = Vec6d()
         if not wp.isfinite(packed_params[local_world_id, offset + j]):
             valid = False
     for node in range(1, steps.shape[0]):
         parent = int(steps[node, traversal.PARENT])
         ok = eval_increment(
-            path,
+            motion_workspace,
             packed_params,
             local_world_id,
             offset,
             num_dofs,
             node,
-            path.poses[local_world_id, parent],
+            motion_workspace.poses[local_world_id, parent],
             compute_columns,
             compute_bias_acceleration,
             False,

@@ -32,17 +32,17 @@ def _compose(parent: Array, local: Array) -> Array:
     return jnp.concatenate((pose[None], variations[:-1], pose_ddot[None]))
 
 
-def _traverse(path: traversal.Traversal, local: Array) -> Array:
+def _traverse(motion_traversal: traversal.Traversal, local: Array) -> Array:
     """Compose internal frames in order and evaluate terminal samples together.
 
     Args:
-        path: Static parent indices, with the world at node zero.
+        motion_traversal: Static parent indices, with the world at node zero.
         local: Local transforms, variations and time derivatives per node.
 
     Returns:
         World motion in traversal order, including every mass sample.
     """
-    parents = path.steps[:, traversal.PARENT].astype(np.int32)
+    parents = motion_traversal.steps[:, traversal.PARENT].astype(np.int32)
     internal, indices = np.unique(parents, return_inverse=True)
     if len(internal) == 1:
         return local
@@ -125,23 +125,23 @@ def _compose_levels(incoming: np.ndarray, internal: np.ndarray, local: Array) ->
 
 
 def eval_motion(
-    path: traversal.Traversal,
-    params: Array,
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
     q: Array,
     v: Array,
-    grid: Array,
-    seeds: Array,
+    reference_abscissas: Array,
+    velocity_directions: Array,
     com: Array,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
     """Evaluate center motion and compressed spatial columns together.
 
     Args:
-        path: Tree motion and mass targets.
-        params: Packed physical fields for one world.
+        motion_traversal: Tree motion and mass targets.
+        packed_params: Packed physical fields for one world.
         q: Configuration in storage order.
         v: Generalized velocities.
-        grid: Material coordinates in traversal order.
-        seeds: One simultaneous velocity direction per local block column.
+        reference_abscissas: Reference abscissas in traversal order.
+        velocity_directions: One simultaneous velocity direction per local block column.
         com: Center of mass offsets in local coordinates.
 
     Returns:
@@ -155,7 +155,7 @@ def eval_motion(
 
         Args:
             x: Configuration in storage order.
-            velocity: One velocity vector or a stack of seed columns.
+            velocity: One velocity vector or a matrix of velocity directions.
 
         Returns:
             Configuration rates with the same trailing axes.
@@ -177,9 +177,13 @@ def eval_motion(
             the validity flag as auxiliary data.
         """
         pose, push, valid = jax.linearize(
-            lambda y: eval_relative_motion(path, params, y, grid), x, has_aux=True
+            lambda y: eval_relative_motion(
+                motion_traversal, packed_params, y, reference_abscissas
+            ),
+            x,
+            has_aux=True,
         )
-        variations = jax.vmap(push, in_axes=1, out_axes=1)(rate(x, seeds))
+        variations = jax.vmap(push, in_axes=1, out_axes=1)(rate(x, velocity_directions))
         return push(rate(x, v)), (pose, variations, valid)
 
     velocity, pose_ddot, (poses, variations, valid) = jax.jvp(
@@ -188,15 +192,15 @@ def eval_motion(
     # Omit common translations before composing the small link displacements.
     # Strip only the pose values after differentiation so moving roots retain
     # their velocity columns and their contributions to bias acceleration.
-    for node in path.root_translations:
+    for node in motion_traversal.root_translations:
         poses = poses.at[node, :3, 3].set(0)
     local = jnp.concatenate(
         (poses[:, None], variations, velocity[:, None], pose_ddot[:, None]), axis=1
     )
-    world = _traverse(path, local)
+    world = _traverse(motion_traversal, local)
     poses = world[:, 0]
     columns = point_jacobians(poses, jnp.moveaxis(world[:, 1:-2], 1, -1))
-    samples = world[path.targets]
+    samples = world[motion_traversal.targets]
     centers = samples[:, 0]
     rotation = centers[:, :3, :3]
     centers = centers.at[:, :3, 3].add(
@@ -237,7 +241,7 @@ def attachment_motion_maps(
         columns transport the incoming twist from the block attachment.
         The remaining columns act on the block's generalized velocities.
     """
-    # Each seed excites the same coordinate in successive blocks. Subtract
+    # Each direction excites the same coordinate in successive blocks. Subtract
     # the incoming rigid motion at the target to isolate this block's modes.
     incoming = columns[anchors]
     relative = columns[targets] - incoming

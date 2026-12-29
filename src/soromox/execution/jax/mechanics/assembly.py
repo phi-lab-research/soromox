@@ -16,70 +16,79 @@ from .kinematics import eval_frame_motion, point_jacobians
 from .strain_basis import eval_strain_basis
 
 
-def mass_path(plan: layout.Dynamics) -> traversal.Traversal:
+def mass_traversal(dynamics_layout: layout.DynamicsLayout) -> traversal.Traversal:
     """Retain one world transform per composite rigid inertia.
 
     Args:
-        plan: Original quadrature layout.
+        dynamics_layout: Original quadrature layout.
 
     Returns:
         Traversal with the fixed shape samples represented by their common base.
     """
-    if not plan.rigid_groups:
-        return plan.path
-    return replace(plan.path, targets=plan.path.targets[_active_site_indices(plan)])
+    if not dynamics_layout.rigid_site_ranges:
+        return dynamics_layout.motion_traversal
+    return replace(
+        dynamics_layout.motion_traversal,
+        targets=dynamics_layout.motion_traversal.targets[
+            _active_site_indices(dynamics_layout)
+        ],
+    )
 
 
-def _active_site_indices(plan: layout.Dynamics) -> np.ndarray:
+def _active_site_indices(dynamics_layout: layout.DynamicsLayout) -> np.ndarray:
     """Select the first record of each rigid aggregate.
 
     Args:
-        plan: Original quadrature layout.
+        dynamics_layout: Original quadrature layout.
 
     Returns:
         Indices of the retained sample records.
     """
-    active = np.ones(len(plan.sites), bool)
-    for first, stop in plan.rigid_groups:
+    active = np.ones(len(dynamics_layout.mass_sites), bool)
+    for first, stop in dynamics_layout.rigid_site_ranges:
         active[first + 1 : stop] = False
     return np.flatnonzero(active)
 
 
 def _mass_properties(
-    plan: layout.Dynamics, params: Array, q: Array
+    dynamics_layout: layout.DynamicsLayout, packed_params: Array, q: Array
 ) -> tuple[Array, Array, Array, Array, Array]:
     """Integrate material properties and project elastic stresses.
 
     Args:
-        plan: Mass sites in quadrature order followed by discrete bodies.
-        params: One packed physical row.
+        dynamics_layout: Mass sites in quadrature order followed by discrete bodies.
+        packed_params: One packed physical row.
         q: Configuration.
 
     Returns:
         Mass, local center, central inertia, elastic force and domain check.
     """
-    rods = plan.sites[plan.sites[:, layout.SHAPE] != layout.BODY]
-    bodies = plan.sites[
-        plan.sites[:, layout.SHAPE] == layout.BODY, layout.FIELD
+    rods = dynamics_layout.mass_sites[
+        dynamics_layout.mass_sites[:, layout.SHAPE] != layout.BODY
+    ]
+    bodies = dynamics_layout.mass_sites[
+        dynamics_layout.mass_sites[:, layout.SHAPE] == layout.BODY, layout.FIELD
     ].astype(int)
-    mass = params[bodies]
-    com = params[bodies[:, None] + layout.COM + np.arange(3)]
-    inertia = params[bodies[:, None] + layout.INERTIA_COM + np.arange(9)].reshape(
-        len(bodies), 3, 3
-    )
+    mass = packed_params[bodies]
+    com = packed_params[bodies[:, None] + layout.COM + np.arange(3)]
+    inertia = packed_params[
+        bodies[:, None] + layout.INERTIA_COM + np.arange(9)
+    ].reshape(len(bodies), 3, 3)
     valid = jnp.all(mass >= 0)
-    if plan.planar_link_offsets:
-        offsets = np.asarray(plan.planar_link_offsets, dtype=np.int32)[:, None]
-        valid &= jnp.all(params[offsets + np.array([1, 2, 6])] == 0.0)
+    if dynamics_layout.planar_link_offsets:
+        offsets = np.asarray(dynamics_layout.planar_link_offsets, dtype=np.int32)[
+            :, None
+        ]
+        valid &= jnp.all(packed_params[offsets + np.array([1, 2, 6])] == 0.0)
     if not len(rods):
         return mass, com, inertia, jnp.zeros_like(q), valid
     field = rods[:, layout.FIELD].astype(int)
-    ds = params[rods[:, layout.LENGTH].astype(int)] * jnp.asarray(
+    ds = packed_params[rods[:, layout.LENGTH].astype(int)] * jnp.asarray(
         rods[:, layout.WEIGHT], dtype=q.dtype
     )
     kind = rods[:, layout.SHAPE]
     rect = kind == layout.RECTANGLE
-    rho = params[field + layout.DENSITY]
+    rho = packed_params[field + layout.DENSITY]
 
     def sample(start: np.ndarray, column: int) -> Array:
         """Interpolate a packed operand at all quadrature sites.
@@ -93,8 +102,8 @@ def _mass_properties(
         """
         left = start + rods[:, column + 1].astype(int)
         weight = jnp.asarray(rods[:, column + 2], dtype=q.dtype)
-        return params[left] + weight * (
-            params[left + (rods[:, column] > 1)] - params[left]
+        return packed_params[left] + weight * (
+            packed_params[left + (rods[:, column] > 1)] - packed_params[left]
         )
 
     m = rods[:, layout.MATERIAL_COUNT].astype(int)
@@ -143,14 +152,19 @@ def _mass_properties(
     tensor = (
         rotation * (principal * rho[:, None] * ds[:, None])[:, None, :]
     ) @ rotation.transpose(0, 2, 1)
-    nodes = plan.path.targets[: len(rods)]
-    steps = jnp.asarray(plan.path.steps[nodes], dtype=q.dtype)
+    nodes = dynamics_layout.motion_traversal.targets[: len(rods)]
+    steps = jnp.asarray(dynamics_layout.motion_traversal.steps[nodes], dtype=q.dtype)
     B = eval_strain_basis(
-        plan.path, steps, jnp.asarray(rods[:, layout.FRACTION], dtype=q.dtype), params
+        dynamics_layout.motion_traversal,
+        steps,
+        jnp.asarray(rods[:, layout.FRACTION], dtype=q.dtype),
+        packed_params,
     )
-    if plan.rigid_groups:
-        starts, stops = np.asarray(plan.rigid_groups).T
-        sites = np.concatenate([np.arange(a, b) for a, b in plan.rigid_groups])
+    if dynamics_layout.rigid_site_ranges:
+        starts, stops = np.asarray(dynamics_layout.rigid_site_ranges).T
+        sites = np.concatenate(
+            [np.arange(a, b) for a, b in dynamics_layout.rigid_site_ranges]
+        )
         groups = np.repeat(np.arange(len(starts)), stops - starts)
         B = B.at[sites].set(0.0)
     strain = B @ q
@@ -160,10 +174,10 @@ def _mass_properties(
     curvature = jnp.einsum("sji,sj->si", rotation, strain[:, :3])
     bending = jnp.einsum("sij,sj->si", rotation, angular * curvature)
     stress = jnp.concatenate([bending, linear * strain[:, 3:]], axis=1)
-    elastic = jnp.einsum("sin,si,s->n", B, stress, ds)
+    elastic_force = jnp.einsum("sin,si,s->n", B, stress, ds)
     weights = area * rho * ds
     centers = jnp.zeros((len(rods), 3), q.dtype)
-    if plan.rigid_groups:
+    if dynamics_layout.rigid_site_ranges:
         # Trace one transform and reduction for all rigid quadrature points.
         def aggregate(values: Array) -> Array:
             """Sum quadrature contributions for each rigid link.
@@ -180,8 +194,10 @@ def _mass_properties(
 
         offsets = rods[sites, layout.LENGTH].astype(int)
         fractions = jnp.asarray(rods[sites, layout.FRACTION], dtype=q.dtype)
-        reference = params[offsets[:, None] + np.arange(1, 7)]
-        frames = jax.vmap(se3.exp)((fractions * params[offsets])[:, None] * reference)
+        reference = packed_params[offsets[:, None] + np.arange(1, 7)]
+        frames = jax.vmap(se3.exp)(
+            (fractions * packed_params[offsets])[:, None] * reference
+        )
         rotation = frames[:, :3, :3]
         position = frames[:, :3, 3]
         part = weights[sites]
@@ -202,62 +218,149 @@ def _mass_properties(
         tensor = tensor.at[starts].set(combined)
         centers = centers.at[starts].set(center)
         weights = weights.at[starts].set(total)
-    active = _active_site_indices(plan) if plan.rigid_groups else slice(None)
+    active = (
+        _active_site_indices(dynamics_layout)
+        if dynamics_layout.rigid_site_ranges
+        else slice(None)
+    )
     return (
         jnp.concatenate([weights, mass])[active],
         jnp.concatenate([centers, com])[active],
         jnp.concatenate([tensor, inertia])[active],
-        elastic,
+        elastic_force,
         valid,
     )
 
 
-def eval_joint_terms(
-    plan: layout.Dynamics, params: Array, q: Array, v: Array, passive: Array
+def eval_armature_and_passive_terms(
+    dynamics_layout: layout.DynamicsLayout,
+    packed_params: Array,
+    q: Array,
+    v: Array,
+    passive_force: Array,
 ) -> tuple[Array, Array, Array]:
-    """Combine joint and distributed terms for either dynamics algorithm.
+    """Combine armature, coordinate impedance and distributed elastic loads.
 
     Args:
-        plan: Joint offsets and impedance layout.
-        params: Packed physical inputs.
+        dynamics_layout: Scalar joint offsets and coordinate impedance.
+        packed_params: Packed physical inputs.
         q: Configuration aligned with the velocity indices.
         v: Generalized velocity.
-        passive: Distributed elastic effort in velocity order.
+        passive_force: Distributed elastic effort in velocity order.
 
     Returns:
         Diagonal armature, total passive effort and joint axis validity.
     """
-    indices, axes, fields = plan.joints.T
-    axis = params[axes[:, None] + np.arange(3)]
+    indices, axes, fields = dynamics_layout.scalar_joint_offsets.T
+    axis = packed_params[axes[:, None] + np.arange(3)]
     valid = jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
-    impedance = jnp.asarray(plan.impedance, dtype=q.dtype)
-    passive = passive + impedance[:, 1:] @ jnp.concatenate((q, v)) - impedance[:, 0]
-    passive = passive.at[indices].add(
-        params[fields + layout.STIFFNESS] * (q[indices] - params[fields + layout.REST])
-        + params[fields + layout.DAMPING] * v[indices]
+    impedance = jnp.asarray(dynamics_layout.coordinate_impedance, dtype=q.dtype)
+    passive_force = (
+        passive_force + impedance[:, 1:] @ jnp.concatenate((q, v)) - impedance[:, 0]
+    )
+    passive_force = passive_force.at[indices].add(
+        packed_params[fields + layout.STIFFNESS]
+        * (q[indices] - packed_params[fields + layout.REST])
+        + packed_params[fields + layout.DAMPING] * v[indices]
     )
 
-    armature = jnp.zeros_like(v).at[indices].set(params[fields + layout.ARMATURE])
-    return armature, passive, valid
+    joint_armature = (
+        jnp.zeros_like(v).at[indices].set(packed_params[fields + layout.ARMATURE])
+    )
+    return joint_armature, passive_force, valid
 
 
-def assemble(
-    plan: layout.Dynamics,
-    name: str,
-    params: Array,
+def mechanical_properties(
+    dynamics_layout: layout.DynamicsLayout,
+    packed_params: Array,
     q: Array,
     v: Array,
-    coordinates: Array,
+    dt: float,
+    velocity_directions: Array | None = None,
+) -> tuple[Array, Array, Array, Array, Array, Array, Array | None]:
+    """Assemble material terms and optional effective inertia columns.
+
+    Args:
+        dynamics_layout: Physical layout including mass sites and coordinate impedance.
+        packed_params: Packed physical parameters for this world.
+        q: Configuration aligned with velocity indices.
+        v: Generalized velocities.
+        dt: Implicit passive interval in seconds, or zero.
+        velocity_directions: Local column selectors repeated over independent blocks.
+            Use the full identity for a dense solve.
+
+    Returns:
+        Site masses, centers and inertias, passive effort, joint armature,
+        validity and optional columns of h² K + h D in velocity order.
+    """
+
+    def loads(position: Array, velocity: Array) -> tuple[Array, tuple[Array, ...]]:
+        """Evaluate passive loads with mass properties as auxiliary outputs.
+
+        Args:
+            position: Internal configuration in velocity order.
+            velocity: Generalized velocity.
+
+        Returns:
+            Passive loads and the mechanical data independent of the perturbation.
+        """
+        mass, com, inertia, passive_force, valid = _mass_properties(
+            dynamics_layout, packed_params, position
+        )
+        joint_armature, passive_force, joints_valid = eval_armature_and_passive_terms(
+            dynamics_layout, packed_params, position, velocity, passive_force
+        )
+        return passive_force, (mass, com, inertia, joint_armature, valid & joints_valid)
+
+    effective_inertia_correction = None
+    if dt:
+        # Only internal coordinates enter the passive law, including at a free root.
+        h = dt
+        passive_force, response, properties = jax.linearize(
+            loads, q + h * v, v, has_aux=True
+        )
+        if velocity_directions is None:
+            velocity_directions = jnp.eye(v.size, dtype=v.dtype)
+        effective_inertia_correction = jax.vmap(response, in_axes=1, out_axes=1)(
+            (h * h) * velocity_directions, h * velocity_directions
+        )
+    else:
+        passive_force, properties = loads(q, v)
+    mass, com, inertia, joint_armature, valid = properties
+    return (
+        mass,
+        com,
+        inertia,
+        passive_force,
+        joint_armature,
+        valid,
+        effective_inertia_correction,
+    )
+
+
+# Reduced precision projections can erase small positive inertia pivots
+# before the dense solve, especially on compliant branches with heavy tips.
+@jax.default_matmul_precision("highest")
+def assemble(
+    dynamics_layout: layout.DynamicsLayout,
+    name: str,
+    packed_params: Array,
+    q: Array,
+    v: Array,
+    reference_abscissas: Array,
+    *,
+    dt: float = 0.0,
 ) -> tuple[DynamicsTerms[Array] | Array, Array]:
     """Assemble compensation efforts, generalized inertia or a scalar energy.
 
     Args:
-        plan: Tree dynamics layout.
+        dynamics_layout: Tree dynamics layout.
         name: Individual term or combined solve.
-        params: One world of physical inputs.
+        packed_params: One world of physical inputs.
         q: Generalized coordinates.
         v: Generalized velocities.
-        coordinates: Material coordinates of the current world's attachments.
+        reference_abscissas: Attachment locations in meters or link fractions for this world.
+        dt: Implicit passive interval in seconds, or zero.
 
     Returns:
         Named mechanical terms or a scalar energy and the domain check.
@@ -274,17 +377,23 @@ def assemble(
         and name != "static_residual"
     ):
         raise UnsupportedQueryError(f"Unknown dynamics assembly: {name}")
-    free = q.size != v.size
+    uses_quaternion_base = q.size != v.size
     physical = q
-    q = q[1:] if free else q
-    mass, com, inertia, passive, valid = _mass_properties(plan, params, q)
+    q = q[1:] if uses_quaternion_base else q
+    (
+        mass,
+        com,
+        inertia,
+        passive_force,
+        joint_armature,
+        valid,
+        effective_inertia_correction,
+    ) = mechanical_properties(dynamics_layout, packed_params, q, v, dt)
     valid &= (
-        jnp.isfinite(params).all()
+        jnp.isfinite(packed_params).all()
         & jnp.isfinite(physical).all()
         & jnp.isfinite(v).all()
     )
-    armature, passive, joints_valid = eval_joint_terms(plan, params, q, v, passive)
-    valid &= joints_valid
 
     def poses(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
         """Shift body frames to their moving centers.
@@ -296,7 +405,10 @@ def assemble(
             Center transforms and auxiliary poses and validity.
         """
         frames, ok = eval_frame_motion(
-            mass_path(plan), params, configuration, coordinates
+            mass_traversal(dynamics_layout),
+            packed_params,
+            configuration,
+            reference_abscissas,
         )
         centers = frames.at[:, :3, 3].add(
             jnp.einsum("sij,sj->si", frames[:, :3, :3], com)
@@ -306,24 +418,39 @@ def assemble(
     if components is not None:
         energy = jnp.zeros((), dtype=v.dtype)
         if "elastic" in components:
-            indices, _, fields = plan.joints.T
-            impedance = jnp.asarray(plan.impedance, dtype=q.dtype)
-            preload = (
-                impedance[:, 0]
+            indices, _, fields = dynamics_layout.scalar_joint_offsets.T
+            coordinate_impedance = jnp.asarray(
+                dynamics_layout.coordinate_impedance, dtype=q.dtype
+            )
+            joint_preload = (
+                coordinate_impedance[:, 0]
                 .at[indices]
-                .add(params[fields + layout.STIFFNESS] * params[fields + layout.REST])
+                .add(
+                    packed_params[fields + layout.STIFFNESS]
+                    * packed_params[fields + layout.REST]
+                )
             )
-            rest = plan.rest_energy + 0.5 * jnp.sum(
-                params[fields + layout.STIFFNESS] * params[fields + layout.REST] ** 2
+            elastic_energy_offset = (
+                dynamics_layout.elastic_energy_offset
+                + 0.5
+                * jnp.sum(
+                    packed_params[fields + layout.STIFFNESS]
+                    * packed_params[fields + layout.REST] ** 2
+                )
             )
-            damping = impedance[:, 1 + v.size :] @ v
-            damping = damping.at[indices].add(
-                params[fields + layout.DAMPING] * v[indices]
+            damping_force = coordinate_impedance[:, 1 + v.size :] @ v
+            damping_force = damping_force.at[indices].add(
+                packed_params[fields + layout.DAMPING] * v[indices]
             )
-            energy += 0.5 * q @ (passive - damping - preload) + rest
+            energy += (
+                0.5 * q @ (passive_force - damping_force - joint_preload)
+                + elastic_energy_offset
+            )
         if "kinetic" in components:
             # A single directional derivative gives all center velocities.
-            velocity = configuration_rate_matrix(physical) @ v if free else v
+            velocity = (
+                configuration_rate_matrix(physical) @ v if uses_quaternion_base else v
+            )
             frames, rates, (_, ok) = jax.jvp(
                 poses, (physical,), (velocity,), has_aux=True
             )
@@ -334,20 +461,22 @@ def assemble(
             energy += 0.5 * (
                 jnp.einsum("si,sij,sj->", omega, inertia, omega)
                 + jnp.einsum("s,si,si->", mass, linear, linear)
-                + armature @ (v**2)
+                + joint_armature @ (v**2)
             )
         if "gravitational" in components:
             if "kinetic" not in components:
                 frames, (_, ok) = poses(physical)
                 valid &= ok
-            energy -= mass @ (frames[:, :3, 3] @ params[:3])
+            energy -= mass @ (frames[:, :3, 3] @ packed_params[:3])
         return energy, valid
 
-    matrix = jnp.diag(armature)
+    matrix = jnp.diag(joint_armature)
+    if effective_inertia_correction is not None:
+        matrix += effective_inertia_correction
     coriolis = jnp.zeros_like(v)
     gravity = jnp.zeros_like(v)
     if name == "passive_force":
-        return DynamicsTerms(matrix, coriolis, gravity, passive), valid
+        return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid
 
     def jacobians(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
         """Evaluate all point motion maps together.
@@ -361,7 +490,9 @@ def assemble(
         derivative, (frames, ok) = jax.jacfwd(poses, has_aux=True)(configuration)
         columns = point_jacobians(frames, derivative)
         return (
-            columns @ configuration_rate_matrix(configuration) if free else columns
+            columns @ configuration_rate_matrix(configuration)
+            if uses_quaternion_base
+            else columns
         ), (
             frames,
             ok,
@@ -373,17 +504,17 @@ def assemble(
         J, rate, (frames, ok) = jax.jvp(
             jacobians,
             (q,),
-            (configuration_rate_matrix(q) @ v if free else v,),
+            (configuration_rate_matrix(q) @ v if uses_quaternion_base else v,),
             has_aux=True,
         )
     else:
         J, (frames, ok) = jacobians(q)
     valid &= ok
     angular, linear = J[:, :3], J[:, 3:]
-    gravity = -jnp.einsum("s,sin,i->n", mass, linear, params[:3])
+    gravity = -jnp.einsum("s,sin,i->n", mass, linear, packed_params[:3])
     if name == "static_residual":
-        return DynamicsTerms(matrix, coriolis, gravity, passive), valid
-    if plan.supports_planar_inertia:
+        return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid
+    if dynamics_layout.supports_planar_inertia:
         spin = angular[:, 2]
         iz = inertia[:, 2, 2]
         matrix += jnp.einsum("sn,sm,s->nm", spin, spin, iz) + jnp.einsum(
@@ -409,4 +540,4 @@ def assemble(
             coriolis = jnp.einsum("sin,si->n", angular, moment) + jnp.einsum(
                 "s,sin,si->n", mass, linear, acceleration[:, 3:]
             )
-    return DynamicsTerms(matrix, coriolis, gravity, passive), valid
+    return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid

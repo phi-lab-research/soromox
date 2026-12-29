@@ -14,7 +14,7 @@ _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 @wp.kernel
 def solve_forward_dynamics_kernel(
     packed_params: wp.array2d[wp.float64],
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
     terms: wp.array2d[wp.float64],
     loads: wp.array3d[wp.float64],
@@ -28,7 +28,7 @@ def solve_forward_dynamics_kernel(
 
     Args:
         packed_params: Physical parameters, state and applied load.
-        offset: Configuration start adjusted for floating coordinates.
+        configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
         terms: Inertia and compensated load buffers.
         loads: Site loads with mass in the last column.
@@ -44,7 +44,12 @@ def solve_forward_dynamics_kernel(
         if loads[site, world, 3 * num_dofs] < wp.float64(0.0):
             status = _INVALID_INPUT
     solved = eval_forward_dynamics(
-        terms, packed_params, world, num_dofs, offset + 2 * num_dofs, result
+        terms,
+        packed_params,
+        world,
+        num_dofs,
+        configuration_offset + 2 * num_dofs,
+        result,
     )
     if status == 0 and not solved:
         status = _SINGULAR

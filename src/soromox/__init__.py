@@ -24,6 +24,7 @@ from .execution.integration import (
     ExplicitRungeKutta,
     IntegrationMethod,
     Integrator,
+    LinearlyImplicitEuler,
     SemiImplicitEuler,
 )
 
@@ -35,6 +36,7 @@ __all__ = [
     "IntegrationMethod",
     "Integrator",
     "RK4",
+    "LinearlyImplicitEuler",
     "SemiImplicitEuler",
     "DynamicsTerms",
     "ExecutionBackend",

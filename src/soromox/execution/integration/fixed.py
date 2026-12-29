@@ -11,12 +11,16 @@ from typing import TYPE_CHECKING, Any
 from ..actuation import queries as actuation
 from ..arrays import Control, Parameters, State
 from ..derivatives import DifferentiableQuery
+from ..mechanics.coordinate_impedance import (
+    CoordinateImpedanceDecomposition,
+    decompose_coordinate_impedance,
+)
 from ..queries import ErrorPolicy, UnsupportedQueryError
 from ..status import Status
 from .protocols import StepOperator
 
 if TYPE_CHECKING:
-    from ...model import ParameterRef
+    from ...model import Model, ParameterRef
     from ..runtime import ModelRuntime
     from ..warp.capture import CudaGraph
 
@@ -81,6 +85,9 @@ class FixedStepIntegrator:
     runtime: ModelRuntime
     dt: float
     operator: StepOperator
+    _impedance_decompositions: dict[Model, CoordinateImpedanceDecomposition] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _scratch: local = field(
         default_factory=local, init=False, repr=False, compare=False
     )
@@ -90,6 +97,36 @@ class FixedStepIntegrator:
         if not isfinite(self.dt) or self.dt <= 0:
             raise ValueError("dt must be positive and finite")
         self.runtime.query("state_derivative")
+        if (
+            self.uses_implicit_passive_forces
+            and self.runtime.forward_dynamics_solver == "recursive"
+        ):
+            for model in self.runtime.groups:
+                impedance_decomposition = decompose_coordinate_impedance(model, self.dt)
+                if impedance_decomposition is not None:
+                    self._impedance_decompositions[model] = impedance_decomposition
+
+    @property
+    def uses_implicit_passive_forces(self) -> bool:
+        """Check how the step evaluates elastic and damping forces.
+
+        Returns:
+            Whether to solve for the passive response over the bound interval.
+        """
+        return getattr(self.operator, "uses_implicit_passive_forces", False)
+
+    def _impedance_decomposition(
+        self, model: Model
+    ) -> CoordinateImpedanceDecomposition | None:
+        """Look up a model's implicit coupling.
+
+        Args:
+            model: Member of this integrator's world layout.
+
+        Returns:
+            Impedance decomposition for recursive elimination or None for a local or dense solve.
+        """
+        return self._impedance_decompositions.get(model)
 
     def _advance(
         self, params, state, control, previous=None, out=None, *, scratch=None
@@ -132,7 +169,14 @@ class FixedStepIntegrator:
             nonlocal status
             stage = None if scratch is None else scratch.stages[index]
             value, diagnostics = actuation.evaluate(
-                query, params, current, control, None, "return", stage=stage
+                query,
+                params,
+                current,
+                control,
+                None,
+                "return",
+                stage=stage,
+                implicit_integrator=self if self.uses_implicit_passive_forces else None,
             )
             if status is None:
                 status = diagnostics

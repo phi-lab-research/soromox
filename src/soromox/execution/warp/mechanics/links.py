@@ -36,7 +36,7 @@ def eval_link_motion(
     field = int(steps[node, traversal.FIELD])
     length = packed_params[local_world_id, field]
     end = coordinate
-    if int(steps[node, traversal.METRIC]) == 1:
+    if int(steps[node, traversal.IS_ABSOLUTE_ABSCISSA]) == 1:
         end = coordinate / length
     lo = steps[node, traversal.LOWER]
     span = wp.clamp(end, lo, steps[node, traversal.UPPER]) - lo

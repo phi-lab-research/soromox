@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class SemiImplicitEuler:
+class _PartitionedEuler:
     """Advance velocity and continuous memory before retracting configuration."""
 
     rate_count = 1
@@ -56,3 +56,21 @@ class SemiImplicitEuler:
         rate = rates(state, 0)
         updated = updates.kick(state, rate, dt, out=trial(0))
         return updates.drift(state, updated, dt)
+
+
+@dataclass(frozen=True)
+class SemiImplicitEuler(_PartitionedEuler):
+    """Evaluate all forces explicitly and retract with the updated velocity."""
+
+
+@dataclass(frozen=True)
+class LinearlyImplicitEuler(_PartitionedEuler):
+    """Integrate linear passive stiffness and damping implicitly with one solve.
+
+    With step duration h, solve (M + h D + h² K) a = f - h K v, where
+    f is the net force at the input state. Update velocity by h a and
+    retract with the new velocity. Continuous actuator rates stay explicit.
+    This first order IMEX method adds numerical damping to stiff modes.
+    """
+
+    uses_implicit_passive_forces = True

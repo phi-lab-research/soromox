@@ -13,22 +13,22 @@ from .strain_basis import eval_strain_basis
 
 
 def eval_relative_motion(
-    path: traversal.Traversal, packed: np.ndarray, q: np.ndarray
+    motion_traversal: traversal.Traversal, packed: np.ndarray, q: np.ndarray
 ) -> tuple[list[np.ndarray], dict[int, np.ndarray]]:
     """Compose mounts, joint motions and fourth order Magnus increments.
 
     Args:
-        path: Traversal with shared material frame coordinates across worlds.
+        motion_traversal: Traversal with shared material frame coordinates across worlds.
         packed: Symbolic parameters in traversal field order.
         q: Generalized configuration for one world.
 
     Returns:
         Local transforms starting with identity and the Magnus increments by node.
     """
-    reduced = q[len(q) - len(path.strain_basis.components) :]
+    aligned_q = q[len(q) - len(motion_traversal.strain_basis.components) :]
     poses = [np.eye(4, dtype=object)]
     increments = {}
-    for i, row in enumerate(path.steps[1:], 1):
+    for i, row in enumerate(motion_traversal.steps[1:], 1):
         field = int(row[traversal.FIELD])
         kind = row[traversal.KIND]
         if kind == traversal.FIXED:
@@ -46,22 +46,25 @@ def eval_relative_motion(
             motion[:2, 3] = q[1:3]
         elif kind == traversal.BACKBONE:
             length = packed[field]
-            end = path.coordinates[0, i]
-            if row[traversal.METRIC]:
+            end = motion_traversal.reference_abscissas[0, i]
+            if row[traversal.IS_ABSOLUTE_ABSCISSA]:
                 end = end / length
             lo, hi = row[traversal.LOWER], row[traversal.UPPER]
             span = positive(end - lo) - positive(end - hi)
             h = length * span
-            cell = reduced[int(row[traversal.START]) : int(row[traversal.STOP])]
+            cell = aligned_q[int(row[traversal.START]) : int(row[traversal.STOP])]
             if not row[traversal.IS_VARIABLE_STRAIN]:
                 increments[i] = (
                     packed[field + 1 : field + 7]
-                    + eval_strain_basis(path, row, lo, length) @ cell
+                    + eval_strain_basis(motion_traversal, row, lo, length) @ cell
                 ) * h
             else:
                 a, b = [
                     packed[field + 1 : field + 7]
-                    + eval_strain_basis(path, row, lo + span * f, length, slot) @ cell
+                    + eval_strain_basis(
+                        motion_traversal, row, lo + span * f, length, slot
+                    )
+                    @ cell
                     for slot, f in enumerate((0.21132486540518713, 0.7886751345948129))
                 ]
                 bracket = np.r_[
@@ -73,7 +76,7 @@ def eval_relative_motion(
             xi = np.zeros(6, object)
             start = 3 if kind == traversal.PRISMATIC else 0
             xi[start : start + 3] = (
-                packed[field : field + 3] * reduced[int(row[traversal.START])]
+                packed[field : field + 3] * aligned_q[int(row[traversal.START])]
             )
             motion = exp_se3(xi)
         poses.append(motion)
@@ -105,19 +108,19 @@ def eval_frame_jacobian(
 
 
 def eval_frame_poses(
-    path: traversal.Traversal, packed: np.ndarray, q: np.ndarray
+    motion_traversal: traversal.Traversal, packed: np.ndarray, q: np.ndarray
 ) -> list[np.ndarray]:
     """Compose the local motions in parent order.
 
     Args:
-        path: Frame traversal.
+        motion_traversal: Frame traversal.
         packed: Physical fields for one world.
         q: Generalized configuration.
 
     Returns:
         World poses in target order.
     """
-    poses, _ = eval_relative_motion(path, packed, q)
-    for i, row in enumerate(path.steps[1:], 1):
+    poses, _ = eval_relative_motion(motion_traversal, packed, q)
+    for i, row in enumerate(motion_traversal.steps[1:], 1):
         poses[i] = poses[int(row[traversal.PARENT])] @ poses[i]
-    return [poses[i] for i in path.targets]
+    return [poses[i] for i in motion_traversal.targets]

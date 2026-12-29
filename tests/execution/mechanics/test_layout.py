@@ -14,6 +14,7 @@ from tests.cases.mechanisms import (
     filtered_flexor,
     serial_model,
 )
+from tests.execution.integration_cases import coupled_tree
 
 
 def test_physical_columns() -> None:
@@ -24,14 +25,14 @@ def test_physical_columns() -> None:
     runtime = SimpleNamespace(groups=models, _ops=SimpleNamespace(array=lambda _, x: x))
     params = defaults.parameters(runtime)
     for model in models:
-        dynamics = layout.dynamics(model, 2)
+        dynamics_layout = layout.build_dynamics_layout(model, 2)
         offsets = {}
         width = 0
-        for key in dynamics.path.fields:
+        for key in dynamics_layout.motion_traversal.fields:
             offsets[key[1:]] = width
             width += np.size(params._leaves[key])
-        assert width == dynamics.path.width
-        for index, axis, field in dynamics.joints:
+        assert width == dynamics_layout.motion_traversal.width
+        for index, axis, field in dynamics_layout.scalar_joint_offsets:
             joint = next(
                 item.joint
                 for item in model.joint_layouts
@@ -39,7 +40,7 @@ def test_physical_columns() -> None:
             )
             assert offsets[joint, "axis"] == axis
             assert offsets[joint, "armature"] == field + layout.ARMATURE
-        for site in dynamics.sites:
+        for site in dynamics_layout.mass_sites:
             field = int(site[layout.FIELD])
             if site[layout.SHAPE] == layout.BODY:
                 body = next(
@@ -102,12 +103,30 @@ def test_planar_motion_and_inertia_eligibility() -> None:
     """Retain planar link motion when a rolling base requires spatial inertia."""
     for rolling in (False, True):
         for plane in ("xy", None):
-            plan = layout.dynamics(bending_rod(rolling=rolling, plane=plane), 2)
-            steps = plan.path.steps
+            dynamics_layout = layout.build_dynamics_layout(
+                bending_rod(rolling=rolling, plane=plane), 2
+            )
+            steps = dynamics_layout.motion_traversal.steps
             backbone = steps[:, traversal.KIND] == traversal.BACKBONE
             assert backbone.any()
             np.testing.assert_array_equal(
                 steps[:, traversal.IS_PLANAR], backbone & (plane == "xy")
             )
-            assert len(plan.planar_link_offsets) == int(plane == "xy")
-            assert plan.supports_planar_inertia == (plane == "xy" and not rolling)
+            assert len(dynamics_layout.planar_link_offsets) == int(plane == "xy")
+            assert dynamics_layout.supports_planar_inertia == (
+                plane == "xy" and not rolling
+            )
+
+
+def test_scalar_joint_offsets_and_coordinate_impedance() -> None:
+    """Keep scalar joint fields separate from rows for all generalized velocities."""
+
+    model = coupled_tree()
+    description = layout.build_dynamics_layout(model, 1)
+    offsets = description.scalar_joint_offsets
+    np.testing.assert_array_equal(offsets[:, 0], [2, 3])
+    impedance = description.coordinate_impedance
+    assert impedance.shape == (4, 9)
+    np.testing.assert_array_equal(impedance[:2], 0)
+    np.testing.assert_array_equal(impedance[:, [1, 2, 5, 6]], 0)
+    assert impedance[2, 4] == impedance[3, 3] != 0

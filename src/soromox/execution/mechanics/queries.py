@@ -6,13 +6,14 @@ from collections.abc import Callable
 from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
-from ...model import Frame, JointImpedance, Model
+from ...model import CoordinateImpedance, Frame, Model
 from ..arrays import Control, Parameters, State
 from ..queries import ErrorPolicy, Query, UnsupportedQueryError
 from ..status import Status
 from .types import DynamicsTerms
 
 if TYPE_CHECKING:
+    from ..integration.fixed import FixedStepIntegrator
     from ..runtime import ModelRuntime
     from ..warp.mechanics.workspace import Workspace
 
@@ -67,7 +68,8 @@ def unsupported(model: Model, name: str) -> str | None:
         if joint.kind not in ("fixed", "revolute", "prismatic", "planar", "free"):
             return f"unsupported joint kind {joint.kind}"
     if name not in KINEMATICS and any(
-        not isinstance(element, JointImpedance) for element in spec.passive_elements
+        not isinstance(element, CoordinateImpedance)
+        for element in spec.passive_elements
     ):
         return "unsupported passive element"
     return None
@@ -176,6 +178,7 @@ class _MechanicalQuery(Query):
         *,
         target: Frame | dict[Model, Frame] | None = None,
         generalized_input: Any = None,
+        implicit_integrator: FixedStepIntegrator | None = None,
         errors: ErrorPolicy,
         workspace: Workspace | None,
         out: Any,
@@ -188,6 +191,7 @@ class _MechanicalQuery(Query):
             state: Current mechanical state.
             target: Frame or per-model frames for a kinematic query.
             generalized_input: Validated force or prescribed acceleration.
+            implicit_integrator: Bound method for implicit passive forces, otherwise None.
             errors: Raise on the host or return diagnostics.
             workspace: Optional Warp scratch buffers.
             out: Optional Warp result buffers.
@@ -207,6 +211,7 @@ class _MechanicalQuery(Query):
             state,
             target=target,
             generalized_input=generalized_input,
+            implicit_integrator=implicit_integrator,
             workspace=workspace,
             out=out,
             status=status,

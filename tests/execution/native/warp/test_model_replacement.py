@@ -13,9 +13,10 @@ from soromox.execution import ModelReplacementResult, ModelReplacementStats
 from soromox.execution.warp import layouts, model_replacement
 from soromox.execution.warp.api import CudaGraph, warmup_kernels
 from soromox.execution.warp.derivatives import instructions
+from soromox.execution.warp.mechanics import workspace
 from soromox.model import presets
 from tests.cases.mechanisms import filtered_flexor, hinged_rod
-from tests.execution.integration_cases import rotor
+from tests.execution.integration_cases import coupled_joints, rotor
 
 
 def test_replace_models(device: str) -> None:
@@ -536,3 +537,36 @@ def test_rebind_packed_graph() -> None:
     status.raise_if_failed()
     for key, leaf in result.state._leaves.items():
         np.testing.assert_allclose(leaf.numpy(), expected._leaves[key].numpy())
+
+
+def test_replace_coupled_joints(device: str) -> None:
+    """Rebind a grouped implicit step after changing one world's joint layout.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    first, second = coupled_joints(), coupled_joints()
+    run = smx.ModelRuntime.from_models(
+        [first, second, first],
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    p, x, u = run.parameters(), run.allocate_state(), run.control()
+    method = smx.LinearlyImplicitEuler()
+    stepper = run.integrator(method, dt=0.001)
+    expected = stepper.step(p, x, u)
+    with patch.object(workspace, "_allocate_workspace", side_effect=AssertionError):
+        repeated = stepper.step(p, x, u)
+    np.testing.assert_allclose(repeated[second].v.numpy(), expected[second].v.numpy())
+    velocities = {m: expected[m].v.numpy()[:1].copy() for m in (first, second)}
+    changed = run.replace_models({2: rotor()}, p, x, u)
+    updated = changed.runtime.integrator(method, dt=0.001)
+    history = updated.rollout(
+        changed.params, changed.state, changed.control, duration=0.001
+    )
+    for model in (first, second):
+        np.testing.assert_allclose(
+            history.continuation.state[model].v.numpy(), velocities[model]
+        )

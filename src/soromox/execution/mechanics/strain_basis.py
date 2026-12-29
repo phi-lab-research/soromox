@@ -48,7 +48,7 @@ class StrainBasisTable:
         coefficients: Rows combining elementary modes in ascending Legendre
             order. Direct recurrences and sampled modes need no rows.
         samples: Unscaled values by world, interval column and sample site.
-            A single world row is shared when material coordinates agree.
+            A single world row is shared when reference abscissas agree.
     """
 
     components: np.ndarray

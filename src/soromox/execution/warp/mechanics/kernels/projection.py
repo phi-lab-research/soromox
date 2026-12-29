@@ -5,8 +5,8 @@ import warp as wp
 
 from ....mechanics import layout, traversal
 from ...math.spatial import Vec6d, angular_part, linear_part
-from ..assembly import Dynamics, eval_mass_site, point_dynamics
-from ..kinematics import Path, point_column
+from ..assembly import DynamicsWorkspace, eval_mass_site, point_dynamics
+from ..kinematics import MotionWorkspace, point_column
 from ..strain_basis import strain_basis_column
 
 wp.set_module_options({"enable_backward": False})
@@ -33,10 +33,10 @@ class SiteContributions:
 @wp.kernel
 def project_sites_kernel(
     packed_params: wp.array2d[wp.float64],
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
-    path: Path,
-    data: Dynamics,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
     sites: SiteContributions,
 ) -> None:
     """Project each quadrature sample or attached mass independently.
@@ -46,10 +46,10 @@ def project_sites_kernel(
 
     Args:
         packed_params: Packed group inputs.
-        offset: Configuration start adjusted for floating coordinates.
+        configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
-        path: Composed poses and columns at material points.
-        data: Material, geometry and mass descriptors.
+        motion_workspace: Composed poses and columns at material points.
+        dynamics_workspace: Material, geometry and mass descriptors.
         sites: Private contributions indexed by site and group row.
 
     Returns:
@@ -57,18 +57,24 @@ def project_sites_kernel(
     """
     site, world = wp.tid()
     body, stress, ds = eval_mass_site(
-        data, path, packed_params, world, offset, num_dofs, site
+        dynamics_workspace,
+        motion_workspace,
+        packed_params,
+        world,
+        configuration_offset,
+        num_dofs,
+        site,
     )
     sites.loads[site, world, 3 * num_dofs] = body.mass
-    node = path.targets[site]
+    node = motion_workspace.targets[site]
     position, tensor, acceleration, moment = point_dynamics(
-        data, path, world, node, body, True
+        dynamics_workspace, motion_workspace, world, node, body, True
     )
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
     for j in range(num_dofs):
-        column = point_column(path.columns[world, node, j], position)
+        column = point_column(motion_workspace.motion_columns[world, node, j], position)
         angular = angular_part(column)
         linear = linear_part(column)
         sites.columns[site, world, j] = column
@@ -79,15 +85,17 @@ def project_sites_kernel(
         sites.loads[site, world, num_dofs + j] = -body.mass * wp.dot(linear, gravity)
         sites.loads[site, world, 2 * num_dofs + j] = wp.float64(0.0)
     if ds != wp.float64(0.0):
-        first = int(path.steps[node, traversal.START])
-        stop = int(path.steps[node, traversal.STOP])
-        fraction = data.sites[site, layout.FRACTION]
+        first = int(motion_workspace.steps[node, traversal.START])
+        stop = int(motion_workspace.steps[node, traversal.STOP])
+        fraction = dynamics_workspace.mass_sites[site, layout.FRACTION]
         for j in range(first, stop):
             strain_column = strain_basis_column(
-                path.steps,
-                path.strain_basis,
+                motion_workspace.steps,
+                motion_workspace.strain_basis,
                 world,
-                packed_params[world, int(path.steps[node, traversal.FIELD])],
+                packed_params[
+                    world, int(motion_workspace.steps[node, traversal.FIELD])
+                ],
                 node,
                 j,
                 fraction,

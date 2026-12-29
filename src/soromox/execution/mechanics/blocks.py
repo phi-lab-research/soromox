@@ -41,7 +41,7 @@ class BlockSchedule:
         return LevelSchedule.from_parents(parents)
 
 
-def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
+def elimination_schedule(motion_traversal: traversal.Traversal) -> BlockSchedule:
     """Assign each velocity to one joint or strain block in parent order.
 
     Quadrature samples share the same coefficients. For a metric attachment
@@ -49,7 +49,7 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
     incoming poses. Keep those cells together so each block has one entrance.
 
     Args:
-        path: Parent-relative increments including every distributed and attached mass.
+        motion_traversal: Parent-relative increments including every distributed and attached mass.
 
     Returns:
         Static ranges shared across the worlds of one prepared model.
@@ -57,8 +57,8 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
     Raises:
         UnsupportedQueryError: If motion ranges overlap or lack a common entrance.
     """
-    steps = path.steps
-    ranges = path.velocity_ranges()
+    steps = motion_traversal.steps
+    ranges = motion_traversal.velocity_ranges()
     kinds = steps[:, traversal.KIND]
     # Only merge links where clipping actually changes a cell entrance.
     entrances: dict[int, int] = {}
@@ -111,7 +111,7 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
     for first, (_, previous, attach) in groups.items():
         if previous >= 0:
             sources[indices[previous]].append((attach, -1, indices[first]))
-    for site, node in enumerate(path.targets):
+    for site, node in enumerate(motion_traversal.targets):
         if owners[node] >= 0:
             sources[indices[owners[node]]].append((last[node], site, -1))
 
@@ -135,7 +135,7 @@ def elimination_schedule(path: traversal.Traversal) -> BlockSchedule:
         rows.extend(items)
         cursor = end
         width = max(width, end - first)
-    if cursor != len(path.strain_basis.components):
+    if cursor != len(motion_traversal.strain_basis.components):
         raise UnsupportedQueryError("Incomplete recursive coordinate partition")
     return BlockSchedule(
         np.asarray(blocks, np.int32).reshape(-1, 6),

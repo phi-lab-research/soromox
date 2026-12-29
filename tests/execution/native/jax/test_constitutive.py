@@ -62,10 +62,10 @@ def test_energy_dispatch() -> None:
     model = filtered_flexor().build(
         spatial_discretization=sm.GVS.legendre(order=0, strain_components=("sigma_x",))
     )
-    plan = layout.dynamics(model, 1)
+    dynamics_layout = layout.build_dynamics_layout(model, 1)
     row = jnp.zeros(1)
     with pytest.raises(UnsupportedQueryError, match="unknown_energy"):
-        assemble(plan, "unknown_energy", row, row, row, row)
+        assemble(dynamics_layout, "unknown_energy", row, row, row, row)
     run = model.prepare(backend="jax", device="cpu")
     params = run.parameters()
     state = run.state(params)

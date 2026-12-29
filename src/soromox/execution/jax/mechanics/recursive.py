@@ -9,6 +9,7 @@ from jax import Array
 
 from ...mechanics import layout
 from ...mechanics.blocks import BlockSchedule
+from ...mechanics.coordinate_impedance import CoordinateImpedanceDecomposition
 from ...mechanics.scheduling import LevelSchedule
 from ...status import StatusCode
 from ..math.linear_algebra import (
@@ -17,7 +18,8 @@ from ..math.linear_algebra import (
     solve_block,
     solve_with_factors,
 )
-from .assembly import _mass_properties, eval_joint_terms, mass_path
+from .assembly import mass_traversal, mechanical_properties
+from .coordinate_impedance import solve_with_coordinate_impedance
 from .motion import attachment_motion_maps, eval_motion
 
 
@@ -25,45 +27,57 @@ from .motion import attachment_motion_maps, eval_motion
 # failed pivot. Keep full precision in the requested dtype throughout the solve.
 @jax.default_matmul_precision("highest")
 def eval_recursive_dynamics(
-    plan: layout.Dynamics,
-    schedule: BlockSchedule,
+    dynamics_layout: layout.DynamicsLayout,
+    block_schedule: BlockSchedule,
     packed_params: Array,
     q: Array,
     v: Array,
     *,
     name: str,
     generalized_input: Array,
-    coordinates: Array,
+    reference_abscissas: Array,
+    dt: float = 0.0,
+    impedance_decomposition: CoordinateImpedanceDecomposition | None = None,
 ) -> tuple[Array, Array]:
     """Evaluate tree dynamics without materializing station Jacobians or M.
 
     Args:
-        plan: Mass points and traversal.
-        schedule: Joint and strain blocks for this traversal.
+        dynamics_layout: Mass points and traversal.
+        block_schedule: Joint and strain blocks for this traversal.
         packed_params: Packed physical fields.
         q: Configuration in storage coordinates.
         v: Generalized velocities.
         name: Mechanical query to evaluate.
         generalized_input: Prescribed acceleration or applied effort.
-        coordinates: Material positions.
+        reference_abscissas: Reference endpoints in meters or link fractions.
+        dt: Implicit passive interval in seconds, or zero.
+        impedance_decomposition: Nonlocal impedance directions or None for independent blocks.
 
     Returns:
         Generalized effort or acceleration and status code.
     """
-    free = q.size != v.size
-    reduced = q[1:] if free else q
-    mass, com, inertia, passive, valid = _mass_properties(plan, packed_params, reduced)
-    armature, passive, joints_valid = eval_joint_terms(
-        plan, packed_params, reduced, v, passive
-    )
-    valid &= joints_valid
-    width = max(schedule.width, 1)
-    first, stop, parents, anchors, begin, end = schedule.blocks.T
+    uses_quaternion_base = q.size != v.size
+    aligned_q = q[1:] if uses_quaternion_base else q
+    max_block_dofs = max(block_schedule.width, 1)
+    first, stop, parents, anchors, begin, end = block_schedule.blocks.T
     count = len(first)
-    local = np.arange(width, dtype=np.int32)
+    local = np.arange(max_block_dofs, dtype=np.int32)
     active = local[None, :] < (stop - first)[:, None]
     indices = np.where(active, first[:, None] + local[None, :], v.size)
-    seeds = jnp.eye(width, dtype=q.dtype)[np.broadcast_to(local, active.shape)[active]]
+    velocity_directions = jnp.eye(max_block_dofs, dtype=q.dtype)[
+        np.broadcast_to(local, active.shape)[active]
+    ]
+    (
+        mass,
+        com,
+        inertia,
+        passive_force,
+        joint_armature,
+        valid,
+        effective_inertia_correction,
+    ) = mechanical_properties(
+        dynamics_layout, packed_params, aligned_q, v, dt, velocity_directions
+    )
     (
         poses,
         positions,
@@ -72,7 +86,15 @@ def eval_recursive_dynamics(
         angular_bias_acceleration,
         linear_bias_acceleration,
         ok,
-    ) = eval_motion(mass_path(plan), packed_params, q, v, coordinates, seeds, com)
+    ) = eval_motion(
+        mass_traversal(dynamics_layout),
+        packed_params,
+        q,
+        v,
+        reference_abscissas,
+        velocity_directions,
+        com,
+    )
     valid &= (
         ok
         & jnp.isfinite(packed_params).all()
@@ -88,9 +110,9 @@ def eval_recursive_dynamics(
     # One six-dimensional boundary plus the local coordinates. Discard
     # stationary masses attached directly to the world.
     owners = np.repeat(np.arange(count, dtype=np.int32), end - begin)
-    selected = schedule.sources[:, 1] >= 0
+    selected = block_schedule.sources[:, 1] >= 0
     owners = owners[selected]
-    targets, sites = schedule.sources[selected, :2].T
+    targets, sites = block_schedule.sources[selected, :2].T
     angular, linear = attachment_motion_maps(
         positions, columns, anchors[owners], targets, centers=poses[sites, :3, 3]
     )
@@ -99,9 +121,14 @@ def eval_recursive_dynamics(
     ) + mass[sites, None, None] * (small_matrix_product(linear.mT, linear))
     blocks = _group_sum(kinetic, owners, count)
     # Unit pivots on unused padding keep local solves independent of block width.
-    diagonal = jnp.append(armature, 1)[indices]
+    diagonal = jnp.append(joint_armature, 1)[indices]
     blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
-    levels = schedule.levels
+    if effective_inertia_correction is not None:
+        local_response = jnp.pad(effective_inertia_correction, ((0, 1), (0, 0)))[
+            indices
+        ]
+        blocks = blocks.at[:, 6:, 6:].add(local_response)
+    levels = block_schedule.levels
     active_indices = np.flatnonzero(active)
     # A root has no incoming velocity. Give it its own anchor so the unused
     # map never reads the last block through a negative parent index.
@@ -137,7 +164,7 @@ def eval_recursive_dynamics(
             + small_matrix_product(linear.mT, force[sites, :, None])
         )[..., 0]
         loads -= _group_sum(projected_loads, owners, count)
-        loads -= pack_local_loads(passive)
+        loads -= pack_local_loads(passive_force)
 
     def recover_accelerations(
         factors: Array, attachment_maps: Array, solved: Array
@@ -283,12 +310,12 @@ def eval_recursive_dynamics(
         return result[:, 6:].reshape(-1)[active_indices]
 
     def solve_with_saved_factors(
-        reduced: Array, attachment_maps: Array, force: Array
+        recursive_factors: Array, attachment_maps: Array, force: Array
     ) -> Array:
         """Solve for a new load with the retained local factors.
 
         Args:
-            reduced: Previously computed factors.
+            recursive_factors: Previously computed factors.
             attachment_maps: Parent attachment transforms.
             force: Generalized force in velocity order.
 
@@ -302,10 +329,15 @@ def eval_recursive_dynamics(
             # solve. Once all right hand sides are known, solve every block
             # in one batch, including blocks at different depths.
             (rhs,) = _inward_levels(
-                levels, _transfer_load, (loads,), (attachment_maps, reduced[:, :, :6])
+                levels,
+                _transfer_load,
+                (loads,),
+                (attachment_maps, recursive_factors[:, :, :6]),
             )
-            solved = jax.vmap(solve_block)(reduced[:, :, 6:], rhs)
-            values = _outward_levels(levels, attachment_maps, solved, reduced[:, :, :6])
+            solved = jax.vmap(solve_block)(recursive_factors[:, :, 6:], rhs)
+            values = _outward_levels(
+                levels, attachment_maps, solved, recursive_factors[:, :, :6]
+            )
             return values[:, 6:].reshape(-1)[active_indices]
 
         def condense(step: int, values: Array) -> Array:
@@ -321,17 +353,39 @@ def eval_recursive_dynamics(
             i = count - 1 - step
             load = values[i]
             (projected,), (rhs,) = _transfer_load(
-                load, attachment_maps[i], reduced[i, :, :6]
+                load, attachment_maps[i], recursive_factors[i, :, :6]
             )
-            solved = solve_block(reduced[i, :, 6:], rhs)
+            solved = solve_block(recursive_factors[i, :, 6:], rhs)
             dest = jnp.where(parents[i] < 0, count, parents[i])
             return values.at[i, 6:].set(solved).at[dest].add(projected, mode="drop")
 
         loads = jax.lax.fori_loop(0, count, condense, loads)
 
-        return recover_accelerations(reduced, attachment_maps, loads)
+        return recover_accelerations(recursive_factors, attachment_maps, loads)
 
-    if forward:
+    if forward and impedance_decomposition is not None:
+        impedance_factor = jnp.asarray(
+            impedance_decomposition.impedance_factor, dtype=q.dtype
+        )
+        projected_load = (
+            jnp.asarray(impedance_decomposition.projected_preload, dtype=q.dtype)
+            - jnp.asarray(
+                impedance_decomposition.projected_spring_coefficients, dtype=q.dtype
+            )
+            @ aligned_q
+            - impedance_factor @ v / dt
+        )
+        value = solve_with_coordinate_impedance(
+            eliminate_blocks,
+            solve_with_saved_factors,
+            effort_residual,
+            blocks,
+            transport,
+            loads,
+            impedance_factor,
+            projected_load,
+        )
+    elif forward:
         value = solve_with_factors(
             eliminate_blocks,
             solve_with_saved_factors,
@@ -392,10 +446,10 @@ def _condense(
     """
     # The two coupling blocks must remain exact transposes. Otherwise the
     # Schur complement amplifies their roundoff mismatch down long chains.
-    coupling = matrix[6:, :6]
+    inertia_coupling_columns = matrix[6:, :6]
     lower = factor_block(matrix[6:, 6:])
-    solved = solve_block(lower, jnp.column_stack((coupling, load[6:])))
-    update = small_matrix_product(coupling.T, solved)
+    solved = solve_block(lower, jnp.column_stack((inertia_coupling_columns, load[6:])))
+    update = small_matrix_product(inertia_coupling_columns.T, solved)
     condensed = matrix[:6, :6] - update[:, :6]
     net = load[:6] - update[:, 6]
     return (
@@ -440,19 +494,19 @@ def _project(load: Array, attachment: Array) -> tuple[_Columns, _Columns]:
 
 
 def _transfer_load(
-    load: Array, attachment: Array, coupling: Array
+    load: Array, attachment: Array, inertia_coupling_columns: Array
 ) -> tuple[_Columns, _Columns]:
     """Condense a new load with saved factors.
 
     Args:
         load: Local and incoming forces including child contributions.
         attachment: Parent to child motion map.
-        coupling: Saved solution for the six boundary directions.
+        inertia_coupling_columns: Saved solution for the six boundary directions.
 
     Returns:
         Transmitted load and the local right hand side.
     """
-    boundary = load[:6] - coupling.T @ load[6:]
+    boundary = load[:6] - inertia_coupling_columns.T @ load[6:]
     return (attachment.T @ boundary,), (load[6:],)
 
 
@@ -471,7 +525,7 @@ def _selection(indices: np.ndarray) -> slice | np.ndarray:
 
 
 def _inward_levels(
-    schedule: LevelSchedule,
+    level_schedule: LevelSchedule,
     operation: Callable[..., tuple[_Columns, _Columns]],
     terms: _Columns,
     operands: _Columns,
@@ -479,7 +533,7 @@ def _inward_levels(
     """Reduce contributions from children before processing each parent.
 
     Args:
-        schedule: Block levels in root to leaf order.
+        level_schedule: Block levels in root to leaf order.
         operation: Single block calculation returning parent contributions and local results.
         terms: Block quantities that receive additive child contributions.
         operands: Remaining inputs such as transforms and retained factors.
@@ -491,7 +545,7 @@ def _inward_levels(
     results = []
     contributions = ()
     owners = None
-    for run in reversed(schedule.runs):
+    for run in reversed(level_schedule.runs):
         rows = run.nodes
         width = rows.shape[1]
         last = _selection(rows[-1])
@@ -513,7 +567,7 @@ def _inward_levels(
                 tuple(x[rows[:-1]] for x in operands),
             )
             results.append(tuple(x.reshape(-1, *x.shape[2:]) for x in previous))
-    order = _selection(schedule.order)
+    order = _selection(level_schedule.order)
     return tuple(
         jnp.concatenate(values)[order]
         for values in zip(*reversed(results), strict=True)
@@ -565,18 +619,18 @@ def _scan_inward(
 
 
 def _outward_levels(
-    schedule: LevelSchedule,
+    level_schedule: LevelSchedule,
     maps: Array,
     local: Array,
-    coupling: Array | None = None,
+    inertia_coupling_columns: Array | None = None,
 ) -> Array:
     """Propagate prescribed directions or recover solved accelerations.
 
     Args:
-        schedule: Block levels in root to leaf order.
+        level_schedule: Block levels in root to leaf order.
         maps: Incoming motion maps.
         local: Prescribed directions or solved local right hand sides.
-        coupling: Solved boundary coupling for substitution, omitted for prescribed motion.
+        inertia_coupling_columns: Solved boundary coupling for substitution, omitted for prescribed motion.
 
     Returns:
         Boundary and local motion in block order.
@@ -601,8 +655,12 @@ def _outward_levels(
 
     motions = []
     last = None
-    args = (maps, local) if coupling is None else (maps, local, coupling)
-    for run in schedule.runs:
+    args = (
+        (maps, local)
+        if inertia_coupling_columns is None
+        else (maps, local, inertia_coupling_columns)
+    )
+    for run in level_schedule.runs:
         rows = run.nodes
         first = _selection(rows[0])
         if last is None:
@@ -615,4 +673,4 @@ def _outward_levels(
                 advance, last, (run.parent_indices[1:], *(x[rows[1:]] for x in args))
             )
             motions.append(rest.reshape(-1, rest.shape[-1]))
-    return jnp.concatenate(motions)[_selection(schedule.order)]
+    return jnp.concatenate(motions)[_selection(level_schedule.order)]

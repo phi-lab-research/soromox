@@ -10,8 +10,16 @@ import warp as wp
 import soromox as smx
 from soromox import model as sm
 from soromox.execution.warp.integration import fixed
+from soromox.execution.warp.mechanics import queries, workspace
 from tests.cases.mechanisms import filtered_flexor
-from tests.execution.integration_cases import check_custom_method, check_steps, rotor
+from tests.execution.integration_cases import (
+    check_custom_method,
+    check_linearly_implicit_euler,
+    check_steps,
+    coupled_joints,
+    coupled_tree,
+    rotor,
+)
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -35,7 +43,8 @@ def test_fixed_steps(device: str, solver: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "method, count", [(smx.RK4(), 4), (smx.SemiImplicitEuler(), 1)]
+    "method, count",
+    [(smx.RK4(), 4), (smx.SemiImplicitEuler(), 1), (smx.LinearlyImplicitEuler(), 1)],
 )
 def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -> None:
     """Check that a longer rollout reuses trial states and physical tables.
@@ -216,7 +225,12 @@ def test_grouped_rollout(device: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "method, solver", [(smx.RK4(), "dense"), (smx.SemiImplicitEuler(), "recursive")]
+    "method, solver",
+    [
+        (smx.RK4(), "dense"),
+        (smx.SemiImplicitEuler(), "recursive"),
+        (smx.LinearlyImplicitEuler(), "recursive"),
+    ],
 )
 def test_packed_rollout(
     device: str, method: smx.IntegrationMethod, solver: str
@@ -317,3 +331,65 @@ def test_custom_method(device: str) -> None:
     check_custom_method(
         run, lambda x: wp.array(x, dtype=wp.float64, device=device), lambda x: x.numpy()
     )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize(
+    "case", ["oscillator", "rod", "tree", "floating", "coupling", "branches"]
+)
+def test_linearly_implicit_euler(device: str, solver: str, case: str) -> None:
+    """Check passive integration, retraction, and step sensitivities.
+
+    Args:
+        device: Warp device.
+        solver: Factorization used for the effective inertia.
+        case: Mechanism or analytical reference to check.
+    """
+    check_linearly_implicit_euler("warp", device, solver, case, lambda x: x.numpy())
+
+
+@pytest.mark.parametrize("coupled", [False, True])
+def test_implicit_workspace(device: str, coupled: bool) -> None:
+    """Alternate instantaneous and implicit solves without allocating new buffers.
+
+    Args:
+        device: CPU or CUDA device.
+        coupled: Whether to require a reduced joint solve.
+    """
+    model = coupled_joints() if coupled else coupled_tree(coupled=False)
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        num_threads=2 if device == "cpu" else None,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    params = run.parameters()
+    state = run.state(params)
+    ordinary = run.forward_dynamics(params, state).numpy()
+    explicit = run.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    implicit = run.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
+    expected = implicit.step(params, state).v.numpy()
+    private = implicit._scratch.mechanics_workspace
+    assert (private.groups[model].impedance_workspace is not None) == coupled
+    with pytest.raises(ValueError, match="Workspace"):
+        run.forward_dynamics(params, state, workspace=private)
+    with (
+        patch.object(workspace, "_allocate_workspace", side_effect=AssertionError),
+        patch.object(
+            queries, "_launch_worlds", wraps=queries._launch_worlds
+        ) as launches,
+    ):
+        for _ in range(2):
+            np.testing.assert_allclose(
+                run.forward_dynamics(params, state).numpy(), ordinary
+            )
+            np.testing.assert_allclose(
+                explicit.step(params, state).v.numpy(), 0.001 * ordinary
+            )
+            np.testing.assert_allclose(implicit.step(params, state).v.numpy(), expected)
+        assert sum(
+            call.args[3] is queries.solve_impedance_efforts_kernel
+            for call in launches.call_args_list
+        ) == (2 if coupled else 0)

@@ -7,14 +7,14 @@ import warp as wp
 
 from ....status import OPERATION_IDS, StatusCode
 from ..assembly import (
-    Dynamics,
+    DynamicsWorkspace,
     accumulate_point_inertia,
     eval_site_mass_properties,
-    joint_terms,
+    initialize_armature_and_passive_terms,
     update_cached_params,
 )
 from ..dense import eval_forward_dynamics
-from ..kinematics import Path, eval_frame_motion, point_column
+from ..kinematics import MotionWorkspace, eval_frame_motion, point_column
 
 wp.set_module_options({"enable_backward": False})
 _INERTIA_MATRIX = wp.constant(OPERATION_IDS["inertia_matrix"])
@@ -151,9 +151,9 @@ def cast_output_kernel(
 @wp.kernel
 def evaluate_frames_kernel(
     first_world: int,
-    path: Path,
+    motion_workspace: MotionWorkspace,
     packed_params: wp.array2d[wp.float64],
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
     dof_indices: wp.array[int],
     compute_columns: bool,
@@ -164,9 +164,9 @@ def evaluate_frames_kernel(
 
     Args:
         first_world: First packed row assigned to this launch.
-        path: Resolved increments and scratch.
+        motion_workspace: Resolved increments and scratch.
         packed_params: Physical and state inputs.
-        offset: Configuration start.
+        configuration_offset: Configuration start.
         num_dofs: Full model velocity count.
         dof_indices: Destination columns for a compact Jacobian.
         compute_columns: Request Jacobians.
@@ -177,19 +177,27 @@ def evaluate_frames_kernel(
         None. Store results and flag invalid worlds.
     """
     world = first_world + wp.tid()
-    num_active_dofs = path.strain_basis.components.shape[0]
+    num_active_dofs = motion_workspace.strain_basis.components.shape[0]
     valid = eval_frame_motion(
-        path, packed_params, world, offset, num_active_dofs, compute_columns, False
+        motion_workspace,
+        packed_params,
+        world,
+        configuration_offset,
+        num_active_dofs,
+        compute_columns,
+        False,
     )
     if compute_columns and num_active_dofs < num_dofs:
         for j in range(result.shape[1]):
             result[world, j] = wp.float64(0.0)
-    for i in range(path.targets.shape[0]):
-        node = path.targets[i]
-        frame = path.poses[world, node]
+    for i in range(motion_workspace.targets.shape[0]):
+        node = motion_workspace.targets[i]
+        frame = motion_workspace.poses[world, node]
         if compute_columns:
             for j in range(num_active_dofs):
-                col = point_column(path.columns[world, node, j], frame.position)
+                col = point_column(
+                    motion_workspace.motion_columns[world, node, j], frame.position
+                )
                 destination = j
                 if num_active_dofs < num_dofs:
                     destination = dof_indices[j]
@@ -219,10 +227,10 @@ def evaluate_frames_kernel(
 def evaluate_mechanics_kernel(
     first_world: int,
     packed_params: wp.array2d[wp.float64],
-    offset: int,
+    configuration_offset: int,
     num_dofs: int,
-    path: Path,
-    data: Dynamics,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
     operation_id: int,
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],
@@ -232,10 +240,10 @@ def evaluate_mechanics_kernel(
     Args:
         first_world: First packed row assigned to this launch.
         packed_params: World rows with physical fields, state and input.
-        offset: First configuration column.
+        configuration_offset: First configuration column.
         num_dofs: Generalized velocity width.
-        path: Shared steps and motion scratch.
-        data: Body sites, coupling and term storage.
+        motion_workspace: Shared steps and motion scratch.
+        dynamics_workspace: Body sites, coupling and term storage.
         operation_id: Mechanical query identifier.
         result: Packed output rows.
         status_codes: Failure code per world.
@@ -254,18 +262,23 @@ def evaluate_mechanics_kernel(
     compute_gravity = combined or operation_id == _GRAVITY_FORCE or static_balance
     if static_balance:
         for j in range(num_dofs):
-            packed_params[world, offset + num_dofs + j] = wp.float64(0.0)
+            packed_params[world, configuration_offset + num_dofs + j] = wp.float64(0.0)
     status = int(0)
     valid = eval_frame_motion(
-        path,
+        motion_workspace,
         packed_params,
         world,
-        offset,
+        configuration_offset,
         num_dofs,
         operation_id != _PASSIVE_FORCE,
         compute_coriolis,
     )
-    if not joint_terms(data, packed_params, world, offset, num_dofs) or not valid:
+    if (
+        not initialize_armature_and_passive_terms(
+            dynamics_workspace, packed_params, world, configuration_offset, num_dofs
+        )
+        or not valid
+    ):
         status = _INVALID_INPUT
     for i in range(packed_params.shape[1]):
         if not wp.isfinite(packed_params[world, i]):
@@ -273,22 +286,31 @@ def evaluate_mechanics_kernel(
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
-    compute_rigid_inertia = update_cached_params(data, packed_params, world)
-    for i in range(data.sites.shape[0]):
-        if data.rigid_group_sizes[i] < 0:
+    compute_rigid_inertia = update_cached_params(
+        dynamics_workspace, packed_params, world
+    )
+    for i in range(dynamics_workspace.mass_sites.shape[0]):
+        if dynamics_workspace.rigid_group_sizes[i] < 0:
             continue
         body = eval_site_mass_properties(
-            data, path, packed_params, world, offset, num_dofs, i, compute_rigid_inertia
+            dynamics_workspace,
+            motion_workspace,
+            packed_params,
+            world,
+            configuration_offset,
+            num_dofs,
+            i,
+            compute_rigid_inertia,
         )
         if body.mass < wp.float64(0.0):
             status = _INVALID_INPUT
         if operation_id != _PASSIVE_FORCE:
             accumulate_point_inertia(
-                data,
-                path,
+                dynamics_workspace,
+                motion_workspace,
                 world,
                 num_dofs,
-                path.targets[i],
+                motion_workspace.targets[i],
                 body,
                 gravity,
                 compute_inertia,
@@ -297,7 +319,12 @@ def evaluate_mechanics_kernel(
             )
     if operation_id == _FORWARD_DYNAMICS:
         solved = eval_forward_dynamics(
-            data.terms, packed_params, world, num_dofs, offset + 2 * num_dofs, result
+            dynamics_workspace.terms,
+            packed_params,
+            world,
+            num_dofs,
+            configuration_offset + 2 * num_dofs,
+            result,
         )
         if status == 0 and not solved:
             status = _SINGULAR
@@ -310,9 +337,11 @@ def evaluate_mechanics_kernel(
         elif operation_id == _PASSIVE_FORCE:
             start = num_dofs * num_dofs + 2 * num_dofs
         for j in range(result.shape[1]):
-            result[world, j] = data.terms[world, start + j]
+            result[world, j] = dynamics_workspace.terms[world, start + j]
             if static_balance:
-                result[world, j] += data.terms[world, start + num_dofs + j]
+                result[world, j] += dynamics_workspace.terms[
+                    world, start + num_dofs + j
+                ]
     for j in range(result.shape[1]):
         if status == 0 and not wp.isfinite(result[world, j]):
             status = _INVALID_INPUT

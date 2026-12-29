@@ -1,0 +1,120 @@
+"""Resolve coordinate impedances spanning multiple elimination blocks."""
+
+from collections.abc import Callable
+
+import jax
+import jax.numpy as jnp
+from jax import Array
+
+from ..math.linear_algebra import factor_block, solve_block, solve_with_factors
+
+
+def solve_with_coordinate_impedance(
+    eliminate_blocks: Callable[[Array, Array, Array], tuple[Array, Array]],
+    solve_with_recursive_factors: Callable[[Array, Array, Array], Array],
+    eval_force_residual: Callable[[Array, Array, Array, Array], Array],
+    inertia_blocks: Array,
+    attachment_maps: Array,
+    block_loads: Array,
+    impedance_factor: Array,
+    projected_load: Array,
+) -> Array:
+    """Solve for nonlocal impedance efforts with the local tree factors.
+
+    Args:
+        eliminate_blocks: Factor the local blocks and compute the free acceleration.
+        solve_with_recursive_factors: Solve for an additional generalized load.
+        eval_force_residual: Evaluate the local force residual at a given acceleration.
+        inertia_blocks: Local effective inertias.
+        attachment_maps: Parent motion maps.
+        block_loads: Local net loads excluding coupled elements.
+        impedance_factor: Constant rows U of the coupled response U.T @ U.
+        projected_load: Projected load at zero acceleration.
+
+    Returns:
+        Acceleration under local and coupled loads.
+    """
+
+    def factor(
+        inertia_blocks: Array, attachment_maps: Array, loads: tuple[Array, Array]
+    ) -> tuple[Array, tuple[Array, Array, Array]]:
+        """Solve for projected effort before applying the velocity correction.
+
+        Args:
+            inertia_blocks: Local inertia blocks.
+            attachment_maps: Attachment transforms.
+            loads: Local loads and projected drive.
+
+        Returns:
+            Acceleration, local factors, impedance responses and reduced factor.
+        """
+        uncoupled_acceleration, recursive_factors = eliminate_blocks(
+            inertia_blocks, attachment_maps, loads[0]
+        )
+        impedance_response = jax.vmap(
+            solve_with_recursive_factors, in_axes=(None, None, 0), out_axes=1
+        )(recursive_factors, attachment_maps, impedance_factor)
+        reduced_cholesky_factor = factor_block(
+            jnp.eye(len(impedance_factor), dtype=impedance_factor.dtype)
+            + impedance_factor @ impedance_response
+        )
+        projected_effort = solve_block(
+            reduced_cholesky_factor,
+            loads[1] - impedance_factor @ uncoupled_acceleration,
+        )
+        return uncoupled_acceleration + impedance_response @ projected_effort, (
+            recursive_factors,
+            impedance_response,
+            reduced_cholesky_factor,
+        )
+
+    def solve(
+        saved: tuple[Array, Array, Array], attachment_maps: Array, rhs: Array
+    ) -> Array:
+        """Apply the full inverse to a derivative seed.
+
+        Args:
+            saved: Local factors, response columns and reduced factor.
+            attachment_maps: Attachment transforms.
+            rhs: Generalized load or adjoint.
+
+        Returns:
+            Coupled solution in velocity coordinates.
+        """
+        recursive_factors, impedance_response, reduced_cholesky_factor = saved
+        uncoupled_response = solve_with_recursive_factors(
+            recursive_factors, attachment_maps, rhs
+        )
+        return uncoupled_response - impedance_response @ solve_block(
+            reduced_cholesky_factor, impedance_factor @ uncoupled_response
+        )
+
+    def residual(
+        inertia_blocks: Array,
+        attachment_maps: Array,
+        loads: tuple[Array, Array],
+        a: Array,
+    ) -> Array:
+        """Account for the projected effort at fixed acceleration.
+
+        Args:
+            inertia_blocks: Local inertia blocks.
+            attachment_maps: Attachment transforms.
+            loads: Local loads and projected drive.
+            a: Acceleration in velocity coordinates.
+
+        Returns:
+            Complete force imbalance.
+        """
+        return eval_force_residual(
+            inertia_blocks, attachment_maps, loads[0], a
+        ) + impedance_factor.T @ (impedance_factor @ a - loads[1])
+
+    return solve_with_factors(
+        factor,
+        solve,
+        residual,
+        inertia_blocks,
+        attachment_maps,
+        (block_loads, projected_load),
+    )

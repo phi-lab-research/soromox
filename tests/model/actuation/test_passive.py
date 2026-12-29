@@ -26,13 +26,17 @@ def test_arm_motor_and_coupled_passive_matrix() -> None:
     case = Arm()
     stiffness = np.diag(case.stiffness)
     stiffness[0, 1] = stiffness[1, 0] = -0.1
-    springs = smx.JointImpedance(
+    springs = smx.CoordinateImpedance(
         "springs",
-        joints=[shoulder, elbow],
+        coordinates=[shoulder, elbow],
         rest=(0, 0),
         stiffness=stiffness,
         damping=np.diag(case.damping),
     )
+    assert springs.coordinates == (shoulder, elbow)
+    for invalid_target in (shoulder, forearm, smx.JointSpec.free()):
+        with pytest.raises(ValueError, match="distinct scalar joints"):
+            replace(springs, coordinates=(shoulder, invalid_target))
     stiffness[:] = 0
     model = graph.with_passive_elements(springs).build()
     assert model.spec.passive_elements[0].stiffness == ((0.5, -0.1), (-0.1, 0.3))
@@ -51,7 +55,7 @@ def test_arm_motor_and_coupled_passive_matrix() -> None:
         compliant_arm().with_passive_elements(springs)
     arm = compliant_arm()
     with pytest.raises(ValueError, match="Duplicate stiffness"):
-        arm.with_passive_elements(replace(springs, joints=arm.joints))
+        arm.with_passive_elements(replace(springs, coordinates=arm.joints))
     for invalid in ([[1, 2], [2, 1]], [[1, 0], [1, 1]], [[1]], [[np.nan, 0], [0, 1]]):
         with pytest.raises(ValueError, match="damping"):
             replace(springs, damping=invalid)

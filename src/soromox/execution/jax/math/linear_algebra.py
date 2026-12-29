@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from contextvars import ContextVar
+from typing import TypeVar
 
 import jax
 import jax.numpy as jnp
@@ -101,13 +102,17 @@ def solve_block(factor: Array, rhs: Array) -> Array:
     return jnp.stack(((first - factor[1, 0] * second) / factor[0, 0], second))
 
 
+_Loads = TypeVar("_Loads")
+_Factors = TypeVar("_Factors")
+
+
 def solve_with_factors(
-    factor: Callable[[Array, Array, Array], tuple[Array, Array]],
-    solve: Callable[[Array, Array, Array], Array],
-    residual: Callable[[Array, Array, Array, Array], Array],
+    factor: Callable[[Array, Array, _Loads], tuple[Array, _Factors]],
+    solve: Callable[[_Factors, Array, Array], Array],
+    residual: Callable[[Array, Array, _Loads, Array], Array],
     blocks: Array,
     transport: Array,
-    loads: Array,
+    loads: _Loads,
 ) -> Array:
     """Keep the fused primal and apply its factors to residual variations.
 
@@ -127,7 +132,7 @@ def solve_with_factors(
         return factor(blocks, transport, loads)[0]
 
     @jax.custom_jvp
-    def implicit(matrices: Array, maps: Array, forces: Array) -> Array:
+    def implicit(matrices: Array, maps: Array, forces: _Loads) -> Array:
         """Run the primal elimination for one world.
 
         Args:
@@ -157,7 +162,7 @@ def solve_with_factors(
         value, factors = factor(*primals)
         _, change = jax.jvp(lambda *args: residual(*args, value), primals, tangents)
         tangent = jax.lax.custom_linear_solve(
-            lambda x: residual(matrices, maps, jnp.zeros_like(forces), x),
+            lambda x: residual(matrices, maps, jax.tree.map(jnp.zeros_like, forces), x),
             -change,
             solve=lambda _, rhs: solve(factors, maps, rhs),
             symmetric=True,

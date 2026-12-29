@@ -10,16 +10,20 @@ from .strain_basis import eval_strain_delta
 
 
 def eval_link_motion(
-    plan: traversal.Traversal, steps: Array, params: Array, q: Array, coordinates: Array
+    motion_traversal: traversal.Traversal,
+    steps: Array,
+    packed_params: Array,
+    q: Array,
+    reference_abscissas: Array,
 ) -> tuple[tuple[Array, ...], Array]:
     """Clip the last interval to each requested reference coordinate.
 
     Args:
-        plan: Basis layout.
+        motion_traversal: Basis layout.
         steps: Traversal rows.
-        params: Packed physical fields.
+        packed_params: Packed physical fields.
         q: Configuration.
-        coordinates: Endpoints in meters or link fractions.
+        reference_abscissas: Endpoints in meters or link fractions.
 
     Returns:
         Six-component increments per strain group in packing order and
@@ -29,13 +33,17 @@ def eval_link_motion(
     """
     field = steps[:, traversal.FIELD].astype(int)
     rod = steps[:, traversal.KIND] == traversal.BACKBONE
-    length = jnp.where(rod, params[field], 1.0)
-    end = jnp.where(steps[:, traversal.METRIC] > 0, coordinates / length, coordinates)
+    length = jnp.where(rod, packed_params[field], 1.0)
+    end = jnp.where(
+        steps[:, traversal.IS_ABSOLUTE_ABSCISSA] > 0,
+        reference_abscissas / length,
+        reference_abscissas,
+    )
     valid = jnp.all((length > 0) & (end >= 0) & (end <= 1))
     lo = steps[:, traversal.LOWER]
     span = jnp.clip(end, lo, steps[:, traversal.UPPER]) - lo
-    reference = params[field[:, None] + 1 + jnp.arange(6)]
-    planar_indices = np.flatnonzero(plan.steps[:, traversal.IS_PLANAR])
+    reference = packed_params[field[:, None] + 1 + jnp.arange(6)]
+    planar_indices = np.flatnonzero(motion_traversal.steps[:, traversal.IS_PLANAR])
     if len(planar_indices):
         valid &= jnp.all(reference[planar_indices][:, jnp.array([0, 1, 5])] == 0.0)
 
@@ -49,21 +57,34 @@ def eval_link_motion(
         Returns:
             Exponential coordinates for each clipped interval.
         """
-        rows = plan.steps[indices]
+        rows = motion_traversal.steps[indices]
         start, width = lo[indices], span[indices]
         distance = length[indices] * width
         initial = reference[indices]
         if not variable:
-            delta = eval_strain_delta(plan, rows, start, params, q, traversal.END)
+            delta = eval_strain_delta(
+                motion_traversal, rows, start, packed_params, q, traversal.END
+            )
             return (initial + delta) * distance[:, None]
         left = initial + eval_strain_delta(
-            plan, rows, start + width * (0.5 - 3**0.5 / 6), params, q, traversal.LEFT
+            motion_traversal,
+            rows,
+            start + width * (0.5 - 3**0.5 / 6),
+            packed_params,
+            q,
+            traversal.LEFT,
         )
         right = initial + eval_strain_delta(
-            plan, rows, start + width * (0.5 + 3**0.5 / 6), params, q, traversal.RIGHT
+            motion_traversal,
+            rows,
+            start + width * (0.5 + 3**0.5 / 6),
+            packed_params,
+            q,
+            traversal.RIGHT,
         )
         return increment(distance, left, right)
 
     return tuple(
-        integrate(group.indices, group.variable) for group in plan.motion_groups.strain
+        integrate(group.indices, group.variable)
+        for group in motion_traversal.motion_groups.strain
     ), valid

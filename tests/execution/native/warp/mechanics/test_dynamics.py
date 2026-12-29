@@ -89,7 +89,7 @@ def test_variable_width_scratch(device: str) -> None:
     }
     scratch = api.allocate_workspace(runtime, "forward_dynamics")
     out = api.allocate_output(runtime, "forward_dynamics")
-    pointers = [group.dynamics.terms.ptr for group in scratch.groups.values()]
+    pointers = [group.dynamics_workspace.terms.ptr for group in scratch.groups.values()]
     for length in (0.17, 0.23):
         params = params.at[chain][chain.spec.root].set(
             length=wp.array([length], dtype=wp.float64, device=device)
@@ -100,7 +100,7 @@ def test_variable_width_scratch(device: str) -> None:
         )
         assert actual is out
         assert pointers == [
-            group.dynamics.terms.ptr for group in scratch.groups.values()
+            group.dynamics_workspace.terms.ptr for group in scratch.groups.values()
         ]
         for model in runtime.groups:
             np.testing.assert_allclose(actual[model].numpy(), 1, atol=1e-6)

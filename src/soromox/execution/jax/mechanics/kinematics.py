@@ -26,25 +26,30 @@ def _planar_increments(xi: Array) -> tuple[Array, Array]:
 
 
 def eval_relative_motion(
-    plan: traversal.Traversal, params: Array, q: Array, coordinates: Array
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
+    q: Array,
+    reference_abscissas: Array,
 ) -> tuple[Array, Array]:
     """Evaluate independent local increments before traversing the tree.
 
     Args:
-        plan: Resolved steps and target indices.
-        params: Physical fields in one world.
+        motion_traversal: Resolved steps and target indices.
+        packed_params: Physical fields in one world.
         q: One configuration.
-        coordinates: Endpoints for the world.
+        reference_abscissas: Endpoints for the world.
 
     Returns:
         Parent relative poses in traversal order and a scalar validity flag.
     """
-    steps = jnp.asarray(plan.steps, dtype=q.dtype)
+    steps = jnp.asarray(motion_traversal.steps, dtype=q.dtype)
     fixed = steps[:, traversal.POSE : traversal.COEFFICIENT_START].reshape(-1, 4, 4)
-    free = q.shape[0] != len(plan.strain_basis.components)
-    values = q[1:] if free else q
-    links, valid = eval_link_motion(plan, steps, params, values, coordinates)
-    groups = plan.motion_groups
+    uses_quaternion_base = q.shape[0] != len(motion_traversal.strain_basis.components)
+    values = q[1:] if uses_quaternion_base else q
+    links, valid = eval_link_motion(
+        motion_traversal, steps, packed_params, values, reference_abscissas
+    )
+    groups = motion_traversal.motion_groups
     # Keep the local exponentials compact through differentiation. Only
     # the final poses need to be in parent order for tree propagation.
     parts = [fixed[groups.fixed]]
@@ -56,11 +61,11 @@ def eval_relative_motion(
         else:
             parts.append(jax.vmap(se3.exp)(xi))
     if len(groups.joints):
-        joint = eval_joint_motion(steps[groups.joints], params, values)
+        joint = eval_joint_motion(steps[groups.joints], packed_params, values)
         parts.append(jax.vmap(se3.exp)(joint))
     increments = jnp.concatenate(parts)[groups.order]
-    for i in range(1, min(len(plan.steps), 3)):
-        kind = plan.steps[i, traversal.KIND]
+    for i in range(1, min(len(motion_traversal.steps), 3)):
+        kind = motion_traversal.steps[i, traversal.KIND]
         if kind == traversal.FREE:
             valid &= jnp.linalg.norm(q[:4]) > 0
             increments = (
@@ -75,21 +80,26 @@ def eval_relative_motion(
 
 
 def eval_node_motion(
-    plan: traversal.Traversal, params: Array, q: Array, coordinates: Array
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
+    q: Array,
+    reference_abscissas: Array,
 ) -> tuple[Array, Array]:
     """Compose relative increments in parent order.
 
     Args:
-        plan: Resolved steps and target indices.
-        params: Physical fields in one world.
+        motion_traversal: Resolved steps and target indices.
+        packed_params: Physical fields in one world.
         q: One configuration.
-        coordinates: Endpoints for the world.
+        reference_abscissas: Endpoints for the world.
 
     Returns:
         Homogeneous poses in traversal order and a scalar validity flag.
     """
-    increments, valid = eval_relative_motion(plan, params, q, coordinates)
-    parents = jnp.asarray(plan.steps[:, traversal.PARENT], dtype=int)
+    increments, valid = eval_relative_motion(
+        motion_traversal, packed_params, q, reference_abscissas
+    )
+    parents = jnp.asarray(motion_traversal.steps[:, traversal.PARENT], dtype=int)
 
     def compose(index: int, poses: Array) -> Array:
         """Propagate an increment from its parent.
@@ -108,21 +118,26 @@ def eval_node_motion(
 
 
 def eval_frame_motion(
-    plan: traversal.Traversal, params: Array, q: Array, coordinates: Array
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
+    q: Array,
+    reference_abscissas: Array,
 ) -> tuple[Array, Array]:
     """Select the requested frames from the tree traversal.
 
     Args:
-        plan: Resolved steps and target indices.
-        params: Physical fields in one world.
+        motion_traversal: Resolved steps and target indices.
+        packed_params: Physical fields in one world.
         q: One configuration.
-        coordinates: Material coordinates in this world.
+        reference_abscissas: Reference abscissas in this world.
 
     Returns:
         Homogeneous poses in site order and a scalar validity flag.
     """
-    poses, valid = eval_node_motion(plan, params, q, coordinates)
-    return poses[jnp.asarray(plan.targets)], valid
+    poses, valid = eval_node_motion(
+        motion_traversal, packed_params, q, reference_abscissas
+    )
+    return poses[jnp.asarray(motion_traversal.targets)], valid
 
 
 def point_jacobians(poses: Array, derivatives: Array) -> Array:
@@ -144,19 +159,19 @@ def point_jacobians(poses: Array, derivatives: Array) -> Array:
 
 
 def sample_frames(
-    plan: traversal.Traversal,
-    params: Array,
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
     q: Array,
-    coordinates: Array,
+    reference_abscissas: Array,
     jacobian: bool,
 ) -> tuple[Array, Array]:
     """Evaluate one world of the kinematic query.
 
     Args:
-        plan: Shared traversal.
-        params: Physical values.
+        motion_traversal: Shared traversal.
+        packed_params: Physical values.
         q: Configuration.
-        coordinates: Frame coordinates.
+        reference_abscissas: Frame coordinates.
         jacobian: Request velocity maps instead of poses.
 
     Returns:
@@ -172,14 +187,18 @@ def sample_frames(
         Returns:
             Pose values with auxiliary transforms and validity.
         """
-        result = eval_frame_motion(plan, params, configuration, coordinates)
+        result = eval_frame_motion(
+            motion_traversal, packed_params, configuration, reference_abscissas
+        )
         return result[0], result
 
     if jacobian:
         derivatives, (values, valid) = jax.jacfwd(poses, has_aux=True)(q)
         values = point_jacobians(values, derivatives)
-        if q.shape[0] != len(plan.strain_basis.components):
+        if q.shape[0] != len(motion_traversal.strain_basis.components):
             values = values @ configuration_rate_matrix(q)
     else:
-        values, valid = eval_frame_motion(plan, params, q, coordinates)
-    return values.reshape((*plan.sample_shape, *values.shape[1:])), valid
+        values, valid = eval_frame_motion(
+            motion_traversal, packed_params, q, reference_abscissas
+        )
+    return values.reshape((*motion_traversal.sample_shape, *values.shape[1:])), valid

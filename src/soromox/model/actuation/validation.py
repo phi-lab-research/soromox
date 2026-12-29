@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from ..frames import Frame
 from ..specs import JointSpec, LinkSpec
-from .passive import JointImpedance
+from .passive import CoordinateImpedance
 from .transmissions import FixedTransmission, JointEffort
 from .transmissions.routing.route import (
     BranchedRoute,
@@ -70,10 +70,10 @@ def validate_loads(
         raise ValueError("A load may occur only once")
     targets = [t for drive in spec.actuators for t in drive.transmissions]
     for element in spec.passive_elements:
-        if isinstance(element, JointImpedance):
-            if not joints.issuperset(element.joints):
+        if isinstance(element, CoordinateImpedance):
+            if not joints.issuperset(element.coordinates):
                 raise ValueError("Impedance joint is outside this model")
-            for i, joint in enumerate(element.joints):
+            for i, joint in enumerate(element.coordinates):
                 for key in ("stiffness", "damping"):
                     if getattr(joint, key) and getattr(element, key)[i][i]:
                         raise ValueError(f"Duplicate {key} on joint {joint.name!r}")

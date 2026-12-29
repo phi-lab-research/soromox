@@ -157,9 +157,9 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     graph = sm.ModelSpec(spec.root, root_joint=shoulder).attach(
         spec.links[1], parent=spec.root.tip, joint=elbow
     )
-    springs = sm.JointImpedance(
+    springs = sm.CoordinateImpedance(
         "coupled",
-        joints=(elbow, shoulder),
+        coordinates=(elbow, shoulder),
         rest=rest,
         stiffness=stiffness,
         damping=damping,

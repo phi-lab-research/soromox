@@ -38,8 +38,10 @@ def record(
             an actuator has command or effort limits.
     """
 
+    integrator = binding.operation.__self__ if binding.name == "step" else None
+
     def implicit_solve(
-        plan: layout.Dynamics,
+        dynamics_layout: layout.DynamicsLayout,
         packed_params: np.ndarray,
         q: np.ndarray,
         v: np.ndarray,
@@ -48,7 +50,7 @@ def record(
         """Hold the primal acceleration fixed when differentiating the residual.
 
         Args:
-            plan: Serial mass and motion layout.
+            dynamics_layout: Mass and motion layout.
             packed_params: Symbolic physical parameters.
             q: Trial configuration.
             v: Trial generalized velocities.
@@ -60,7 +62,15 @@ def record(
         stage = stages[len(boundaries)]
         fixed = graph.input(stage.acceleration)
         residual = force - record_recursive_dynamics(
-            graph, plan, packed_params, q, v, fixed
+            graph,
+            dynamics_layout,
+            packed_params,
+            q,
+            v,
+            fixed,
+            dt=integrator.dt
+            if integrator and integrator.uses_implicit_passive_forces
+            else 0.0,
         )
         slots = [graph.scalar(x).index for x in residual]
         acceleration = graph.input(stage.acceleration)
@@ -72,6 +82,6 @@ def record(
         graph,
         binding.name,
         values,
-        integrator=binding.operation.__self__ if binding.name == "step" else None,
+        integrator=integrator,
         implicit_solve=implicit_solve if stages else None,
     )

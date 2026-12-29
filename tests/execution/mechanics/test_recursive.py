@@ -37,7 +37,7 @@ def test_cell_partition() -> None:
     """Keep quadrature refinement independent of strain and joint blocks."""
     for intervals in (1, 4):
         schedule = elimination_schedule(
-            layout.dynamics(serial_model(intervals), 2).path
+            layout.build_dynamics_layout(serial_model(intervals), 2).motion_traversal
         )
         assert (schedule.blocks[:, 1] - schedule.blocks[:, 0]).tolist() == [
             1,
@@ -48,13 +48,15 @@ def test_cell_partition() -> None:
         ]
         assert schedule.width == 4
     # The metric mounting point can cross a cell boundary after a length edit.
-    merged = elimination_schedule(layout.dynamics(floating_rod_with_payload(), 2).path)
+    merged = elimination_schedule(
+        layout.build_dynamics_layout(floating_rod_with_payload(), 2).motion_traversal
+    )
     assert merged.blocks[:, :2].tolist() == [[0, 6], [6, 18]]
 
 
 def test_interior_fork_sources() -> None:
     """Both children contribute to one shared node inside the trunk."""
-    path = layout.dynamics(mixed_tree(), 2).path
+    path = layout.build_dynamics_layout(mixed_tree(), 2).motion_traversal
     schedule = elimination_schedule(path)
     assert schedule.blocks[:, 2].tolist() == [-1, 0, 0]
     _, _, _, _, begin, end = schedule.blocks[0]

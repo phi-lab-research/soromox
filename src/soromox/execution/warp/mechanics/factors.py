@@ -6,14 +6,15 @@ from typing import Any
 import warp as wp
 
 from .. import commands as submit
-from .dense import solve_dense_inertia_kernel
-from .recursive import RecursiveFactors, solve_recursive_inertia_kernel
-from .workspace import _Buffers
+from .coordinate_impedance import retain_impedance_factors, solve_impedance_load_kernel
+from .dense import solve_dense_load_kernel
+from .recursive import RecursiveFactors, solve_recursive_load_kernel
+from .workspace import _MechanicsBuffers
 
 
 @dataclass(frozen=True)
-class InertiaFactors:
-    """Store a dense or recursive inertia solve for additional loads.
+class DynamicsFactors:
+    """Store a dense or recursive dynamics solve for additional loads.
 
     Attributes:
         kernel: Native solve for the selected dynamics method.
@@ -24,7 +25,7 @@ class InertiaFactors:
     operands: tuple[Any, ...]
 
     @classmethod
-    def capture(cls, group: _Buffers) -> "InertiaFactors":
+    def capture(cls, group: _MechanicsBuffers) -> "DynamicsFactors":
         """Detach a completed solve from its temporary storage.
 
         Args:
@@ -34,25 +35,32 @@ class InertiaFactors:
             Factors that remain valid after reuse of the primal workspace.
         """
         if group.factors is None:
-            kernel = solve_dense_inertia_kernel
-            operands = [wp.clone(group.dynamics.terms)]
+            kernel = solve_dense_load_kernel
+            operands = [wp.clone(group.dynamics_workspace.terms)]
         else:
             # A later primal can reuse the workspace while this record is live.
             saved = RecursiveFactors()
-            saved.blocks = group.factors.blocks
-            saved.sources = group.factors.sources
-            saved.diagonal = wp.clone(group.factors.diagonal)
-            saved.coupling = wp.clone(group.factors.coupling)
-            saved.load = wp.empty_like(group.factors.load)
-            kernel = solve_recursive_inertia_kernel
-            operands = [saved, wp.clone(group.path.columns)]
+            saved.elimination_blocks = group.factors.elimination_blocks
+            saved.block_sources = group.factors.block_sources
+            saved.local_ldl_factors = wp.clone(group.factors.local_ldl_factors)
+            saved.inertia_coupling_columns = wp.clone(
+                group.factors.inertia_coupling_columns
+            )
+            saved.boundary_vectors = wp.empty_like(group.factors.boundary_vectors)
+            kernel = solve_recursive_load_kernel
+            operands = [saved, wp.clone(group.motion_workspace.motion_columns)]
+            if group.impedance_workspace is not None:
+                kernel = solve_impedance_load_kernel
+                operands.append(
+                    retain_impedance_factors(group.impedance_workspace.factors)
+                )
         return cls(kernel, tuple(operands))
 
-    def solve(self, seed: wp.array, result: wp.array) -> None:
-        """Apply the inverse inertia without repeating elimination.
+    def solve(self, generalized_load: wp.array, result: wp.array) -> None:
+        """Apply the inverse effective inertia without repeating elimination.
 
         Args:
-            seed: Shared or per-world generalized forces.
+            generalized_load: Shared or per-world generalized forces.
             result: Independent double precision storage for each world.
 
         Returns:
@@ -61,7 +69,7 @@ class InertiaFactors:
         submit.launch(
             self.kernel,
             result.shape[0],
-            inputs=[*self.operands, seed],
+            inputs=[*self.operands, generalized_load],
             outputs=[result],
             device=result.device,
         )
@@ -77,10 +85,10 @@ class ForwardDynamicsStage:
     """
 
     acceleration: wp.array
-    factors: InertiaFactors
+    factors: DynamicsFactors
 
     @classmethod
-    def capture(cls, group: _Buffers) -> "ForwardDynamicsStage":
+    def capture(cls, group: _MechanicsBuffers) -> "ForwardDynamicsStage":
         """Copy one forward dynamics stage before its workspace is reused.
 
         Args:
@@ -89,4 +97,4 @@ class ForwardDynamicsStage:
         Returns:
             Private acceleration and factors in double precision.
         """
-        return cls(wp.clone(group.result), InertiaFactors.capture(group))
+        return cls(wp.clone(group.result), DynamicsFactors.capture(group))

@@ -11,7 +11,7 @@ from ...integration import Continuation, Rollout
 from ...status import OPERATION_IDS
 from .. import commands as submit
 from .. import groups
-from ..mechanics.workspace import Workspace, runtime_workspace
+from ..mechanics.workspace import Workspace, allocate_step_workspace
 from ..status import WarpStatus
 
 
@@ -21,7 +21,7 @@ class _Stage:
 
     Args:
         status: World diagnostics for this stage.
-        codes: Per-world failure codes.
+        validation_codes: Per-world failure codes.
         acceleration: Native acceleration rows, grouped by model when needed.
         workspace: Private mechanical scratch for the stage.
         projection: Reusable actuation buffers by model.
@@ -29,7 +29,7 @@ class _Stage:
     """
 
     status: WarpStatus
-    codes: wp.array
+    validation_codes: wp.array
     acceleration: wp.array | dict
     workspace: Workspace
     projection: dict = field(default_factory=dict)
@@ -91,7 +91,7 @@ def _commit_kernel(
     out_v: wp.array2d[Any],
     out_actuator_state: wp.array2d[Any],
     out_time: wp.array2d[Any],
-    codes: wp.array[int],
+    validation_codes: wp.array[int],
 ) -> None:
     """Check the complete proposal and commit one world atomically.
 
@@ -110,7 +110,7 @@ def _commit_kernel(
         out_v: Next velocity.
         out_actuator_state: Next actuator values.
         out_time: Next clock.
-        codes: Validation results in global order.
+        validation_codes: Validation results in global order.
     """
     row = wp.tid()
     world = world_ids[row]
@@ -120,7 +120,7 @@ def _commit_kernel(
         and _finite_row(trial_actuator_state, row)
         and _finite_row(trial_time, row)
     )
-    codes[world] = wp.where(valid, 0, 1)
+    validation_codes[world] = wp.where(valid, 0, 1)
     if valid and status_codes[world] == 0:
         _copy_row(trial_q, out_q, row)
         _copy_row(trial_v, out_v, row)
@@ -147,31 +147,31 @@ def _save_kernel(x: wp.array2d[Any], slot: int, history: wp.array3d[Any]):
 
 
 @wp.kernel
-def _valid_kernel(codes: wp.array[int], valid: wp.array[bool]):
+def _valid_kernel(validation_codes: wp.array[int], valid: wp.array[bool]):
     """Mark successful endpoints.
 
     Args:
-        codes: Status of each world.
+        validation_codes: Status of each world.
         valid: Continuation mask.
     """
     w = wp.tid()
-    valid[w] = codes[w] == 0
+    valid[w] = validation_codes[w] == 0
 
 
 @wp.kernel
 def _resume_kernel(
-    valid: wp.array[bool], world_ids: wp.array[int], codes: wp.array[int]
+    valid: wp.array[bool], world_ids: wp.array[int], validation_codes: wp.array[int]
 ) -> None:
     """Validate restart eligibility.
 
     Args:
         valid: Checkpoint mask in global order.
         world_ids: Global world index for each local row.
-        codes: World status.
+        validation_codes: World status.
     """
     w = wp.tid()
     if not valid[world_ids[w]]:
-        codes[w] = 1
+        validation_codes[w] = 1
 
 
 def commit(state, proposal, status, out, *, scratch=None):
@@ -199,7 +199,11 @@ def commit(state, proposal, status, out, *, scratch=None):
         if dest.shape != x.shape or (x.size and dest.ptr in used):
             raise ValueError("Expected independent state output")
         used.add(dest.ptr)
-    codes = wp.empty_like(status.code) if scratch is None else scratch.stages[0].codes
+    validation_codes = (
+        wp.empty_like(status.code)
+        if scratch is None
+        else scratch.stages[0].validation_codes
+    )
     for model, ids in run.groups.items():
         rows = (
             wp.array(ids, dtype=int, device=run.device)
@@ -215,29 +219,29 @@ def commit(state, proposal, status, out, *, scratch=None):
             _commit_kernel,
             len(ids),
             inputs=[rows, status.code, *fields[:8]],
-            outputs=[*fields[8:], codes],
+            outputs=[*fields[8:], validation_codes],
             device=run.device,
         )
-    status.record(codes, OPERATION_IDS["fixed_step"])
+    status.record(validation_codes, OPERATION_IDS["fixed_step"])
     return out, status
 
 
 def allocate_step_storage(
-    owner: Any, state: State, status: WarpStatus, codes: wp.array
+    integrator: Any, state: State, status: WarpStatus, validation_codes: wp.array
 ) -> _StepStorage:
     """Allocate one set of trial and stage buffers for sequential launches.
 
     Args:
-        owner: Fixed integrator.
+        integrator: Fixed integrator.
         state: State layout.
         status: Sticky diagnostics.
-        codes: Temporary validation results.
+        validation_codes: Temporary validation results.
 
     Returns:
         Private integration scratch with shared mechanical workspace.
     """
-    run = owner.runtime
-    workspace = runtime_workspace(run, "forward_dynamics")
+    run = integrator.runtime
+    workspace = allocate_step_workspace(integrator)
 
     def empty_state() -> State:
         """Allocate independent state fields.
@@ -256,14 +260,14 @@ def allocate_step_storage(
         outputs = {m: wp.empty_like(state[m].v) for m in run.groups}
         return _Stage(
             status,
-            codes,
+            validation_codes,
             next(iter(outputs.values())) if len(outputs) == 1 else outputs,
             workspace,
         )
 
     return _StepStorage(
-        tuple(stage() for _ in range(owner.operator.rate_count)),
-        tuple(empty_state() for _ in range(owner.operator.trial_count)),
+        tuple(stage() for _ in range(integrator.operator.rate_count)),
+        tuple(empty_state() for _ in range(integrator.operator.trial_count)),
         {
             m: wp.array(rows, dtype=int, device=run.device)
             for m, rows in run.groups.items()
@@ -275,26 +279,28 @@ class _PreparedRollout:
     """Keep two alternating steps and a single history layout per integrator."""
 
     def __init__(
-        self, owner: Any, params: Parameters, state: State, control: Control | None
+        self, integrator: Any, params: Parameters, state: State, control: Control | None
     ) -> None:
         """Bind a bounded number of commands regardless of rollout length.
 
         Args:
-            owner: Fixed integrator owning this execution layout.
+            integrator: Fixed integrator owning this execution layout.
             params: Initial parameter views.
             state: Input field layout.
             control: Optional held command views.
         """
-        run = owner.runtime
+        run = integrator.runtime
         self.tables = submit.FieldTables()
         self.status = run.status()
-        self.codes = wp.empty_like(self.status.code)
-        self.scratch = allocate_step_storage(owner, state, self.status, self.codes)
+        self.validation_codes = wp.empty_like(self.status.code)
+        self.scratch = allocate_step_storage(
+            integrator, state, self.status, self.validation_codes
+        )
         self.states = (run.allocate_state(), run.allocate_state())
         self.steps = []
         for index, source in enumerate(self.states):
             with submit.prepare(self.tables) as calls:
-                owner._advance(
+                integrator._advance(
                     params,
                     source,
                     control,
@@ -367,29 +373,29 @@ class _PreparedRollout:
                 wp.copy(target, source)
         self.status.clear()
         if valid is not None:
-            self.codes.zero_()
+            self.validation_codes.zero_()
             wp.launch(
                 _resume_kernel,
-                self.codes.size,
-                inputs=[valid, self.status.world_id, self.codes],
+                self.validation_codes.size,
+                inputs=[valid, self.status.world_id, self.validation_codes],
                 device=valid.device,
             )
-            self.status.record(self.codes, OPERATION_IDS["fixed_step"])
+            self.status.record(self.validation_codes, OPERATION_IDS["fixed_step"])
 
     def execute(
-        self, owner: Any, count: int, ids: tuple[int, ...]
+        self, integrator: Any, count: int, ids: tuple[int, ...]
     ) -> tuple[State, State]:
         """Advance to each sample and then to the requested endpoint.
 
         Args:
-            owner: Integrator for this execution layout.
+            integrator: Integrator for this execution layout.
             count: Total number of steps.
             ids: Increasing sample indices including any initial sample.
 
         Returns:
             Independent saved samples and endpoint state for this layout.
         """
-        run = owner.runtime
+        run = integrator.runtime
         self.bind_history(len(ids))
         step = 0
         for slot, stop in enumerate((*ids, count)):
@@ -409,7 +415,7 @@ class _PreparedRollout:
 
 
 def _grouped_rollout(
-    owner: Any,
+    integrator: Any,
     params: Parameters,
     state: State,
     control: Control | None,
@@ -420,7 +426,7 @@ def _grouped_rollout(
     """Pack once per layout and restore model views after the final step.
 
     Args:
-        owner: Integrator for the original world order.
+        integrator: Integrator for the original world order.
         params: Physical parameters by model.
         state: Initial state or continuation.
         control: Optional held commands by model.
@@ -432,7 +438,7 @@ def _grouped_rollout(
         Saved samples and endpoint state indexed by the original models.
     """
     histories, endpoints = {}, {}
-    for group, local in owner._scratch.layouts:
+    for group, local in integrator._scratch.layouts:
         packed_params = group.pack(params, reuse=True)
         packed_state = group.pack(state, reuse=True)
         packed_control = (
@@ -447,14 +453,16 @@ def _grouped_rollout(
         history, endpoint = prepared.execute(local, count, ids)
         histories.update(groups.split(group, history))
         endpoints.update(groups.split(group, endpoint))
-        groups.transfer_status(prepared.status, owner._scratch.status, gather=False)
-    return groups.combine(owner.runtime, histories), groups.combine(
-        owner.runtime, endpoints
+        groups.transfer_status(
+            prepared.status, integrator._scratch.status, gather=False
+        )
+    return groups.combine(integrator.runtime, histories), groups.combine(
+        integrator.runtime, endpoints
     )
 
 
 def rollout(
-    owner: Any,
+    integrator: Any,
     params: Parameters,
     state: State,
     control: Control | None,
@@ -465,7 +473,7 @@ def rollout(
     """Reuse typed launches for one integrator on its current thread and stream.
 
     Args:
-        owner: Bound integrator.
+        integrator: Bound integrator.
         params: Physical parameters.
         state: Initial state.
         control: Constant command.
@@ -476,7 +484,7 @@ def rollout(
     Returns:
         History, continuation and status with independent storage.
     """
-    run = owner.runtime
+    run = integrator.runtime
     for data, cls in ((params, Parameters), (state, State), (control, Control)):
         if data is None and cls is Control:
             continue
@@ -492,18 +500,19 @@ def rollout(
         raise ValueError(
             "Expected one continuation flag per world on the runtime device"
         )
-    cache = owner._scratch
+    cache = integrator._scratch
     stream = wp.get_stream(run.device) if run.device.is_cuda else None
     key = (stream, control is not None)
     if getattr(cache, "key", None) != key:
         if groups.can_group(run):
             cache.layouts = [
-                (g, replace(owner, runtime=g.runtime)) for g in groups.partition(run)
+                (g, replace(integrator, runtime=g.runtime))
+                for g in groups.partition(run)
             ]
             cache.status = run.status()
         else:
             cache.layouts = ()
-            cache.rollout = _PreparedRollout(owner, params, state, control)
+            cache.rollout = _PreparedRollout(integrator, params, state, control)
             cache.status = cache.rollout.status
         cache.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
         cache.finish = wp.launch(
@@ -516,11 +525,11 @@ def rollout(
         cache.key = key
     if cache.layouts:
         samples, last = _grouped_rollout(
-            owner, params, state, control, count, ids, valid
+            integrator, params, state, control, count, ids, valid
         )
     else:
         cache.rollout.reset(params, state, control, valid)
-        samples, last = cache.rollout.execute(owner, count, ids)
+        samples, last = cache.rollout.execute(integrator, count, ids)
     cache.finish.launch()
     times = {
         m: samples._leaves[m, None, "time"].reshape((len(rows), len(ids)))
@@ -542,5 +551,5 @@ def rollout(
     return Rollout(
         next(iter(times.values())) if len(times) == 1 else times,
         samples,
-        Continuation(owner, last, wp.clone(cache.valid)),
+        Continuation(integrator, last, wp.clone(cache.valid)),
     ), status
