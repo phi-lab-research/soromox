@@ -106,7 +106,7 @@ class ModelSpec:
         closures: Additional point or weld constraints.
         inertias: Rigid masses attached to links or outer joint anchors.
         actuators: Drives in command, memory and effort channel order.
-        passive_elements: Coupled joint and cable loads without commands.
+        passive_elements: Coordinate impedance and cable loads without commands.
         gravity: Uniform acceleration in world axes [m/s²], shape (3,).
 
     Raises:
@@ -129,7 +129,7 @@ class ModelSpec:
     actuators: tuple[ActuatorSpec, ...] = ()
     """Ordered drives, including any shared state within each actuator model."""
     passive_elements: tuple[PassiveElement, ...] = ()
-    """Passive contributions in addition to individual joint properties."""
+    """Passive loads added to joint properties and intrinsic link elasticity."""
     gravity: Vector3 = (0.0, 0.0, -9.81)
     """World acceleration [m/s²], ordered x, y, z."""
 
@@ -280,7 +280,7 @@ class ModelSpec:
         """Replace the complete sequence of additional passive loads.
 
         Args:
-            *elements: Joint impedance or elastic cable declarations. Omit to clear.
+            *elements: Coordinate impedance or elastic cable declarations. Omit to clear.
 
         Returns:
             A new graph retaining its drives and individual joint properties.
@@ -329,6 +329,7 @@ class ModelSpec:
         Raises:
             TypeError: If a spatial discretization has the wrong type.
             ValueError: If the mapping does not exactly cover the rods, a
-                basis violates a strain plane or the quadrature is insufficient.
+                basis violates a strain plane, an impedance target is unavailable
+                or the quadrature is insufficient.
         """
         return Model(self, spatial_discretization=spatial_discretization)

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, cast, overload
 
 from .. import execution
 from .actuation.actuators import ActuatorSpec
-from .layout import JointLayout, LinkLayout, resolve_layout
+from .layout import JointLayout, LinkLayout, resolve_impedance_indices, resolve_layout
 from .parameter_refs import ModelParameters
 from .selection import ActuatorSelection, Chain, CoordinateSelection
 from .spatial_discretization import GVS
@@ -16,6 +16,7 @@ from .specs import InertiaSpec, JointSpec, LinkSpec
 from .views import Actuator, Entity, Handle, Inertia, Joint, Link, _Spec
 
 if TYPE_CHECKING:
+    from .actuation.passive import CoordinateImpedance
     from .graph import ModelSpec
 
 
@@ -36,6 +37,7 @@ class Model:
 
     _layout_signature: tuple | None = field(init=False, repr=False)
     _indices: dict[_Spec, int] = field(repr=False)
+    _impedance_indices: dict[CoordinateImpedance, tuple[int, ...]] = field(repr=False)
     _command_slices: tuple[slice, ...] = field(repr=False)
     _state_slices: tuple[slice, ...] = field(repr=False)
 
@@ -54,13 +56,17 @@ class Model:
 
         Raises:
             TypeError: If a spatial discretization has the wrong type.
-            ValueError: If targets, strain support or integration rules are invalid.
+            ValueError: If strain support, impedance targets or integration rules are invalid.
         """
         object.__setattr__(self, "_layout_signature", None)
         object.__setattr__(self, "spec", spec)
         links, joints = resolve_layout(spec, spatial_discretization)
         object.__setattr__(self, "link_layouts", links)
         object.__setattr__(self, "joint_layouts", joints)
+
+        object.__setattr__(
+            self, "_impedance_indices", resolve_impedance_indices(spec, links, joints)
+        )
 
         # Link and joint declaration order can differ from traversal order.
         indices: dict[_Spec, int] = {layout.link: i for i, layout in enumerate(links)}

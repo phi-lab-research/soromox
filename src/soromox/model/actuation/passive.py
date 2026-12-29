@@ -7,9 +7,8 @@ from dataclasses import KW_ONLY, dataclass
 import numpy as np
 
 from .._validation import _as_vector, _finite, _positive_scalar
-from ..specs import JointSpec
+from ..specs import Coordinate
 from .transmissions import Tendon
-from .transmissions.joint import _scalar_joints
 
 _Matrix = tuple[tuple[float, ...], ...]
 
@@ -18,7 +17,7 @@ def _matrix(values: _Matrix, size: int, name: str) -> _Matrix:
     """Validate a passive coupling matrix.
 
     Args:
-        values: Coefficients in declared joint order.
+        values: Coefficients in declared coordinate order.
         size: Number of scalar targets.
         name: Matrix name for diagnostics.
 
@@ -42,28 +41,30 @@ def _matrix(values: _Matrix, size: int, name: str) -> _Matrix:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CoordinateImpedance:
-    """Apply linear spring and damping forces to scalar joint coordinates.
+    """Apply linear spring and damping forces to joint and strain coordinates.
 
-    The material and cross section determine link elasticity.
+    The element adds to the material elasticity of each link. The basis
+    determines the units of its strain coefficients. A free or planar
+    base pose cannot be selected.
 
     Args:
         name: Passive element name.
-        coordinates: Scalar joints in matrix row and column order.
-        rest: Unloaded positions [rad or m], shape (n,).
+        coordinates: Selectors from JointSpec.coordinate or LinkSpec.strain_coordinate in matrix order.
+        rest: Unloaded values in the selected coordinate units, shape (n,).
         stiffness: Passive matrix [row effort per column position], shape (n, n).
         damping: Passive matrix [row effort per column velocity], shape (n, n).
 
     Raises:
-        ValueError: If targets repeat or coefficients are invalid.
+        ValueError: If targets are invalid, repeat or have invalid coefficients.
     """
 
     name: str
     """Element name for diagnostics."""
     _: KW_ONLY
-    coordinates: tuple[JointSpec, ...]
+    coordinates: tuple[Coordinate, ...]
     """Ordered scalar coordinates."""
     rest: tuple[float, ...]
-    """Unloaded joint positions [rad or m]."""
+    """Unloaded values in coordinate order."""
     stiffness: _Matrix
     """Symmetric positive semidefinite stiffness."""
     damping: _Matrix
@@ -71,11 +72,21 @@ class CoordinateImpedance:
 
     def __post_init__(self) -> None:
         """Freeze the ordered coordinates, rest vector and coupling matrices."""
-        joints = _scalar_joints(self.coordinates)
-        object.__setattr__(self, "coordinates", joints)
-        object.__setattr__(self, "rest", _as_vector(self.rest, len(joints), "rest"))
+        coordinates = tuple(self.coordinates)
+        if (
+            not coordinates
+            or any(not isinstance(target, Coordinate) for target in coordinates)
+            or len(set(coordinates)) != len(coordinates)
+        ):
+            raise ValueError("Expected distinct scalar coordinates")
+        object.__setattr__(self, "coordinates", coordinates)
+        object.__setattr__(
+            self, "rest", _as_vector(self.rest, len(coordinates), "rest")
+        )
         for key in ("stiffness", "damping"):
-            object.__setattr__(self, key, _matrix(getattr(self, key), len(joints), key))
+            object.__setattr__(
+                self, key, _matrix(getattr(self, key), len(coordinates), key)
+            )
 
 
 @dataclass(frozen=True, slots=True, eq=False)

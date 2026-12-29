@@ -218,10 +218,13 @@ def eval_armature_and_passive_terms(
     indices, axes, fields = dynamics_layout.scalar_joint_offsets.T
     axis = packed_params[axes[:, None] + np.arange(3)]
     valid = jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
-    impedance = jnp.asarray(dynamics_layout.coordinate_impedance, dtype=q.dtype)
-    passive_force = (
-        passive_force + impedance[:, 1:] @ jnp.concatenate((q, v)) - impedance[:, 0]
-    )
+    impedance = dynamics_layout.coordinate_impedance
+    if len(impedance.pairs):
+        rows, columns = impedance.pairs.T
+        stiffness, damping = jnp.asarray(impedance.coefficients, dtype=q.dtype).T
+        loads = stiffness * q[columns] + damping * v[columns]
+        passive_force = passive_force.at[rows].add(loads, indices_are_sorted=True)
+        passive_force -= jnp.asarray(impedance.preload, dtype=q.dtype)
     passive_force = passive_force.at[indices].add(
         packed_params[fields + layout.STIFFNESS]
         * (q[indices] - packed_params[fields + layout.REST])
@@ -383,11 +386,9 @@ def assemble(
         energy = jnp.zeros((), dtype=v.dtype)
         if "elastic" in components:
             indices, _, fields = dynamics_layout.scalar_joint_offsets.T
-            coordinate_impedance = jnp.asarray(
-                dynamics_layout.coordinate_impedance, dtype=q.dtype
-            )
-            joint_preload = (
-                coordinate_impedance[:, 0]
+            impedance = dynamics_layout.coordinate_impedance
+            coordinate_preload = (
+                jnp.asarray(impedance.preload, dtype=q.dtype)
                 .at[indices]
                 .add(
                     packed_params[fields + layout.STIFFNESS]
@@ -402,12 +403,18 @@ def assemble(
                     * packed_params[fields + layout.REST] ** 2
                 )
             )
-            damping_force = coordinate_impedance[:, 1 + v.size :] @ v
+            damping_force = jnp.zeros_like(v)
+            if len(impedance.pairs):
+                rows, columns = impedance.pairs.T
+                damping = jnp.asarray(impedance.coefficients[:, 1], dtype=v.dtype)
+                damping_force = damping_force.at[rows].add(
+                    damping * v[columns], indices_are_sorted=True
+                )
             damping_force = damping_force.at[indices].add(
                 packed_params[fields + layout.DAMPING] * v[indices]
             )
             energy += (
-                0.5 * q @ (passive_force - damping_force - joint_preload)
+                0.5 * q @ (passive_force - damping_force - coordinate_preload)
                 + elastic_energy_offset
             )
         if "kinetic" in components:

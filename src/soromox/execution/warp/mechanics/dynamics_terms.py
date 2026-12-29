@@ -212,14 +212,17 @@ def evaluate_dynamics_term_kernel(
             if norm == zero:
                 valid = False
         if dynamics_workspace.compute_stiffness or operation_id == _DAMPING:
-            start = int(1)
+            coefficient = int(0)
             if operation_id == _DAMPING:
-                start += num_dofs
+                coefficient = 1
+            # Clear the armature diagonal before assembling K or D.
             for j in range(num_dofs):
-                for k in range(num_dofs):
-                    dynamics_workspace.terms[world, j * num_dofs + k] = (
-                        dynamics_workspace.coordinate_impedance[j, start + k]
-                    )
+                dynamics_workspace.terms[world, j * num_dofs + j] = zero
+            for entry in range(dynamics_workspace.impedance_entries.shape[0]):
+                pair = dynamics_workspace.impedance_entries[entry]
+                dynamics_workspace.terms[world, pair[0] * num_dofs + pair[1]] = (
+                    dynamics_workspace.impedance_coefficients[entry][coefficient]
+                )
         compute_rigid_inertia = update_cached_params(
             dynamics_workspace, packed_params, world
         )
@@ -292,19 +295,23 @@ def evaluate_dynamics_term_kernel(
             or operation_id == _ELASTIC_FORCE
             or operation_id == _DAMPING_FORCE
         ):
+            for entry in range(dynamics_workspace.impedance_entries.shape[0]):
+                pair = dynamics_workspace.impedance_entries[entry]
+                dynamics_workspace.terms[world, num_dofs * num_dofs + pair[0]] += (
+                    dynamics_workspace.impedance_coefficients[entry][1]
+                    * packed_params[world, speed + pair[1]]
+                )
             for j in range(num_dofs):
                 loss = dynamics_workspace.terms[world, num_dofs * num_dofs + j]
-                for k in range(num_dofs):
-                    loss += (
-                        dynamics_workspace.coordinate_impedance[j, 1 + num_dofs + k]
-                        * packed_params[world, speed + k]
-                    )
                 restoring = dynamics_workspace.terms[world, passive + j] - loss
                 if include_elastic_energy:
+                    preload = zero
+                    if dynamics_workspace.impedance_preload.shape[0] > 0:
+                        preload = dynamics_workspace.impedance_preload[j]
                     energy += (
                         half
                         * packed_params[world, configuration_offset + j]
-                        * (restoring - dynamics_workspace.coordinate_impedance[j, 0])
+                        * (restoring - preload)
                     )
                 elif operation_id == _ELASTIC_FORCE:
                     output[world, j] = type(output[0, 0])(restoring)

@@ -24,7 +24,7 @@ to step, record a trajectory and resume it.
 |---|---|---|
 | Explicit Euler · `smx.ExplicitRungeKutta(stages=(), weights=(1.0,))` | Evaluate all forces at the start of the step. | Use the initial velocity. |
 | Semi-implicit Euler · `smx.SemiImplicitEuler()` | Evaluate all forces at the start of the step. | Use the updated velocity. |
-| Linearly implicit Euler · `smx.LinearlyImplicitEuler()` | Treat linear rod and joint stiffness and joint damping implicitly. Evaluate other forces at the start of the step. | Use the updated velocity. |
+| Linearly implicit Euler · `smx.LinearlyImplicitEuler()` | Treat linear passive stiffness and damping implicitly. Evaluate other forces at the start of the step. | Use the updated velocity. |
 | Classical Runge–Kutta · `smx.RK4()` | Recompute forces and actuator rates at four stages. | Combine the four stage velocities. |
 
 Choose semi-implicit Euler for a single force evaluation when the step
@@ -52,12 +52,6 @@ Semi-implicit and linearly implicit Euler give the same update when
 stiffness and damping are zero. Both retract the configuration by
 \(h v_{n+1}\), including the orientation of a floating base.
 `run.forward_dynamics(params, state, control)` evaluates the instantaneous acceleration.
-
-Both solvers support `CoordinateImpedance` that couples joints, even on
-different branches. The dense solver includes the coupling in the matrix
-above. The recursive solver first solves the tree with local forces, then
-reuses those factors to solve for the coupled joint efforts and update the
-acceleration. Independent joints skip this extra solve.
 
 For a light rod carrying heavy links, small changes in the inertia matrix
 can have a large effect on acceleration. If the result is sensitive to

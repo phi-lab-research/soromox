@@ -41,7 +41,9 @@ class DynamicsWorkspace:
         active_site_indices: Map from projected rows to physical mass sites.
             Empty when both orders agree.
         scalar_joint_offsets: Velocity index, axis offset and passive field offset per scalar joint.
-        coordinate_impedance: Preload, stiffness and damping in generalized velocity order.
+        impedance_entries: Nonzero stiffness or damping pairs in row-major order.
+        impedance_coefficients: Stiffness and damping for each nonzero pair.
+        impedance_preload: Spring preload in generalized velocity order.
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
         supports_planar_inertia: Whether planar projection preserves the complete system inertia.
@@ -65,7 +67,9 @@ class DynamicsWorkspace:
     mass_sites: wp.array2d[wp.float64]
     active_site_indices: wp.array[int]
     scalar_joint_offsets: wp.array2d[int]
-    coordinate_impedance: wp.array2d[wp.float64]
+    impedance_entries: wp.array[wp.vec2i]
+    impedance_coefficients: wp.array[wp.vec2d]
+    impedance_preload: wp.array[wp.float64]
     terms: wp.array2d[wp.float64]
     recursive: bool
     supports_planar_inertia: bool
@@ -109,6 +113,7 @@ def initialize_armature_and_passive_terms(
             or packed_params[world, index + 6] != wp.float64(0.0)
         ):
             valid = False
+    h = dynamics_workspace.dt
     passive = num_dofs * num_dofs + 2 * num_dofs
     if dynamics_workspace.recursive:
         passive = 0
@@ -131,50 +136,51 @@ def initialize_armature_and_passive_terms(
         dynamics_workspace.terms[world, slot] = packed_params[
             world, field + layout.ARMATURE
         ]
-        effort = (
-            packed_params[world, field + layout.STIFFNESS]
-            * (
-                packed_params[world, configuration_offset + index]
-                - packed_params[world, field + layout.REST]
-            )
-            + packed_params[world, field + layout.DAMPING]
-            * packed_params[world, configuration_offset + num_dofs + index]
-            - dynamics_workspace.coordinate_impedance[index, 0]
+        stiffness = packed_params[world, field + layout.STIFFNESS]
+        damping = packed_params[world, field + layout.DAMPING]
+        displacement = (
+            packed_params[world, configuration_offset + index]
+            - packed_params[world, field + layout.REST]
         )
-        for k in range(2 * num_dofs):
-            effort += (
-                dynamics_workspace.coordinate_impedance[index, 1 + k]
-                * packed_params[world, configuration_offset + k]
-            )
-        h = dynamics_workspace.dt
+        rate = packed_params[world, configuration_offset + num_dofs + index]
+        effort = stiffness * displacement + damping * rate
         if h > wp.float64(0.0):
-            stiffness = packed_params[world, field + layout.STIFFNESS]
-            damping = packed_params[world, field + layout.DAMPING]
-            effort += (
-                h
-                * stiffness
-                * packed_params[world, configuration_offset + num_dofs + index]
-            )
+            effort += h * stiffness * rate
             dynamics_workspace.terms[world, slot] += h * (damping + h * stiffness)
-            for k in range(num_dofs):
-                stiffness = dynamics_workspace.coordinate_impedance[index, 1 + k]
-                damping = dynamics_workspace.coordinate_impedance[
-                    index, 1 + num_dofs + k
-                ]
-                effort += (
-                    h
-                    * stiffness
-                    * packed_params[world, configuration_offset + num_dofs + k]
-                )
-                if not dynamics_workspace.recursive:
-                    dynamics_workspace.terms[world, index * num_dofs + k] += h * (
-                        damping + h * stiffness
-                    )
-                elif k == index:
-                    dynamics_workspace.terms[world, slot] += h * (
-                        damping + h * stiffness
-                    )
         dynamics_workspace.terms[world, passive + index] = effort
+
+    # Visit only the nonzero pairs. Each row contributes its preload once.
+    previous_row = int(-1)
+    for entry in range(dynamics_workspace.impedance_entries.shape[0]):
+        pair = dynamics_workspace.impedance_entries[entry]
+        row = pair[0]
+        column = pair[1]
+        coefficients = dynamics_workspace.impedance_coefficients[entry]
+        stiffness = coefficients[0]
+        damping = coefficients[1]
+        position = packed_params[world, configuration_offset + column]
+        rate = packed_params[world, configuration_offset + num_dofs + column]
+        effort = stiffness * position + damping * rate
+        if row != previous_row:
+            effort -= dynamics_workspace.impedance_preload[row]
+            previous_row = row
+        if h > wp.float64(0.0):
+            effort += h * stiffness * rate
+            correction = h * (damping + h * stiffness)
+            if not dynamics_workspace.recursive:
+                dynamics_workspace.terms[world, row * num_dofs + column] += correction
+            elif row == column:
+                dynamics_workspace.terms[world, num_dofs + row] += correction
+            elif column < row:
+                # Use the same lower triangle as the material stiffness.
+                slot = (
+                    2 * num_dofs
+                    + row * dynamics_workspace.max_block_dofs
+                    + row
+                    - column
+                )
+                dynamics_workspace.terms[world, slot] += correction
+        dynamics_workspace.terms[world, passive + row] += effort
     return valid
 
 

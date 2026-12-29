@@ -71,9 +71,12 @@ def validate_loads(
     targets = [t for drive in spec.actuators for t in drive.transmissions]
     for element in spec.passive_elements:
         if isinstance(element, CoordinateImpedance):
-            if not joints.issuperset(element.coordinates):
-                raise ValueError("Impedance joint is outside this model")
-            for i, joint in enumerate(element.coordinates):
+            for i, target in enumerate(element.coordinates):
+                if target.owner not in owners:
+                    raise ValueError("Impedance coordinate is outside this model")
+                if isinstance(target.owner, LinkSpec):
+                    continue
+                joint = target.motion or target.owner
                 for key in ("stiffness", "damping"):
                     if getattr(joint, key) and getattr(element, key)[i][i]:
                         raise ValueError(f"Duplicate {key} on joint {joint.name!r}")

@@ -14,6 +14,12 @@
 
 ::: soromox.model.diagonal_inertia
 
+## Coordinate impedance
+
+::: soromox.model.Coordinate
+
+::: soromox.model.CoordinateImpedance
+
 ## Parameter and state fields
 
 Use these fields for the parameters of a custom actuator model or routing

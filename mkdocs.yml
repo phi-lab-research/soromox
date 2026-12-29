@@ -69,7 +69,7 @@ nav:
           - Frames and Inertias: user-guide/modeling/frames-and-inertias.md
           - Spatial Discretization: user-guide/modeling/spatial-discretization.md
           - Transmissions: user-guide/modeling/transmissions.md
-          - Actuators and Passive Loads: user-guide/modeling/actuation.md
+          - Actuators: user-guide/modeling/actuation.md
           - Handles and Selections: user-guide/modeling/selections.md
       - Execution:
           - Model Runtime: user-guide/execution/runtime.md
@@ -93,7 +93,7 @@ nav:
           - Cross Sections and Materials: api/model/cross_sections.md
           - Spatial Discretization: api/model/spatial_discretization.md
           - Transmissions: api/model/transmissions.md
-          - Actuators and Passive Loads: api/model/actuators.md
+          - Actuators: api/model/actuators.md
           - Resolved Layouts: api/model/layouts.md
           - Handles and Selections: api/model/selections.md
       - Systems:

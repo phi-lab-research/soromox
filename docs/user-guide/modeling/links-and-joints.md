@@ -32,6 +32,27 @@ Omitting the root joint fixes the first link to the world. Supply
 `root_joint=smx.JointSpec.planar()` for motion in the xy plane.
 Omitting the joint on a child connection welds the two endpoints.
 
+## Couple coordinates
+
+Add a passive spring and damper between the hinge and a bending mode.
+The order of the coordinates sets the order of the matrix rows and columns.
+
+```python
+brace = smx.CoordinateImpedance(
+    "brace", coordinates=(elbow.coordinate(), lower.strain_coordinate(component="kappa_z")),
+    rest=(0.0, 0.0), stiffness=((0.5, -0.5), (-0.5, 0.5)), damping=((0.02, 0.0), (0.0, 0.01)),
+)
+model = arm.with_passive_elements(brace).build(
+    spatial_discretization=smx.GVS.legendre(
+        order=0, strain_components=("kappa_z",), normalize_rotation=True,
+    )
+)
+```
+
+Here both coordinates use radians. The brace adds to the rod's material
+elasticity. Check the [basis and normalization](spatial-discretization.md)
+when choosing units for stiffness, damping and rest values.
+
 ## Build a compliant arm
 
 When body inertias are known, give each link its mass, center of mass,
