@@ -25,7 +25,7 @@ from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
-from .assembly import assemble, mass_traversal
+from .assembly import assemble
 from .dense import eval_forward_dynamics
 from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
@@ -167,7 +167,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         and runtime.forward_dynamics_solver == "recursive"
     ):
         assert dynamics_layout is not None
-        block_schedule = elimination_schedule(mass_traversal(dynamics_layout))
+        block_schedule = elimination_schedule(dynamics_layout.mass_traversal)
 
     def evaluate(
         params: Parameters,

@@ -18,7 +18,7 @@ from ..math.linear_algebra import (
     solve_block,
     solve_with_factors,
 )
-from .assembly import mass_traversal, mechanical_properties
+from .assembly import mechanical_properties
 from .coordinate_impedance import solve_with_coordinate_impedance
 from .motion import attachment_motion_maps, eval_motion
 
@@ -87,7 +87,7 @@ def eval_recursive_dynamics(
         linear_bias_acceleration,
         ok,
     ) = eval_motion(
-        mass_traversal(dynamics_layout),
+        dynamics_layout.mass_traversal,
         packed_params,
         q,
         v,

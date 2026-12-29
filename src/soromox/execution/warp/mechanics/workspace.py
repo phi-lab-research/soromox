@@ -34,14 +34,14 @@ from ...mechanics.strain import StrainMap, strain_map
 from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..fields import bind_fields
-from ..math.spatial import Mat6
+from ..math.spatial import Mat6, Vec6d
 from .assembly import DynamicsWorkspace, MassProperties
 from .coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     allocate_impedance_workspace,
 )
 from .kernels import SiteContributions
-from .kinematics import Motion, MotionWorkspace, Vec6d
+from .kinematics import Motion, MotionWorkspace
 from .recursive import (
     BlockSiteContributions,
     RecursiveFactors,
@@ -124,7 +124,7 @@ def _use_stages(num_dofs: int, motion_traversal: traversal.Traversal) -> bool:
 def _allocate_cuda_dense_stages(
     num_worlds: int, num_dofs: int, motion_traversal: traversal.Traversal, device: Any
 ) -> _DenseStages:
-    """Allocate all five passes' scratch once for a model group.
+    """Allocate dense projection scratch for active sites only.
 
     Args:
         num_worlds: Group row count.
@@ -209,6 +209,7 @@ class _RecursiveStages:
         fixed_sites: Mass sites processed during initialization.
         valid: Increment validity per world.
         block_status_codes: Block diagnostics per world.
+        projected_sites: Per-site scratch for the inward pass, empty for rigid trees.
     """
 
     motion: _BranchSchedule
@@ -217,6 +218,7 @@ class _RecursiveStages:
     fixed_sites: wp.array
     valid: wp.array
     block_status_codes: wp.array
+    projected_sites: BlockSiteContributions
 
 
 def _allocate_block_sites(
@@ -234,19 +236,28 @@ def _allocate_block_sites(
         Private site contributions reused by subsequent evaluations.
     """
     ranges = np.zeros((num_sites, 4), dtype=np.int32)
+    boundary_offsets = np.full((num_sites, 2), -1, dtype=np.int32)
+    boundary_sites = boundary_columns = 0
     columns = entries = 0
-    for first, stop, _, _, begin, end in block_schedule.blocks:
+    for first, stop, parent, _, begin, end in block_schedule.blocks:
         width = int(stop - first)
         for node, site, _ in block_schedule.sources[begin:end]:
             if site >= 0:
                 ranges[site] = node, width, columns, entries
+                if parent >= 0:
+                    boundary_offsets[site] = boundary_sites, boundary_columns
+                    boundary_sites += 1
+                    boundary_columns += width
                 columns += width
                 entries += width * (width + 1) // 2
     sites = BlockSiteContributions()
     sites.ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
-    sites.inertia = wp.empty((num_sites, num_worlds), dtype=Mat6, device=device)
-    sites.wrench = wp.empty((num_sites, num_worlds), dtype=Vec6d, device=device)
-    sites.momentum = wp.empty((columns, num_worlds), dtype=Vec6d, device=device)
+    sites.boundary_offsets = wp.array(boundary_offsets, dtype=wp.vec2i, device=device)
+    sites.inertia = wp.empty((boundary_sites, num_worlds), dtype=Mat6, device=device)
+    sites.wrench = wp.empty((boundary_sites, num_worlds), dtype=Vec6d, device=device)
+    sites.momentum = wp.empty(
+        (boundary_columns, num_worlds), dtype=Vec6d, device=device
+    )
     sites.effort = wp.empty((columns, num_worlds), dtype=wp.float64, device=device)
     sites.passive_force = wp.empty_like(sites.effort)
     sites.inertia_triangle = wp.empty(
@@ -259,6 +270,7 @@ def _allocate_cuda_tree_stages(
     motion_traversal: traversal.Traversal,
     block_schedule: BlockSchedule,
     rigid_sizes: np.ndarray,
+    active_sites: np.ndarray | None,
     num_worlds: int,
     device: Any,
 ) -> _RecursiveStages:
@@ -268,6 +280,7 @@ def _allocate_cuda_tree_stages(
         motion_traversal: Motion increments and quadrature targets.
         block_schedule: Recursive block partition.
         rigid_sizes: Rigid group lengths, negative for aggregated members.
+        active_sites: Physical rows in projection order or None for serial site assembly.
         num_worlds: Local batch size.
         device: CUDA device selected by the runtime for branch tables and scratch.
 
@@ -280,15 +293,23 @@ def _allocate_cuda_tree_stages(
     prefixes[block_schedule.prefixes[:, 0]] = np.arange(len(block_schedule.prefixes))
     owned = np.zeros(len(motion_traversal.targets), dtype=bool)
     sites = block_schedule.sources[:, 1]
-    owned[sites[sites >= 0]] = True
+    sources = sites[sites >= 0]
+    owned[sources if active_sites is None else active_sites[sources]] = True
     fixed_sites = np.flatnonzero((rigid_sizes > 0) | (~owned & (rigid_sizes == 0)))
+    motion = _build_branch_schedule(parents, device)
+    # Node zero is initialized separately. A fork at the identity needs no launch.
+    if np.count_nonzero(parents == 0) > 1:
+        motion = _BranchSchedule(motion.nodes, motion.ranges, motion.levels[1:])
     return _RecursiveStages(
-        _build_branch_schedule(parents, device),
+        motion,
         _build_branch_schedule(block_schedule.blocks[:, 2], device),
         wp.array(prefixes, dtype=int, device=device),
         wp.array(fixed_sites.astype(np.int32), dtype=int, device=device),
         wp.empty((len(parents) - 1, num_worlds), dtype=int, device=device),
         wp.empty((len(block_schedule.blocks), num_worlds), dtype=int, device=device),
+        _allocate_block_sites(block_schedule, len(active_sites), num_worlds, device)
+        if active_sites is not None
+        else BlockSiteContributions(),
     )
 
 
@@ -685,13 +706,13 @@ def _allocate_workspace(
                 device=device,
             )
             rigid_group_sizes = np.zeros(len(motion_traversal.targets), dtype=np.int32)
-            for first, stop in description.rigid_site_ranges:
+            for first, stop in description.site_layout.rigid_site_ranges:
                 rigid_group_sizes[first] = stop - first
                 rigid_group_sizes[first + 1 : stop] = -1
             dynamics_workspace.rigid_group_sizes = wp.array(
                 rigid_group_sizes, dtype=int, device=device
             )
-            if description.rigid_site_ranges:
+            if description.site_layout.rigid_site_ranges:
                 dynamics_workspace.cached_physical_params = wp.empty(
                     (num_worlds, motion_traversal.width),
                     dtype=wp.float64,
@@ -700,7 +721,7 @@ def _allocate_workspace(
                 dynamics_workspace.has_cached_params = wp.zeros(
                     num_worlds, dtype=int, device=device
                 )
-            if recursive or description.rigid_site_ranges:
+            if recursive or description.site_layout.rigid_site_ranges:
                 dynamics_workspace.masses = wp.empty(
                     (num_worlds, len(motion_traversal.targets)),
                     dtype=MassProperties,
@@ -709,7 +730,12 @@ def _allocate_workspace(
             terms_width = num_dofs * num_dofs + 3 * num_dofs
             if recursive_forward:
                 terms_width = 2 * num_dofs
-                block_schedule = elimination_schedule(motion_traversal)
+                project_sites = device.is_cuda and _use_stages(
+                    num_dofs, motion_traversal
+                )
+                block_schedule = elimination_schedule(
+                    description.mass_traversal if project_sites else motion_traversal
+                )
                 width = block_schedule.width
                 if implicit_integrator is not None:
                     dynamics_workspace.max_block_dofs = width
@@ -720,7 +746,7 @@ def _allocate_workspace(
                     device.is_cuda
                     and num_dofs
                     and (
-                        _use_stages(num_dofs, motion_traversal)
+                        project_sites
                         or not np.array_equal(
                             block_schedule.blocks[:, 2],
                             np.arange(len(block_schedule.blocks)) - 1,
@@ -731,24 +757,15 @@ def _allocate_workspace(
                         motion_traversal,
                         block_schedule,
                         rigid_group_sizes,
+                        description.site_layout.active_site_indices
+                        if project_sites
+                        else None,
                         num_worlds,
                         device,
                     )
                 factors = allocate_recursive_factors(
                     block_schedule, num_worlds, num_dofs, device
                 )
-                project_sites = (
-                    recursive_stages is not None
-                    and not description.rigid_site_ranges
-                    and _use_stages(num_dofs, motion_traversal)
-                )
-                if project_sites:
-                    factors.projected_sites = _allocate_block_sites(
-                        block_schedule,
-                        len(motion_traversal.targets),
-                        num_worlds,
-                        device,
-                    )
             elif recursive:
                 terms_width = 4 * num_dofs
                 width = max(
@@ -797,11 +814,16 @@ def _allocate_workspace(
             and not recursive
             and not fused
             and isinstance(description, offsets.DynamicsLayout)
-            and not description.rigid_site_ranges
             and _use_stages(num_dofs, motion_traversal)
         ):
             dense_stages = _allocate_cuda_dense_stages(
-                num_worlds, num_dofs, motion_traversal, device
+                num_worlds, num_dofs, description.mass_traversal, device
+            )
+        if (
+            project_sites or dense_stages is not None
+        ) and description.site_layout.rigid_site_ranges:
+            dynamics_workspace.active_site_indices = wp.array(
+                description.site_layout.active_site_indices, dtype=int, device=device
             )
         if project_sites or (
             dense_stages is not None and implicit_integrator is not None
@@ -810,9 +832,8 @@ def _allocate_workspace(
             # can target a deformable node but add no stiffness.
             ranges = np.zeros((len(motion_traversal.targets), 3), dtype=np.int32)
             entry_count = 0
-            for site, node in enumerate(motion_traversal.targets):
-                if description.mass_sites[site, offsets.SHAPE] == offsets.BODY:
-                    continue
+            for site in description.site_layout.material_site_indices:
+                node = motion_traversal.targets[site]
                 first = int(motion_traversal.steps[node, traversal.START])
                 stop = int(motion_traversal.steps[node, traversal.STOP])
                 ranges[site] = first, stop, entry_count

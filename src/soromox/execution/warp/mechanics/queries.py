@@ -118,7 +118,7 @@ def _launch_cuda_dense_stages(
     )
     submit.launch(
         kernels.project_sites_kernel,
-        dim=(dynamics_workspace.mass_sites.shape[0], num_worlds),
+        dim=(dense_stages.sites.loads.shape[0], num_worlds),
         inputs=[*motion, dynamics_workspace, dense_stages.sites],
         device=device,
         block_dim=32,
@@ -211,7 +211,7 @@ def _launch_cuda_tree_stages(
             device=device,
             block_dim=32,
         )
-    sites = group.factors.projected_sites
+    sites = recursive_stages.projected_sites
     if sites.ranges is not None:
         submit.launch(
             tree_kernels.project_block_sites_kernel,
@@ -228,6 +228,7 @@ def _launch_cuda_tree_stages(
                 *motion,
                 group.dynamics_workspace,
                 group.factors,
+                sites,
                 recursive_stages.blocks.nodes,
                 recursive_stages.blocks.ranges,
                 first_branch,

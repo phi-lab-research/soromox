@@ -8,8 +8,9 @@ from ....status import StatusCode
 from ...math.spatial import Vec6d
 from ..assembly import (
     DynamicsWorkspace,
-    eval_mass_site,
+    eval_projection_site,
     eval_site_mass_properties,
+    physical_site_index,
     update_cached_params,
 )
 from ..kinematics import MotionWorkspace, active_columns, transport
@@ -156,22 +157,23 @@ def project_block_sites_kernel(
     width = site_range[1]
     if width == 0:
         return
-    mass, stress, ds = eval_mass_site(
+    physical_site = physical_site_index(dynamics_workspace, site)
+    mass, stress, ds = eval_projection_site(
         dynamics_workspace,
         motion_workspace,
         packed_params,
         world,
         configuration_offset,
         num_dofs,
-        site,
+        physical_site,
     )
-    dynamics_workspace.masses[world, site] = mass
+    dynamics_workspace.masses[world, physical_site] = mass
     if mass.mass < wp.float64(0.0):
         return
     # A fixed transform may separate the mass site from its last moving node.
-    material_node = motion_workspace.targets[site]
-    strain_range = dynamics_workspace.site_stiffness_ranges[site]
-    fraction = dynamics_workspace.mass_sites[site, layout.FRACTION]
+    material_node = motion_workspace.targets[physical_site]
+    strain_range = dynamics_workspace.site_stiffness_ranges[physical_site]
+    fraction = dynamics_workspace.mass_sites[physical_site, layout.FRACTION]
     for j in range(strain_range[0], strain_range[1]):
         column = strain_basis_column(
             motion_workspace.steps,
@@ -192,14 +194,17 @@ def project_block_sites_kernel(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
     inertia, wrench = eval_site_inertia_and_wrench(
-        dynamics_workspace, motion_workspace, world, site, gravity
+        dynamics_workspace, motion_workspace, world, physical_site, gravity
     )
-    sites.inertia[site, world] = inertia
-    sites.wrench[site, world] = wrench
+    boundary = sites.boundary_offsets[site]
+    if boundary[0] >= 0:
+        sites.inertia[boundary[0], world] = inertia
+        sites.wrench[boundary[0], world] = wrench
     for a in range(width):
         screw = motion_workspace.motion_columns[world, node, a]
         momentum = inertia * screw
-        sites.momentum[site_range[2] + a, world] = momentum
+        if boundary[1] >= 0:
+            sites.momentum[boundary[1] + a, world] = momentum
         sites.effort[site_range[2] + a, world] = wp.dot(wrench, screw)
         row = site_range[3] + a * (a + 1) // 2
         for k in range(a + 1):
@@ -228,7 +233,9 @@ def accumulate_site_material(
     Returns:
         None. Only the owning block writes these rows.
     """
-    strain_range = dynamics_workspace.site_stiffness_ranges[site]
+    strain_range = dynamics_workspace.site_stiffness_ranges[
+        physical_site_index(dynamics_workspace, site)
+    ]
     for j in range(strain_range[0], strain_range[1]):
         a = j - strain_range[0]
         dynamics_workspace.terms[world, j] += sites.passive_force[
@@ -288,6 +295,7 @@ def eliminate_branches_kernel(
     motion_workspace: MotionWorkspace,
     dynamics_workspace: DynamicsWorkspace,
     recursive_factors: RecursiveFactors,
+    projected_sites: BlockSiteContributions,
     nodes: wp.array[int],
     ranges: wp.array[int],
     first_branch: int,
@@ -303,6 +311,7 @@ def eliminate_branches_kernel(
         motion_workspace: World motions and block columns.
         dynamics_workspace: Mass and effort storage.
         recursive_factors: Coordinate blocks and retained factors.
+        projected_sites: Independent local contributions when projection is staged.
         nodes: Block indices in branch order.
         ranges: Half-open offsets for each branch.
         first_branch: First branch in this level.
@@ -333,13 +342,15 @@ def eliminate_branches_kernel(
                 ]
                 if code == 0 or child_code == _INVALID:
                     code = child_code
-            elif recursive_factors.projected_sites.ranges.shape[0] > 0:
-                if dynamics_workspace.masses[world, site].mass < wp.float64(0.0):
+            elif projected_sites.ranges.shape[0] > 0:
+                if dynamics_workspace.masses[
+                    world, physical_site_index(dynamics_workspace, site)
+                ].mass < wp.float64(0.0):
                     code = _INVALID
                 else:
                     accumulate_site_material(
                         dynamics_workspace,
-                        recursive_factors.projected_sites,
+                        projected_sites,
                         site,
                         world,
                         num_dofs,
@@ -366,6 +377,7 @@ def eliminate_branches_kernel(
                 motion_workspace,
                 dynamics_workspace,
                 recursive_factors,
+                projected_sites,
                 world,
                 block,
                 gravity,

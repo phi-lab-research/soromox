@@ -12,7 +12,12 @@ from soromox.execution.mechanics import layout
 from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics import kernels, workspace
-from tests.cases.mechanisms import bending_rod, filtered_flexor, serial_model
+from tests.cases.mechanisms import (
+    bending_rod,
+    filtered_flexor,
+    mixed_rod_tree,
+    serial_model,
+)
 
 _FORWARD = "forward_dynamics"
 _STAGES = (
@@ -248,3 +253,60 @@ def test_planar_forward_dynamics(device: str, rolling: bool) -> None:
     )
     with pytest.raises(NumericalError):
         run.forward_dynamics(invalid, state, workspace=work)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_rigid_aggregate_replay(device: str, solver: str) -> None:
+    """Refresh one world's rigid rod during graph replay, including recovery.
+
+    Args:
+        device: Warp device alias.
+        solver: Method used to solve the projected equations.
+    """
+    if device == "cpu":
+        pytest.skip("CUDA graph replay requires CUDA")
+    model = mixed_rod_tree()
+    spacer = model.spec.links[1]
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = (
+        run.parameters().at[spacer].set(length=run.import_arrays(np.array([0.05, 0.1])))
+    )
+    state = run.state(params)
+    work = api.allocate_workspace(run, _FORWARD)
+    out = api.allocate_output(run, _FORWARD)
+    status = run.status()
+
+    def evaluate() -> None:
+        """Reset diagnostics and write accelerations into the captured buffers."""
+        status.clear()
+        run.forward_dynamics(
+            params, state, workspace=work, out=out, status=status, errors="return"
+        )
+
+    evaluate()
+    initial = out.numpy().copy()
+    with wp.ScopedCapture(device=device) as capture:
+        evaluate()
+    for length in (0.12, -0.1, 0.07, 0.1):
+        params[spacer].length.assign(np.array([0.05, length]))
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(out.numpy()[0], initial[0])
+        if length < 0:
+            np.testing.assert_array_equal(
+                status.code.numpy(), [0, StatusCode.INVALID_INPUT]
+            )
+            continue
+        status.raise_if_failed()
+        terms = run.dynamics_terms(params, state)
+        expected = np.linalg.solve(
+            terms.inertia_matrix.numpy()[1], -terms.gravity_force.numpy()[1]
+        )
+        np.testing.assert_allclose(out.numpy()[1], expected, rtol=1e-10, atol=1e-10)
+        if length != 0.1:
+            assert not np.allclose(out.numpy()[1], initial[1])

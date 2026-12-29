@@ -272,7 +272,7 @@ def forward_dynamics_with_impedance_kernel(
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],
 ) -> None:
-    """Solve the tree and its coupled joints in one CPU worker dispatch.
+    """Solve the tree and its coordinate impedance in one CPU worker dispatch.
 
     Args:
         first_world: First packed row assigned to this launch.

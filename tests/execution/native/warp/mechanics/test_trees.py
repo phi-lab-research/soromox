@@ -12,7 +12,13 @@ from soromox import (
 )
 from soromox import model as sm
 from soromox.execution.warp import api
-from tests.cases.mechanisms import compliant_arm, hinged_tree, mixed_tree, uniform_rod
+from tests.cases.mechanisms import (
+    compliant_arm,
+    hinged_tree,
+    mixed_rod_tree,
+    mixed_tree,
+    uniform_rod,
+)
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import (
     check_branch_failures,
@@ -22,13 +28,17 @@ from tests.execution.mechanical_cases import (
 )
 
 
-def test_tree_derivatives(device: str) -> None:
+@pytest.mark.parametrize(
+    "model", [mixed_tree(), mixed_rod_tree()], ids=["hinge", "rigid_rod"]
+)
+def test_tree_derivatives(device: str, model: sm.Model) -> None:
     """Check both directions through a shared GVS trunk and its child loads.
 
     Args:
         device: Warp CPU or CUDA device.
+        model: Branches carrying a rigid tool or a distributed rigid rod.
     """
-    run = mixed_tree().prepare(
+    run = model.prepare(
         backend="warp",
         device=device,
         dtype="float64",
@@ -276,12 +286,16 @@ def test_block_site_projection(device: str) -> None:
     )
     work = api.allocate_workspace(run, "forward_dynamics")
     group = work.groups[model]
-    sites = group.factors.projected_sites
     if device == "cpu":
-        assert sites.ranges is None
+        assert group.recursive_stages is None
         return
+    sites = group.recursive_stages.projected_sites
     widths = sites.ranges.numpy()[:, 1]
     assert set(widths) == {1, 2}
+    has_parent = sites.boundary_offsets.numpy()[:, 0] >= 0
+    assert has_parent.any() and not has_parent.all()
+    assert sites.inertia.shape == sites.wrench.shape == (sum(has_parent), 3)
+    assert sites.momentum.shape == (sum(widths[has_parent]), 3)
     assert sites.effort.shape == (sum(widths), 3)
     assert sites.inertia_triangle.shape == (sum(widths * (widths + 1) // 2), 3)
     assert group.dynamics_workspace.site_inertia_corrections is None

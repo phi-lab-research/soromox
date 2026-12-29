@@ -6,7 +6,12 @@ import warp as wp
 from ....mechanics import traversal
 from ....status import StatusCode
 from ...math.spatial import Vec6d
-from ..assembly import DynamicsWorkspace, initialize_armature_and_passive_terms
+from ..assembly import (
+    DynamicsWorkspace,
+    eval_site_mass_properties,
+    initialize_armature_and_passive_terms,
+    update_cached_params,
+)
 from ..kinematics import (
     Motion,
     MotionWorkspace,
@@ -178,4 +183,18 @@ def compose_motion_kernel(
                     base, motion_workspace.motion_columns[world, node, j]
                 )
             motion_workspace.motion_columns[world, node, j] = column
+    # Refresh each rigid aggregate once before parallel site projection.
+    if update_cached_params(dynamics_workspace, packed_params, world):
+        for site in range(dynamics_workspace.rigid_group_sizes.shape[0]):
+            if dynamics_workspace.rigid_group_sizes[site] > 0:
+                eval_site_mass_properties(
+                    dynamics_workspace,
+                    motion_workspace,
+                    packed_params,
+                    world,
+                    configuration_offset,
+                    num_dofs,
+                    site,
+                    True,
+                )
     status_codes[world] = wp.where(ok, 0, _INVALID_INPUT)

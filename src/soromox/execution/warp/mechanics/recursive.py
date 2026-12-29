@@ -254,15 +254,17 @@ class BlockSiteContributions:
     Attributes:
         ranges: Motion node, block width, column offset and triangle offset per site.
             A zero width marks a fixed site handled during initialization.
-        inertia: Spatial inertia about the world origin per site and world.
+        boundary_offsets: Spatial load and column offsets, both negative at a root.
+        inertia: Spatial inertia about the world origin for sites with a parent.
         wrench: Applied wrench minus inertial bias at the world origin.
-        momentum: Spatial momentum for each local motion column.
+        momentum: Spatial momentum columns passed to a parent.
         effort: Wrench projected onto each local motion column.
         passive_force: Material compensation in strain column order.
         inertia_triangle: Packed lower triangle of the local inertia contribution.
     """
 
     ranges: wp.array[wp.vec4i]
+    boundary_offsets: wp.array[wp.vec2i]
     inertia: wp.array2d[Mat6]
     wrench: wp.array2d[Vec6d]
     momentum: wp.array2d[Vec6d]
@@ -276,7 +278,6 @@ class RecursiveFactors:
     """Device schedule and storage for recursive elimination.
 
     Attributes:
-        projected_sites: Optional CUDA scratch used only during the primal solve.
         column_prefixes: Node pairs and coordinate ranges for motion accumulation.
         elimination_blocks: Local coordinate ranges, parent indices and source ranges.
         block_sources: Mass sites and child blocks in reduction order.
@@ -286,7 +287,6 @@ class RecursiveFactors:
         local_ldl_factors: Lower triangular factors and diagonal pivots per block.
     """
 
-    projected_sites: BlockSiteContributions
     column_prefixes: wp.array2d[int]
     elimination_blocks: wp.array2d[int]
     block_sources: wp.array2d[int]
@@ -612,6 +612,7 @@ def eliminate_block(
     motion_workspace: MotionWorkspace,
     dynamics_workspace: DynamicsWorkspace,
     factors: RecursiveFactors,
+    projected_sites: BlockSiteContributions,
     world: int,
     block: int,
     gravity: wp.vec3d,
@@ -626,6 +627,7 @@ def eliminate_block(
         motion_workspace: World motion and local columns.
         dynamics_workspace: Mass properties, passive effort and armature.
         factors: Block schedule and factor storage.
+        projected_sites: Independent local projections, empty for fused assembly.
         world: Group row.
         block: Block index.
         gravity: World gravity.
@@ -670,18 +672,19 @@ def eliminate_block(
             child = factors.block_sources[item, 2]
             site_inertia = factors.articulated_inertia[world, child]
             force = factors.boundary_vectors[world, child]
-        elif factors.projected_sites.ranges.shape[0] > 0:
-            sites = factors.projected_sites
+        elif projected_sites.ranges.shape[0] > 0:
+            sites = projected_sites
+            boundary = sites.boundary_offsets[site]
             if parent >= 0:
-                inertia += sites.inertia[site, world]
-                boundary_wrench += sites.wrench[site, world]
+                inertia += sites.inertia[boundary[0], world]
+                boundary_wrench += sites.wrench[boundary[0], world]
             site_range = sites.ranges[site]
             for a in range(width):
                 j = first + a
                 column = site_range[2] + a
                 if parent >= 0:
                     factors.inertia_coupling_columns[world, j] += sites.momentum[
-                        column, world
+                        boundary[1] + a, world
                     ]
                 result[world, j] += sites.effort[column, world]
                 row = site_range[3] + a * (a + 1) // 2
@@ -799,6 +802,7 @@ def solve_recursive_dynamics(
             motion_workspace,
             dynamics_workspace,
             factors,
+            BlockSiteContributions(),
             world,
             b,
             gravity,
