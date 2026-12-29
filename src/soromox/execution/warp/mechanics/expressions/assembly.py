@@ -39,12 +39,12 @@ def passive_step_matrix(
 
 
 def eval_joint_terms(
-    plan: layout.Dynamics, packed_params: np.ndarray, q: np.ndarray, v: np.ndarray
+    dynamics: layout.Dynamics, packed_params: np.ndarray, q: np.ndarray, v: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Scalar]:
     """Build joint armature and passive contributions for either solver.
 
     Args:
-        plan: Joint indices and linear impedance.
+        dynamics: Joint indices and linear impedance.
         packed_params: Physical fields in layout order.
         q: Configuration aligned with velocity indices.
         v: Generalized velocity.
@@ -52,18 +52,18 @@ def eval_joint_terms(
     Returns:
         Armature, passive effort, damping, preload and reference energy.
     """
-    passive = -plan.impedance[:, 0].astype(object)
+    passive = -dynamics.impedance[:, 0].astype(object)
     damping = np.zeros_like(v)
     coords = np.r_[q, v]
-    for i, j in zip(*np.nonzero(plan.impedance[:, 1:]), strict=True):
-        effort = plan.impedance[i, j + 1] * coords[j]
+    for i, j in zip(*np.nonzero(dynamics.impedance[:, 1:]), strict=True):
+        effort = dynamics.impedance[i, j + 1] * coords[j]
         passive[i] += effort
         if j >= len(v):
             damping[i] += effort
-    preload = plan.impedance[:, 0].astype(object)
-    rest_energy = plan.rest_energy
+    preload = dynamics.impedance[:, 0].astype(object)
+    rest_energy = dynamics.rest_energy
     armature = np.zeros_like(v)
-    for j, _, offset in plan.joints:
+    for j, _, offset in dynamics.joints:
         rest, k, d, armature[j] = packed_params[offset : offset + 4]
         passive[j] += k * (q[j] - rest) + d * v[j]
         damping[j] += d * v[j]
@@ -173,42 +173,42 @@ def eval_mass_site(
 
 def assemble(
     graph: ExpressionGraph,
-    plan: layout.Dynamics,
+    dynamics: layout.Dynamics,
     p: np.ndarray,
     q: np.ndarray,
     v: np.ndarray,
-    passive_dt: float = 0.0,
+    dt: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, Scalar, Scalar]:
     """Assemble symbolic inertia, forces and potential energies for one world.
 
     Args:
         graph: Graph receiving frame Jacobians and their directional derivatives.
-        plan: Joint, mass site and quadrature layout.
+        dynamics: Joint, mass site and quadrature layout.
         p: Packed physical parameters, starting with world gravity in m/s².
         q: Generalized configuration at the evaluation point.
         v: Generalized velocities in model order.
-        passive_dt: Implicit interval for passive loads and inertia, or zero.
+        dt: Implicit interval for passive loads and inertia, or zero.
 
     Returns:
         Inertia matrix (nv, nv), Coriolis, gravity, passive and damping
         vectors (nv,), then elastic and gravitational energies in joules.
         Passive force already includes the damping contribution.
     """
-    path = plan.path
+    path = dynamics.path
     num_dofs = len(v)
     mass = np.zeros((num_dofs, num_dofs), object)
     coriolis = np.zeros(num_dofs, object)
     gravity = np.zeros(num_dofs, object)
     reduced = q[len(q) - num_dofs :]
-    if passive_dt:
-        reduced = reduced + passive_dt * v
+    if dt:
+        reduced = reduced + dt * v
     armature, passive, damping, preload, rest_energy = eval_joint_terms(
-        plan, p, reduced, v
+        dynamics, p, reduced, v
     )
     np.fill_diagonal(mass, armature)
     gravitational = 0.0
     for node, pose, site in zip(
-        path.targets, eval_frame_poses(path, p, q), plan.sites, strict=True
+        path.targets, eval_frame_poses(path, p, q), dynamics.sites, strict=True
     ):
         pose, m, tensor = eval_mass_site(path, p, reduced, node, pose, site, passive)
         rotation = pose[:3, :3]
@@ -224,8 +224,8 @@ def assemble(
             a.T @ (world @ bias_acceleration[:3] + cross(omega, world @ omega))
             + (b.T @ bias_acceleration[3:]) * m
         )
-    if passive_dt:
-        mass += passive_step_matrix(graph, v, passive, passive_dt)
+    if dt:
+        mass += passive_step_matrix(graph, v, passive, dt)
     elastic = passive - damping
     return (
         mass,

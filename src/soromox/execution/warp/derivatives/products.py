@@ -16,7 +16,7 @@ from .. import commands as submit
 from ..fields import describe_fields
 from ..math.expressions import graph as ops
 from ..math.expressions.evaluation import eval_operation
-from ..mechanics.factors import ForwardDynamicsStage, InertiaFactors
+from ..mechanics.factors import DynamicsFactors, ForwardDynamicsStage
 from ..mechanics.workspace import allocate_workspace, observe_solve
 from . import groups
 from .autodiff import local_partials
@@ -285,7 +285,7 @@ def _force_products(
     value = binding.operation(**values, workspace=cache.workspace)
     force = values["external_force"]
     group = cache.workspace.groups[run.models[0]]
-    factors = InertiaFactors.capture(group)
+    factors = DynamicsFactors.capture(group)
     indices = cache.indices
 
     def solve(seed: wp.array, target: wp.array) -> wp.array:

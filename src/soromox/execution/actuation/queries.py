@@ -12,6 +12,7 @@ from .layout import unsupported as unsupported
 
 if TYPE_CHECKING:
     from ...model import Model
+    from ..integration.fixed import FixedStepIntegrator
     from ..runtime import ModelRuntime
     from ..status import Status
 
@@ -200,7 +201,7 @@ def evaluate(
     external_force: Any,
     errors: ErrorPolicy,
     *,
-    passive_dt: float = 0.0,
+    implicit_step: FixedStepIntegrator | None = None,
     stage: Any = None,
 ) -> Any:
     """Select the requested result and check diagnostics at the host boundary.
@@ -212,7 +213,7 @@ def evaluate(
         control: Commands, or zero.
         external_force: Additional load for the acceleration solve.
         errors: Host or device error handling.
-        passive_dt: Implicit passive interval in seconds or zero for instantaneous rates.
+        implicit_step: Bound method for implicit passive forces, otherwise None.
         stage: Optional private storage for a fixed integration stage.
 
     Returns:
@@ -248,7 +249,7 @@ def evaluate(
             params,
             state,
             generalized_input=select("generalized_force"),
-            passive_dt=passive_dt,
+            implicit_step=implicit_step,
             errors="return",
             workspace=None if stage is None else stage.workspace,
             out=None if stage is None else stage.acceleration,

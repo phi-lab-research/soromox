@@ -9,6 +9,7 @@ from jax import Array
 
 from ...mechanics import layout
 from ...mechanics.blocks import BlockSchedule
+from ...mechanics.coupling import JointCoupling
 from ...mechanics.scheduling import LevelSchedule
 from ...status import StatusCode
 from ..math.linear_algebra import (
@@ -18,6 +19,7 @@ from ..math.linear_algebra import (
     solve_with_factors,
 )
 from .assembly import mass_path, mechanical_properties
+from .coupling import solve_coupled_dynamics
 from .motion import attachment_motion_maps, eval_motion
 
 
@@ -25,7 +27,7 @@ from .motion import attachment_motion_maps, eval_motion
 # failed pivot. Keep full precision in the requested dtype throughout the solve.
 @jax.default_matmul_precision("highest")
 def eval_recursive_dynamics(
-    plan: layout.Dynamics,
+    dynamics: layout.Dynamics,
     schedule: BlockSchedule,
     packed_params: Array,
     q: Array,
@@ -34,12 +36,13 @@ def eval_recursive_dynamics(
     name: str,
     generalized_input: Array,
     coordinates: Array,
-    passive_dt: float = 0.0,
+    dt: float = 0.0,
+    coupling: JointCoupling | None = None,
 ) -> tuple[Array, Array]:
     """Evaluate tree dynamics without materializing station Jacobians or M.
 
     Args:
-        plan: Mass points and traversal.
+        dynamics: Mass points and traversal.
         schedule: Joint and strain blocks for this traversal.
         packed_params: Packed physical fields.
         q: Configuration in storage coordinates.
@@ -47,7 +50,8 @@ def eval_recursive_dynamics(
         name: Mechanical query to evaluate.
         generalized_input: Prescribed acceleration or applied effort.
         coordinates: Material positions.
-        passive_dt: Implicit passive interval in seconds, or zero.
+        dt: Implicit passive interval in seconds, or zero.
+        coupling: Nonlocal joint modes or None for independent blocks.
 
     Returns:
         Generalized effort or acceleration and status code.
@@ -62,7 +66,7 @@ def eval_recursive_dynamics(
     indices = np.where(active, first[:, None] + local[None, :], v.size)
     seeds = jnp.eye(width, dtype=q.dtype)[np.broadcast_to(local, active.shape)[active]]
     mass, com, inertia, passive, armature, valid, correction = mechanical_properties(
-        plan, packed_params, reduced, v, passive_dt, seeds
+        dynamics, packed_params, reduced, v, dt, seeds
     )
     (
         poses,
@@ -72,7 +76,7 @@ def eval_recursive_dynamics(
         angular_bias_acceleration,
         linear_bias_acceleration,
         ok,
-    ) = eval_motion(mass_path(plan), packed_params, q, v, coordinates, seeds, com)
+    ) = eval_motion(mass_path(dynamics), packed_params, q, v, coordinates, seeds, com)
     valid &= (
         ok
         & jnp.isfinite(packed_params).all()
@@ -334,7 +338,24 @@ def eval_recursive_dynamics(
 
         return recover_accelerations(reduced, attachment_maps, loads)
 
-    if forward:
+    if forward and coupling is not None:
+        modes = jnp.asarray(coupling.modes, dtype=q.dtype)
+        drive = (
+            jnp.asarray(coupling.preload, dtype=q.dtype)
+            - jnp.asarray(coupling.elastic, dtype=q.dtype) @ reduced
+            - modes @ v / dt
+        )
+        value = solve_coupled_dynamics(
+            eliminate_blocks,
+            solve_with_saved_factors,
+            effort_residual,
+            blocks,
+            transport,
+            loads,
+            modes,
+            drive,
+        )
+    elif forward:
         value = solve_with_factors(
             eliminate_blocks,
             solve_with_saved_factors,

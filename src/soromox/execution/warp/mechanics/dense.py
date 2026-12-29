@@ -61,6 +61,30 @@ def eval_forward_dynamics(
             - terms[world, coriolis_index + num_dofs]
             - terms[world, coriolis_index + 2 * num_dofs]
         )
+        result[world, i] = rhs
+    return factor_and_solve(terms, result, world, num_dofs)
+
+
+@wp.func
+def factor_and_solve(
+    terms: wp.array2d[wp.float64],
+    result: wp.array2d[wp.float64],
+    world: int,
+    num_dofs: int,
+) -> bool:
+    """Factor a positive definite system and solve a single load in place.
+
+    Args:
+        terms: Square matrix in the first columns of each row.
+        result: Input load overwritten by the solution.
+        world: Group row.
+        num_dofs: Matrix dimension.
+
+    Returns:
+        Whether all Cholesky pivots were finite and positive.
+    """
+    for i in range(num_dofs):
+        rhs = result[world, i]
         for j in range(i + 1):
             entry = terms[world, i * num_dofs + j]
             for k in range(j):
@@ -76,6 +100,31 @@ def eval_forward_dynamics(
         result[world, i] = rhs / terms[world, i * num_dofs + i]
     _back_substitute(terms, result, world, num_dofs)
     return True
+
+
+@wp.func
+def solve_dense_load(
+    factor: wp.array2d[wp.float64],
+    result: wp.array2d[wp.float64],
+    world: int,
+) -> None:
+    """Apply a saved dense Cholesky factor.
+
+    Args:
+        factor: Packed lower triangles.
+        result: Generalized load overwritten by its response.
+        world: Group row.
+
+    Returns:
+        None. Update the specified row.
+    """
+    width = result.shape[1]
+    for i in range(width):
+        rhs = result[world, i]
+        for j in range(i):
+            rhs -= factor[world, i * width + j] * result[world, j]
+        result[world, i] = rhs / factor[world, i * width + i]
+    _back_substitute(factor, result, world, width)
 
 
 @wp.kernel(enable_backward=False)
@@ -99,10 +148,6 @@ def solve_dense_inertia_kernel(
         None. Write each solution to its row of result.
     """
     world = wp.tid()
-    width = result.shape[1]
-    for i in range(width):
-        rhs = wp.float64(seed[world % seed.shape[0], i])
-        for j in range(i):
-            rhs -= factor[world, i * width + j] * result[world, j]
-        result[world, i] = rhs / factor[world, i * width + i]
-    _back_substitute(factor, result, world, width)
+    for i in range(result.shape[1]):
+        result[world, i] = wp.float64(seed[world % seed.shape[0], i])
+    solve_dense_load(factor, result, world)

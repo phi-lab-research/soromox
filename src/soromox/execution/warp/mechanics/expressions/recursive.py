@@ -1,11 +1,13 @@
 """Build local motions, reactions and block elimination in traversal order."""
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 
 from ....mechanics import layout, traversal
 from ....mechanics.blocks import elimination_schedule
+from ....mechanics.coupling import JointCoupling
 from ...math.expressions import ExpressionGraph, cross, linear_algebra
 from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import left_jacobian_columns, skew_matrix
@@ -51,11 +53,11 @@ def record_block_elimination(
         columns: World motion columns of each local increment.
         sites: Mass centers, masses and tensors in world axes.
         armature: Diagonal joint inertia.
-        rhs: Applied effort less Coriolis, gravity and passive loads.
+        rhs: Local net effort followed by optional joint mode columns.
         step_matrix: Optional implicit correction per local coordinate block.
 
     Returns:
-        Acceleration reconstructed from each local solve.
+        Acceleration and optional responses to the joint modes.
     """
     schedule = elimination_schedule(path)
     # Motion columns accumulate within a cell and across clipped cells that
@@ -78,7 +80,7 @@ def record_block_elimination(
             local_inertia += step_matrix(slice(first, stop))
         local_load = rhs[first:stop].copy()
         boundary_inertia = np.zeros((6, 6), object)
-        boundary_load = np.zeros(6, object)
+        boundary_load = np.zeros((6, rhs.shape[1]), object)
         coupling = np.zeros((6, width), object)
         for node, site, child in schedule.sources[begin:end]:
             motion = columns[node]
@@ -106,20 +108,20 @@ def record_block_elimination(
         recovery[i] = solved
         condensed[i] = (
             boundary_inertia - coupling @ solved[:, :6],
-            boundary_load - coupling @ solved[:, 6],
+            boundary_load - coupling @ solved[:, 6:],
         )
     result = np.empty_like(rhs)
     bases = []
     for i, (first, stop, parent, attach, _, _) in enumerate(schedule.blocks):
         if parent < 0:
-            bases.append(np.zeros(6, object))
+            bases.append(np.zeros((6, rhs.shape[1]), object))
             result[first:stop] = recovery[i]
             continue
         start = schedule.blocks[parent, 0]
         motion = columns[attach]
         base = bases[parent] + motion @ result[start : start + motion.shape[1]]
         bases.append(base)
-        result[first:stop] = recovery[i][:, 6] - recovery[i][:, :6] @ base
+        result[first:stop] = recovery[i][:, 6:] - recovery[i][:, :6] @ base
     return result
 
 
@@ -140,7 +142,7 @@ def _world_motion(pose: np.ndarray, motion: np.ndarray) -> np.ndarray:
 
 def record_recursive_dynamics(
     graph: ExpressionGraph,
-    plan: layout.Dynamics,
+    dynamics: layout.Dynamics,
     packed_params: np.ndarray,
     q: np.ndarray,
     v: np.ndarray,
@@ -148,26 +150,31 @@ def record_recursive_dynamics(
     *,
     inertia_only: bool = False,
     effort: np.ndarray | None = None,
-    passive_dt: float = 0.0,
+    dt: float = 0.0,
+    coupling: JointCoupling | None = None,
 ) -> np.ndarray:
     """Transport local velocities and accelerations and pull back site wrenches.
 
     Args:
         graph: Scalar recording for one world.
-        plan: Mass sites and parent-relative motions.
+        dynamics: Mass sites and parent-relative motions.
         packed_params: Packed physical parameters.
         q: Configuration in storage order.
         v: Velocity in tangent coordinates.
         a: Prescribed acceleration, zero when solving for acceleration.
         inertia_only: Omit velocity, gravity and passive loads.
         effort: Applied effort for explicit differentiation of elimination.
-        passive_dt: Implicit interval for passive forces, or zero.
+        dt: Implicit interval for passive forces, or zero.
+        coupling: Optional modes shared by distinct joint blocks.
 
     Returns:
         Required effort or, given applied effort, the solved acceleration.
     """
-    path = plan.path
+    path = dynamics.path
     reduced = q[len(q) - len(v) :]
+    if coupling is not None:
+        drive = coupling.preload - coupling.elastic @ reduced - coupling.modes @ v / dt
+        dynamics = replace(dynamics, impedance=coupling.local_impedance)
     poses, increments = eval_relative_motion(path, packed_params, q)
     velocity = np.zeros((len(poses), 6), object)
     acceleration = np.zeros_like(velocity)
@@ -233,15 +240,15 @@ def record_recursive_dynamics(
     # During mixed differentiation a is the fixed primal solution. During
     # elimination a is zero and the unknown response goes into each pivot.
     passive_velocity = v
-    if passive_dt:
-        passive_velocity = v + passive_dt * a
-        reduced = reduced + passive_dt * passive_velocity
+    if dt:
+        passive_velocity = v + dt * a
+        reduced = reduced + dt * passive_velocity
     armature, passive, *_ = eval_joint_terms(
-        plan, packed_params, reduced, passive_velocity
+        dynamics, packed_params, reduced, passive_velocity
     )
     wrench = np.zeros_like(velocity)
     sites = []
-    for node, site in zip(path.targets, plan.sites, strict=True):
+    for node, site in zip(path.targets, dynamics.sites, strict=True):
         pose, m, tensor = eval_mass_site(
             path, packed_params, reduced, node, poses[node], site, passive
         )
@@ -278,13 +285,23 @@ def record_recursive_dynamics(
         Returns:
             Implicit correction restricted to this block.
         """
-        return passive_step_matrix(graph, v[block], passive[block], passive_dt)
+        return passive_step_matrix(graph, v[block], passive[block], dt)
 
-    return record_block_elimination(
+    rhs = (effort - loads)[:, None]
+    if coupling is not None:
+        rhs = np.column_stack((rhs, coupling.modes.T))
+    solved = record_block_elimination(
         path,
         columns,
         sites,
         armature,
-        effort - loads,
-        step_matrix if passive_dt else None,
+        rhs,
+        step_matrix if dt else None,
+    )
+    free = solved[:, 0]
+    if coupling is None:
+        return free
+    response = solved[:, 1:]
+    return free + response @ linear_algebra.record_linear_solve(
+        np.eye(len(drive)) + coupling.modes @ response, drive - coupling.modes @ free
     )

@@ -11,12 +11,13 @@ from typing import TYPE_CHECKING, Any
 from ..actuation import queries as actuation
 from ..arrays import Control, Parameters, State
 from ..derivatives import DifferentiableQuery
+from ..mechanics.coupling import JointCoupling, joint_coupling
 from ..queries import ErrorPolicy, UnsupportedQueryError
 from ..status import Status
 from .protocols import StepOperator
 
 if TYPE_CHECKING:
-    from ...model import ParameterRef
+    from ...model import Model, ParameterRef
     from ..runtime import ModelRuntime
     from ..warp.capture import CudaGraph
 
@@ -76,13 +77,14 @@ class FixedStepIntegrator:
         runtime: Prepared mechanism and backend.
         dt: Positive step duration in seconds.
         operator: Proposal and private storage requirements.
-        passive_dt: Duration of the implicit passive update, zero for explicit forces.
     """
 
     runtime: ModelRuntime
     dt: float
     operator: StepOperator
-    passive_dt: float = 0.0
+    _couplings: dict[Model, JointCoupling] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _scratch: local = field(
         default_factory=local, init=False, repr=False, compare=False
     )
@@ -92,6 +94,34 @@ class FixedStepIntegrator:
         if not isfinite(self.dt) or self.dt <= 0:
             raise ValueError("dt must be positive and finite")
         self.runtime.query("state_derivative")
+        if (
+            self.implicit_passive_forces
+            and self.runtime.forward_dynamics_solver == "recursive"
+        ):
+            for model in self.runtime.groups:
+                coupling = joint_coupling(model, self.dt)
+                if coupling is not None:
+                    self._couplings[model] = coupling
+
+    @property
+    def implicit_passive_forces(self) -> bool:
+        """Check how the step evaluates elastic and damping forces.
+
+        Returns:
+            Whether to solve for the passive response over the bound interval.
+        """
+        return getattr(self.operator, "implicit_passive_forces", False)
+
+    def _joint_coupling(self, model: Model) -> JointCoupling | None:
+        """Look up a model's implicit coupling.
+
+        Args:
+            model: Member of this integrator's world layout.
+
+        Returns:
+            Coupled modes for recursive elimination or None for a local or dense solve.
+        """
+        return self._couplings.get(model)
 
     def _advance(
         self, params, state, control, previous=None, out=None, *, scratch=None
@@ -141,7 +171,7 @@ class FixedStepIntegrator:
                 None,
                 "return",
                 stage=stage,
-                passive_dt=self.passive_dt,
+                implicit_step=self if self.implicit_passive_forces else None,
             )
             if status is None:
                 status = diagnostics

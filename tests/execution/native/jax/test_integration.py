@@ -84,13 +84,21 @@ def test_custom_method() -> None:
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
-@pytest.mark.parametrize("case", ["oscillator", "rod", "tree", "floating", "coupling"])
+@pytest.mark.parametrize(
+    "case", ["oscillator", "rod", "tree", "floating", "coupling", "branches"]
+)
 def test_linearly_implicit_euler(solver: str, case: str) -> None:
     """Check passive integration, retraction, and step sensitivities.
 
     Args:
         solver: Factorization used for the effective inertia.
-        case: Physical case or solver restriction.
+        case: Mechanism or analytical reference to check.
     """
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         check_linearly_implicit_euler("jax", "cpu", solver, case, np.asarray, jax.jit)
+    # Reduced precision GPU products can corrupt small pivots on the branches.
+    if case == "branches" and jax.default_backend() == "gpu":
+        with jax.enable_x64(True), jax.default_device(jax.devices("gpu")[0]):
+            check_linearly_implicit_euler(
+                "jax", "cuda:0", solver, case, np.asarray, jax.jit
+            )

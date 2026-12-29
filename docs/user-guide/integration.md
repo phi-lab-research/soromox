@@ -53,10 +53,16 @@ stiffness and damping are zero. Both retract the configuration by
 \(h v_{n+1}\), including the orientation of a floating base.
 `run.forward_dynamics(params, state, control)` evaluates the instantaneous acceleration.
 
-Both dense and recursive solvers support linearly implicit Euler. If a
-`JointImpedance` couples different joints through off-diagonal stiffness or
-damping, prepare the runtime with `forward_dynamics_solver="dense"` for
-this method. The recursive solver rejects that combination at binding.
+Both solvers support a `JointImpedance` that couples joints, even on
+different branches. The dense solver includes the coupling in the matrix
+above. The recursive solver first solves the tree with local forces, then
+reuses those factors to solve for the coupled joint efforts and update the
+acceleration. Independent joints skip this extra solve.
+
+For a light rod carrying heavy links, small changes in the inertia matrix
+can have a large effect on acceleration. If the result is sensitive to
+precision, prepare the runtime with `dtype="float64"` and compare the
+velocities after one step. On JAX, enable 64-bit arrays before preparation.
 
 ## Record and resume a rollout
 
@@ -173,7 +179,9 @@ For a mixed JVP, differentiate the force balance at the saved acceleration
 and solve for its variation. For a mixed VJP, solve with the acceleration
 cotangent first, then propagate through the force residual. Both directions
 reuse the same factors because the matrix is symmetric. A recursive solve
-retains local blocks and a dense solve retains the Cholesky factor.
+retains local blocks and, when joints are coupled, the response to each
+independent joint mode and the factors of the smaller system. A dense
+solve retains the Cholesky factor.
 
 The Warp solver reuses temporary arrays during a step. To preserve the
 inputs needed for reverse mode, the linearization saves each operation's

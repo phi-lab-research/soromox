@@ -6,10 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-
-from ...model import JointImpedance
-from ..queries import UnsupportedQueryError
 from .fixed import FixedStepIntegrator
 from .protocols import StateUpdates
 
@@ -77,29 +73,4 @@ class LinearlyImplicitEuler(_PartitionedEuler):
     This first order IMEX method adds numerical damping to stiff modes.
     """
 
-    def bind(self, runtime: ModelRuntime, *, dt: float) -> FixedStepIntegrator:
-        """Bind a passive solve to a fixed time grid.
-
-        Args:
-            runtime: Prepared model and backend.
-            dt: Positive step duration in seconds.
-
-        Returns:
-            Integrator using the effective step matrix on each proposal.
-
-        Raises:
-            UnsupportedQueryError: If a passive element couples separate joint
-                blocks and the runtime uses recursive elimination.
-        """
-        if runtime.forward_dynamics_solver == "recursive":
-            for model in runtime.groups:
-                for element in model.spec.passive_elements:
-                    if isinstance(element, JointImpedance) and any(
-                        np.any(matrix != np.diag(np.diag(matrix)))
-                        for matrix in (element.stiffness, element.damping)
-                    ):
-                        raise UnsupportedQueryError(
-                            "LinearlyImplicitEuler with coupled joint impedance "
-                            "requires forward_dynamics_solver='dense'"
-                        )
-        return FixedStepIntegrator(runtime, dt, self, passive_dt=dt)
+    implicit_passive_forces = True

@@ -13,6 +13,7 @@ from ..status import Status
 from .types import DynamicsTerms
 
 if TYPE_CHECKING:
+    from ..integration.fixed import FixedStepIntegrator
     from ..runtime import ModelRuntime
     from ..warp.mechanics.workspace import Workspace
 
@@ -176,7 +177,7 @@ class _MechanicalQuery(Query):
         *,
         target: Frame | dict[Model, Frame] | None = None,
         generalized_input: Any = None,
-        passive_dt: float = 0.0,
+        implicit_step: FixedStepIntegrator | None = None,
         errors: ErrorPolicy,
         workspace: Workspace | None,
         out: Any,
@@ -189,7 +190,7 @@ class _MechanicalQuery(Query):
             state: Current mechanical state.
             target: Frame or per-model frames for a kinematic query.
             generalized_input: Validated force or prescribed acceleration.
-            passive_dt: Implicit passive interval in seconds, zero for instantaneous dynamics.
+            implicit_step: Bound method for implicit passive forces, otherwise None.
             errors: Raise on the host or return diagnostics.
             workspace: Optional Warp scratch buffers.
             out: Optional Warp result buffers.
@@ -209,7 +210,7 @@ class _MechanicalQuery(Query):
             state,
             target=target,
             generalized_input=generalized_input,
-            passive_dt=passive_dt,
+            implicit_step=implicit_step,
             workspace=workspace,
             out=out,
             status=status,

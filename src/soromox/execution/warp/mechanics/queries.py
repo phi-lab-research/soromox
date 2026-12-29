@@ -5,12 +5,14 @@ from functools import partial
 from math import prod
 from threading import local
 from typing import Any
+from weakref import ref
 
 import warp as wp
 
 from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
+from ...integration.fixed import FixedStepIntegrator
 from ...mechanics import DynamicsTerms
 from ...queries import Query
 from ...runtime import ModelRuntime
@@ -19,6 +21,7 @@ from .. import commands as submit
 from .. import groups as batches
 from ..status import WarpStatus
 from . import kernels, recursive
+from .coupling import solve_joint_efforts_kernel
 from .dynamics_terms import evaluate_dynamics_term_kernel
 from .kernels import tree as tree_kernels
 from .strain import evaluate_strain_kernel
@@ -27,6 +30,7 @@ from .workspace import (
     _allocate_output,
     _Buffers,
     _StrainBuffers,
+    allocate_step_workspace,
     allocate_workspace,
     observe_solve,
     runtime_workspace,
@@ -297,6 +301,46 @@ def launch_mechanics(
     )
 
 
+def _launch_worlds(
+    runtime: ModelRuntime, group: _Buffers, key: int, kernel: Any, inputs: list[Any]
+) -> None:
+    """Run a mechanical kernel across the worlds in a group.
+
+    Args:
+        runtime: Owner of the CPU workers.
+        group: Shared buffers and cached commands.
+        key: Operation ID, negated for the coupled joint correction.
+        kernel: Warp function with a leading world offset.
+        inputs: Kernel arguments after the offset.
+
+    Returns:
+        None. Write the acceleration or other query result and status.
+    """
+    num_worlds = len(group.layout.world_ids)
+    device = group.packed_params.device
+    outputs = [group.result, group.status_codes]
+    if runtime._cpu_pool is not None and num_worlds > 1 and device.runtime.tape is None:
+        if key not in group.bound_commands:
+            group.bound_commands[key] = submit.cpu_world_commands(
+                runtime._cpu_pool,
+                runtime.num_threads,
+                num_worlds,
+                kernel,
+                inputs,
+                outputs,
+            )
+        submit.execute(group.bound_commands[key])
+    else:
+        submit.launch(
+            kernel,
+            dim=num_worlds,
+            inputs=[0, *inputs],
+            outputs=outputs,
+            device=device,
+            block_dim=32,
+        )
+
+
 def _launch_packed(
     group: _Buffers, operation_id: int, output: Any, runtime: ModelRuntime
 ) -> None:
@@ -375,31 +419,22 @@ def _launch_packed(
                 group.dynamics,
                 group.factors if group.factors is not None else operation_id,
             ]
-        outputs = [group.result, group.status_codes]
-        if (
-            runtime._cpu_pool is not None
-            and num_worlds > 1
-            and device.runtime.tape is None
-        ):
-            if operation_id not in group.bound_commands:
-                group.bound_commands[operation_id] = submit.cpu_world_commands(
-                    runtime._cpu_pool,
-                    runtime.num_threads,
-                    num_worlds,
-                    kernel,
-                    inputs,
-                    outputs,
-                )
-            submit.execute(group.bound_commands[operation_id])
-        else:
-            submit.launch(
-                kernel,
-                dim=num_worlds,
-                inputs=[0, *inputs],
-                outputs=outputs,
-                device=device,
-                block_dim=32,
-            )
+        _launch_worlds(runtime, group, operation_id, kernel, inputs)
+    if group.coupling is not None:
+        _launch_worlds(
+            runtime,
+            group,
+            -operation_id,
+            solve_joint_efforts_kernel,
+            [
+                group.coupling,
+                group.factors,
+                group.path.columns,
+                group.packed_params,
+                offset,
+                group.dynamics.dt,
+            ],
+        )
     offset = 0
     for dest in _arrays(output):
         width = prod(dest.shape[1:])
@@ -470,7 +505,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         *,
         target: sm.Frame | dict | None = None,
         generalized_input: wp.array | dict | None = None,
-        passive_dt: float = 0.0,
+        implicit_step: FixedStepIntegrator | None = None,
         workspace: Workspace | None = None,
         out: Any = None,
         status: WarpStatus | None = None,
@@ -482,7 +517,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             state: Input configurations and velocities.
             target: Frame selection for kinematics.
             generalized_input: Validated external force or prescribed acceleration.
-            passive_dt: Implicit passive interval in seconds, zero for instantaneous dynamics.
+            implicit_step: Bound method for implicit passive forces, otherwise None.
             workspace: Optional Warp scratch for this query.
             out: Optional independent arrays matching the operation layout.
             status: Optional sticky diagnostics in caller world order.
@@ -501,31 +536,31 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             and status is None
             and observe_solve.get() is None
             and not isinstance(generalized_input, wp.array)
-            and not passive_dt
+            and implicit_step is None
             and batches.can_group(runtime)
         ):
             return batches.execute(runtime, name, params, state, generalized_input)
         if workspace is None:
             stream = wp.get_stream(runtime.device) if runtime.device.is_cuda else None
-            workspace = getattr(scratch, "workspace", None)
+            cache = implicit_step._scratch if implicit_step is not None else scratch
+            workspace = getattr(cache, "mechanics_workspace", None)
             if (
                 workspace is None
                 or workspace.target != target
-                or scratch.stream != stream
-                or scratch.passive_dt != passive_dt
+                or cache.mechanics_stream != stream
             ):
-                workspace = (
-                    runtime_workspace(runtime, name)
-                    if target is None and not passive_dt
-                    else allocate_workspace(
-                        runtime, name, target=target, passive_dt=passive_dt
-                    )
-                )
-                scratch.workspace = workspace
-                scratch.stream = stream
-                scratch.passive_dt = passive_dt
+                if implicit_step is not None:
+                    workspace = allocate_step_workspace(implicit_step)
+                elif target is None:
+                    workspace = runtime_workspace(runtime, name)
+                else:
+                    workspace = allocate_workspace(runtime, name, target=target)
+                cache.mechanics_workspace = workspace
+                cache.mechanics_stream = stream
         elif (
             workspace.runtime is not runtime
+            or workspace._step
+            != (ref(implicit_step) if implicit_step is not None else None)
             or workspace.name != name
             or workspace.target != target
         ):

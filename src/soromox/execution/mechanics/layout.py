@@ -6,6 +6,7 @@ import numpy as np
 
 from ... import model as sm
 from . import traversal
+from .coupling import joint_impedance
 
 BODY, RECTANGLE, CIRCLE, ELLIPSE = range(4)
 # Site metadata, common to host and device.
@@ -190,7 +191,7 @@ def dynamics(
         builder.finish(targets, sample_polynomials=sample_polynomials),
         np.asarray(sites, float),
         np.array(joints, np.int32).reshape(-1, 3),
-        coupling(model),
+        joint_impedance(model),
         sum(
             0.5 * np.asarray(x.rest) @ np.asarray(x.stiffness) @ np.asarray(x.rest)
             for x in model.spec.passive_elements
@@ -208,27 +209,3 @@ def dynamics(
         ),
         tuple(builder.offsets[x] for x in model.spec.links if x.strain_plane == "xy"),
     )
-
-
-def coupling(model: sm.Model) -> np.ndarray:
-    """Assemble physical spring preload, stiffness and damping in joint order.
-
-    Args:
-        model: Supported built mechanism.
-
-    Returns:
-        Rows containing preload and two dense coupling matrices.
-    """
-    num_dofs = model.num_generalized_velocities
-    out = np.zeros((num_dofs, 1 + 2 * num_dofs))
-    for element in model.spec.passive_elements:
-        if isinstance(element, sm.JointImpedance):
-            velocity_indices = np.array(
-                [model[j].layout.v.start for j in element.joints]
-            )
-            out[velocity_indices, 0] += np.asarray(element.stiffness) @ element.rest
-            out[np.ix_(velocity_indices, velocity_indices + 1)] += element.stiffness
-            out[np.ix_(velocity_indices, velocity_indices + num_dofs + 1)] += (
-                element.damping
-            )
-    return out

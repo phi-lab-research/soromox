@@ -398,7 +398,12 @@ def execute(
             else:
                 raise TypeError("Expected heterogeneous model operands")
         if not isinstance(operation, str):
-            result, diagnostics = replace(operation, runtime=local)._advance(*args)
+            if not hasattr(operation._scratch, "group_integrators"):
+                operation._scratch.group_integrators = {}
+            integrators = operation._scratch.group_integrators
+            if local not in integrators:
+                integrators[local] = replace(operation, runtime=local)
+            result, diagnostics = integrators[local]._advance(*args)
         elif operation == "actuation_matrix":
             terms, diagnostics = local.query(operation).evaluate(*args, **options)
             result = terms[local.models[0]]

@@ -72,7 +72,7 @@ def eval_query(
             params[model, link.spec, "reference_strain"] + weights @ q[link.layout.q]
         ]
     kinematic = name in ("forward_kinematics", "jacobian")
-    plan = (
+    dynamics = (
         None
         if kinematic
         else layout.dynamics(
@@ -87,7 +87,7 @@ def eval_query(
             model, run.num_worlds, values["target"], run._frame_rows.get(model)
         )
         if kinematic
-        else plan.path
+        else dynamics.path
     )
     path.coordinates = graph.sample(path.coordinates)[None]
     if len(path.strain_basis.samples) > 1:
@@ -130,7 +130,7 @@ def eval_query(
             return (
                 record_recursive_dynamics(
                     graph,
-                    plan,
+                    dynamics,
                     packed,
                     q,
                     v,
@@ -145,24 +145,27 @@ def eval_query(
             external = values.get("external_force")
             if external is not None:
                 force += external
-            passive_dt = integrator.passive_dt if integrator else 0.0
+            dt = (
+                integrator.dt
+                if integrator and integrator.implicit_passive_forces
+                else 0.0
+            )
             if implicit_solve is not None:
-                a = implicit_solve(plan, packed, q, v, force)
+                a = implicit_solve(dynamics, packed, q, v, force)
             elif run.forward_dynamics_solver == "recursive":
                 a = record_recursive_dynamics(
                     graph,
-                    plan,
+                    dynamics,
                     packed,
                     q,
                     v,
                     np.zeros_like(v),
                     effort=force,
-                    passive_dt=passive_dt,
+                    coupling=integrator._joint_coupling(model) if integrator else None,
+                    dt=dt,
                 )
             else:
-                mass, c, g, p, *_ = assembly.assemble(
-                    graph, plan, packed, q, v, passive_dt
-                )
+                mass, c, g, p, *_ = assembly.assemble(graph, dynamics, packed, q, v, dt)
                 a = linear_algebra.record_linear_solve(mass, force - c - g - p)
             return (
                 (a,)
@@ -170,7 +173,7 @@ def eval_query(
                 else (configuration_rate(q, v), a, zdot)
             )
         mass, c, g, p, d, elastic, gravity = assembly.assemble(
-            graph, plan, packed, q, v
+            graph, dynamics, packed, q, v
         )
         if name == "static_residual":
             return (g + p - d,)

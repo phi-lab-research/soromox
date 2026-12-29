@@ -6,14 +6,15 @@ from typing import Any
 import warp as wp
 
 from .. import commands as submit
+from .coupling import retain_coupling, solve_coupled_load_kernel
 from .dense import solve_dense_inertia_kernel
 from .recursive import RecursiveFactors, solve_recursive_inertia_kernel
 from .workspace import _Buffers
 
 
 @dataclass(frozen=True)
-class InertiaFactors:
-    """Store a dense or recursive inertia solve for additional loads.
+class DynamicsFactors:
+    """Store a dense or recursive dynamics solve for additional loads.
 
     Attributes:
         kernel: Native solve for the selected dynamics method.
@@ -24,7 +25,7 @@ class InertiaFactors:
     operands: tuple[Any, ...]
 
     @classmethod
-    def capture(cls, group: _Buffers) -> "InertiaFactors":
+    def capture(cls, group: _Buffers) -> "DynamicsFactors":
         """Detach a completed solve from its temporary storage.
 
         Args:
@@ -46,10 +47,13 @@ class InertiaFactors:
             saved.load = wp.empty_like(group.factors.load)
             kernel = solve_recursive_inertia_kernel
             operands = [saved, wp.clone(group.path.columns)]
+            if group.coupling is not None:
+                kernel = solve_coupled_load_kernel
+                operands.append(retain_coupling(group.coupling.factors))
         return cls(kernel, tuple(operands))
 
     def solve(self, seed: wp.array, result: wp.array) -> None:
-        """Apply the inverse inertia without repeating elimination.
+        """Apply the inverse effective inertia without repeating elimination.
 
         Args:
             seed: Shared or per-world generalized forces.
@@ -77,7 +81,7 @@ class ForwardDynamicsStage:
     """
 
     acceleration: wp.array
-    factors: InertiaFactors
+    factors: DynamicsFactors
 
     @classmethod
     def capture(cls, group: _Buffers) -> "ForwardDynamicsStage":
@@ -89,4 +93,4 @@ class ForwardDynamicsStage:
         Returns:
             Private acceleration and factors in double precision.
         """
-        return cls(wp.clone(group.result), InertiaFactors.capture(group))
+        return cls(wp.clone(group.result), DynamicsFactors.capture(group))

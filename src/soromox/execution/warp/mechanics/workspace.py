@@ -12,12 +12,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from math import prod
 from typing import Any
+from weakref import ReferenceType, ref
 
 import numpy as np
 import warp as wp
 
 from .... import model as sm
 from ... import mechanics as mech
+from ...integration.fixed import FixedStepIntegrator
 from ...mechanics import DynamicsTerms, traversal
 from ...mechanics import layout as offsets
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
@@ -33,6 +35,7 @@ from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..fields import bind_fields
 from .assembly import Dynamics, Mass
+from .coupling import CoupledJoints, allocate_coupling
 from .kernels import SiteContributions
 from .kinematics import Motion, Path, Vec6d
 from .recursive import RecursiveFactors, allocate_recursive_factors
@@ -86,12 +89,12 @@ class _Stages:
     """Per-site scratch shared by projection, assembly and solve."""
 
 
-def _use_stages(num_dofs: int, plan: traversal.Traversal) -> bool:
+def _use_stages(num_dofs: int, motion_path: traversal.Traversal) -> bool:
     """Identify a rod with active deformation and mass sites.
 
     Args:
         num_dofs: Number of generalized velocities.
-        plan: Motion increments and mass samples.
+        motion_path: Motion increments and mass samples.
 
     Returns:
         Whether staged projection handles this layout. Batch size and
@@ -99,34 +102,39 @@ def _use_stages(num_dofs: int, plan: traversal.Traversal) -> bool:
     """
     return bool(
         num_dofs
-        and len(plan.targets)
+        and len(motion_path.targets)
         and np.any(
-            (plan.steps[:, traversal.KIND] == traversal.BACKBONE)
-            & (plan.steps[:, traversal.START] < plan.steps[:, traversal.STOP])
+            (motion_path.steps[:, traversal.KIND] == traversal.BACKBONE)
+            & (
+                motion_path.steps[:, traversal.START]
+                < motion_path.steps[:, traversal.STOP]
+            )
         )
     )
 
 
 def _allocate_cuda_dense_stages(
-    num_worlds: int, num_dofs: int, plan: traversal.Traversal, device: Any
+    num_worlds: int, num_dofs: int, motion_path: traversal.Traversal, device: Any
 ) -> _Stages:
     """Allocate all five passes' scratch once for a model group.
 
     Args:
         num_worlds: Group row count.
         num_dofs: Generalized velocity width.
-        plan: Motion traversal and mass samples.
+        motion_path: Motion traversal and mass samples.
         device: CUDA device of the runtime.
 
     Returns:
         Private buffers reused by direct queries and prepared launches.
     """
-    shape = (len(plan.targets), num_worlds)
+    shape = (len(motion_path.targets), num_worlds)
     sites = SiteContributions()
     sites.columns = wp.empty((*shape, num_dofs), dtype=Vec6d, device=device)
     sites.moments = wp.empty((*shape, num_dofs), dtype=wp.vec3d, device=device)
     sites.loads = wp.empty((*shape, 3 * num_dofs + 1), dtype=wp.float64, device=device)
-    valid = wp.empty((len(plan.steps) - 1, num_worlds), dtype=wp.int32, device=device)
+    valid = wp.empty(
+        (len(motion_path.steps) - 1, num_worlds), dtype=wp.int32, device=device
+    )
     return _Stages(valid, sites)
 
 
@@ -204,7 +212,7 @@ class _TreeStages:
 
 
 def _allocate_cuda_tree_stages(
-    plan: traversal.Traversal,
+    motion_path: traversal.Traversal,
     schedule: BlockSchedule,
     rigid_sizes: np.ndarray,
     num_worlds: int,
@@ -213,7 +221,7 @@ def _allocate_cuda_tree_stages(
     """Prepare independent motion and factor schedules once per layout.
 
     Args:
-        plan: Motion increments and quadrature targets.
+        motion_path: Motion increments and quadrature targets.
         schedule: Recursive block partition.
         rigid_sizes: Rigid group lengths, negative for aggregated members.
         num_worlds: Local batch size.
@@ -222,11 +230,11 @@ def _allocate_cuda_tree_stages(
     Returns:
         Reusable branch descriptors and per-world scratch.
     """
-    parents = plan.steps[:, traversal.PARENT].astype(np.int32)
+    parents = motion_path.steps[:, traversal.PARENT].astype(np.int32)
     parents[0] = -1
     prefixes = np.full(len(parents), -1, np.int32)
     prefixes[schedule.prefixes[:, 0]] = np.arange(len(schedule.prefixes))
-    owned = np.zeros(len(plan.targets), dtype=bool)
+    owned = np.zeros(len(motion_path.targets), dtype=bool)
     sites = schedule.sources[:, 1]
     owned[sites[sites >= 0]] = True
     fixed_sites = np.flatnonzero((rigid_sizes > 0) | (~owned & (rigid_sizes == 0)))
@@ -257,6 +265,7 @@ class _Buffers:
         factors: Local factors for direct recursive forward dynamics.
         stages: Optional CUDA scratch for dense projection.
         tree: Optional CUDA schedules for recursive forward dynamics.
+        coupling: Reduced joint factors for coupled recursive steps.
         dof_indices: Model columns for a compact frame query, otherwise None.
         bound_commands: Cached execution on stable internal arrays.
     """
@@ -285,6 +294,8 @@ class _Buffers:
     """Present only when the forward solve uses separate passes."""
     tree: _TreeStages | None
     """Branch schedules and recursive diagnostics."""
+    coupling: CoupledJoints | None
+    """Active joint modes and per-world reduced solve scratch."""
     dof_indices: wp.array | None
     """Velocity column map for frame gathering and Jacobian scatter."""
     bound_commands: dict[int, Callable[[], None]] = field(
@@ -309,6 +320,7 @@ class Workspace:
         target: Frame or per-model frame mapping.
         groups: Native buffers by model.
         status_codes: Scratch codes in global order.
+        _step: Owner of implicit scratch, absent for ordinary queries.
     """
 
     runtime: ModelRuntime
@@ -316,6 +328,9 @@ class Workspace:
     target: Any
     groups: dict[sm.Model, _Buffers | _StrainBuffers]
     status_codes: wp.array
+    _step: ReferenceType[FixedStepIntegrator] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 def _describe(
@@ -483,7 +498,7 @@ def runtime_workspace(runtime: ModelRuntime, name: str) -> Workspace:
     if not hasattr(cache, "groups"):
         cache.groups = {}
     previous, groups = cache.groups.get(name, (None, {}))
-    workspace = allocate_workspace(
+    workspace = _allocate_workspace(
         runtime, name, _reuse=groups if previous == stream else None
     )
     cache.groups[name] = (stream, workspace.groups)
@@ -496,7 +511,44 @@ def allocate_workspace(
     *,
     target: Any = None,
     fused: bool = False,
-    passive_dt: float = 0.0,
+) -> Workspace:
+    """Allocate double precision assembly scratch on the runtime device.
+
+    Args:
+        runtime: Prepared Warp runtime.
+        name: Query name.
+        target: Frame for a pose, Jacobian or strain sample.
+        fused: Force a single dense forward kernel to reduce CUDA scratch.
+
+    Returns:
+        Reusable workspace with independent group buffers.
+    """
+    return _allocate_workspace(runtime, name, target=target, fused=fused)
+
+
+def allocate_step_workspace(owner: FixedStepIntegrator) -> Workspace:
+    """Bind the mechanics equation selected by an integration method.
+
+    Args:
+        owner: Bound method and step duration.
+
+    Returns:
+        Private implicit scratch or the ordinary forward dynamics workspace.
+    """
+    if owner.implicit_passive_forces:
+        return _allocate_workspace(
+            owner.runtime, "forward_dynamics", implicit_step=owner
+        )
+    return runtime_workspace(owner.runtime, "forward_dynamics")
+
+
+def _allocate_workspace(
+    runtime: ModelRuntime,
+    name: str,
+    *,
+    target: Any = None,
+    fused: bool = False,
+    implicit_step: FixedStepIntegrator | None = None,
     _reuse: dict | None = None,
 ) -> Workspace:
     """Allocate double precision assembly scratch on the runtime device.
@@ -506,7 +558,7 @@ def allocate_workspace(
         name: Query name.
         target: Frame for a pose, Jacobian or strain sample.
         fused: Force a single dense forward kernel to reduce CUDA scratch.
-        passive_dt: Step duration for implicit passive forces, or zero.
+        implicit_step: Bound step that owns the effective dynamics equation.
         _reuse: Internal runtime scratch transferred across a model replacement.
 
     Returns:
@@ -546,17 +598,20 @@ def allocate_workspace(
         factors = None
         tree = None
         width = num_dofs
+        coupling = implicit_step._joint_coupling(model) if implicit_step else None
         dynamics = None
         if isinstance(sites, offsets.Dynamics):
-            plan = sites.path
+            motion_path = sites.path
             dynamics = Dynamics()
             dynamics.rest_energy = sites.rest_energy
-            dynamics.passive_dt = wp.float64(passive_dt)
+            dynamics.dt = wp.float64(implicit_step.dt if implicit_step else 0.0)
             dynamics.compute_stiffness = name == "stiffness_matrix"
             dynamics.sites = wp.array(sites.sites, dtype=wp.float64, device=device)
             dynamics.joints = wp.array(sites.joints, dtype=wp.int32, device=device)
             dynamics.impedance = wp.array(
-                sites.impedance, dtype=wp.float64, device=device
+                sites.impedance if coupling is None else coupling.local_impedance,
+                dtype=wp.float64,
+                device=device,
             )
             dynamics.recursive = recursive
             dynamics.supports_planar_inertia = sites.supports_planar_inertia
@@ -565,7 +620,7 @@ def allocate_workspace(
                 dtype=int,
                 device=device,
             )
-            rigid_group_sizes = np.zeros(len(plan.targets), dtype=np.int32)
+            rigid_group_sizes = np.zeros(len(motion_path.targets), dtype=np.int32)
             for first, stop in sites.rigid_groups:
                 rigid_group_sizes[first] = stop - first
                 rigid_group_sizes[first + 1 : stop] = -1
@@ -574,21 +629,21 @@ def allocate_workspace(
             )
             if sites.rigid_groups:
                 dynamics.cached_physical_params = wp.empty(
-                    (num_worlds, plan.width), dtype=wp.float64, device=device
+                    (num_worlds, motion_path.width), dtype=wp.float64, device=device
                 )
                 dynamics.has_cached_params = wp.zeros(
                     num_worlds, dtype=int, device=device
                 )
             if recursive or sites.rigid_groups:
                 dynamics.masses = wp.empty(
-                    (num_worlds, len(plan.targets)), dtype=Mass, device=device
+                    (num_worlds, len(motion_path.targets)), dtype=Mass, device=device
                 )
             terms_width = num_dofs * num_dofs + 3 * num_dofs
             if recursive_forward:
                 terms_width = 2 * num_dofs
-                schedule = elimination_schedule(plan)
+                schedule = elimination_schedule(motion_path)
                 width = schedule.width
-                if passive_dt:
+                if implicit_step is not None:
                     dynamics.step_width = width
                     terms_width += num_dofs * width
                 # A rigid serial chain has neither independent strain samples
@@ -597,14 +652,14 @@ def allocate_workspace(
                     device.is_cuda
                     and num_dofs
                     and (
-                        _use_stages(num_dofs, plan)
+                        _use_stages(num_dofs, motion_path)
                         or not np.array_equal(
                             schedule.blocks[:, 2], np.arange(len(schedule.blocks)) - 1
                         )
                     )
                 ):
                     tree = _allocate_cuda_tree_stages(
-                        plan, schedule, rigid_group_sizes, num_worlds, device
+                        motion_path, schedule, rigid_group_sizes, num_worlds, device
                     )
                 factors = allocate_recursive_factors(
                     schedule, num_worlds, num_dofs, device
@@ -615,13 +670,13 @@ def allocate_workspace(
                     model.joint_layouts[0].v.stop,
                     int(
                         max(
-                            plan.steps[:, traversal.STOP]
-                            - plan.steps[:, traversal.START]
+                            motion_path.steps[:, traversal.STOP]
+                            - motion_path.steps[:, traversal.START]
                         )
                     ),
                 )
                 dynamics.accelerations = wp.empty(
-                    (num_worlds, len(plan.steps)), dtype=Vec6d, device=device
+                    (num_worlds, len(motion_path.steps)), dtype=Vec6d, device=device
                 )
                 dynamics.reactions = wp.empty_like(dynamics.accelerations)
             dynamics.terms = wp.empty(  # type: ignore[assignment]
@@ -630,14 +685,14 @@ def allocate_workspace(
                 device=device,
             )
         else:
-            plan = sites
-            width = len(plan.strain_basis.components)
+            motion_path = sites
+            width = len(motion_path.strain_basis.components)
         path = allocate_path(
-            plan, num_worlds, width, device, name != "forward_kinematics"
+            motion_path, num_worlds, width, device, name != "forward_kinematics"
         )
         path.recursive = recursive
-        size = plan.width
-        num_active_dofs = len(plan.strain_basis.components)
+        size = motion_path.width
+        num_active_dofs = len(motion_path.strain_basis.components)
         width = (
             num_dofs * num_dofs + 3 * num_dofs
             if isinstance(layout.shape, DynamicsTerms)
@@ -654,19 +709,21 @@ def allocate_workspace(
             and not fused
             and isinstance(sites, offsets.Dynamics)
             and not sites.rigid_groups
-            and _use_stages(num_dofs, plan)
+            and _use_stages(num_dofs, motion_path)
         ):
-            stages = _allocate_cuda_dense_stages(num_worlds, num_dofs, plan, device)
-            if passive_dt:
+            stages = _allocate_cuda_dense_stages(
+                num_worlds, num_dofs, motion_path, device
+            )
+            if implicit_step is not None:
                 # One compact triangle per deformable site. Rigid attachments
                 # can target a deformable node but add no stiffness.
-                ranges = np.zeros((len(plan.targets), 3), dtype=np.int32)
+                ranges = np.zeros((len(motion_path.targets), 3), dtype=np.int32)
                 entry_count = 0
-                for site, node in enumerate(plan.targets):
+                for site, node in enumerate(motion_path.targets):
                     if sites.sites[site, offsets.SHAPE] == offsets.BODY:
                         continue
-                    first = int(plan.steps[node, traversal.START])
-                    stop = int(plan.steps[node, traversal.STOP])
+                    first = int(motion_path.steps[node, traversal.START])
+                    stop = int(motion_path.steps[node, traversal.STOP])
                     ranges[site] = first, stop, entry_count
                     site_width = stop - first
                     entry_count += site_width * (site_width + 1) // 2
@@ -699,9 +756,12 @@ def allocate_workspace(
             factors,
             stages,
             tree,
+            allocate_coupling(coupling, num_worlds, device)
+            if coupling is not None
+            else None,
             None
-            if plan.dof_indices is None
-            else wp.array(plan.dof_indices, dtype=wp.int32, device=device),
+            if motion_path.dof_indices is None
+            else wp.array(motion_path.dof_indices, dtype=wp.int32, device=device),
         )
     return Workspace(
         runtime,
@@ -709,11 +769,12 @@ def allocate_workspace(
         dict(target) if isinstance(target, dict) else target,
         {m: groups[m] for m in runtime.groups},
         wp.empty(runtime.num_worlds, dtype=wp.int32, device=device),
+        ref(implicit_step) if implicit_step is not None else None,
     )
 
 
 def allocate_path(
-    plan: traversal.Traversal,
+    motion_path: traversal.Traversal,
     num_worlds: int,
     num_dofs: int,
     device: Any,
@@ -722,7 +783,7 @@ def allocate_path(
     """Upload static descriptors and preallocate reusable spatial buffers.
 
     Args:
-        plan: Resolved mechanical path.
+        motion_path: Resolved mechanical path.
         num_worlds: Local world count.
         num_dofs: Active velocity width.
         device: Warp device.
@@ -732,23 +793,29 @@ def allocate_path(
         Device arrays shared across evaluations.
     """
     path = Path()
-    path.steps = wp.array(plan.steps, dtype=wp.float64, device=device)
-    path.coordinates = wp.array(plan.coordinates, dtype=wp.float64, device=device)
+    path.steps = wp.array(motion_path.steps, dtype=wp.float64, device=device)
+    path.coordinates = wp.array(
+        motion_path.coordinates, dtype=wp.float64, device=device
+    )
     path.strain_basis.components = wp.array(
-        plan.strain_basis.components, dtype=wp.int32, device=device
+        motion_path.strain_basis.components, dtype=wp.int32, device=device
     )
     path.strain_basis.coefficients = wp.array(
-        plan.strain_basis.coefficients, dtype=wp.float64, device=device
+        motion_path.strain_basis.coefficients, dtype=wp.float64, device=device
     )
     path.strain_basis.samples = wp.array(
-        plan.strain_basis.samples, dtype=wp.float64, device=device
+        motion_path.strain_basis.samples, dtype=wp.float64, device=device
     )
-    path.targets = wp.array(plan.targets, dtype=wp.int32, device=device)
+    path.targets = wp.array(motion_path.targets, dtype=wp.int32, device=device)
     path.poses = wp.empty(  # type: ignore[assignment]
-        (num_worlds, len(plan.steps)), dtype=Motion, device=device
+        (num_worlds, len(motion_path.steps)), dtype=Motion, device=device
     )
     path.columns = wp.empty(  # type: ignore[assignment]
-        (num_worlds, len(plan.steps), max(1, num_dofs) if compute_columns else 1),
+        (
+            num_worlds,
+            len(motion_path.steps),
+            max(1, num_dofs) if compute_columns else 1,
+        ),
         dtype=Vec6d,
         device=device,
     )

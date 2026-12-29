@@ -9,8 +9,10 @@ from jax import Array
 from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
+from ...integration.fixed import FixedStepIntegrator
 from ...mechanics import layout, traversal
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
+from ...mechanics.coupling import JointCoupling
 from ...mechanics.queries import (
     DERIVED_MATRICES,
     EFFORT_QUERIES,
@@ -35,7 +37,7 @@ _Result = Array | mech.DynamicsTerms[Array]
 
 
 def _one(
-    plan: layout.Dynamics | None,
+    dynamics: layout.Dynamics | None,
     name: str,
     target: traversal.Traversal | None,
     packed_params: Array,
@@ -44,12 +46,13 @@ def _one(
     data: Array,
     coordinates: Array,
     schedule: BlockSchedule | None,
-    passive_dt: float,
+    dt: float,
+    coupling: JointCoupling | None,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
     Args:
-        plan: Dynamics layout for the batch.
+        dynamics: Dynamics layout for the batch.
         name: Validated mechanical query.
         target: Moving reference for frame queries, otherwise None.
         packed_params: Physical fields in traversal order.
@@ -58,7 +61,8 @@ def _one(
         data: Prescribed force or acceleration.
         coordinates: Endpoint coordinates for the current world.
         schedule: Static block partition for recursive dynamics and inertia products.
-        passive_dt: Implicit passive interval in seconds, or zero.
+        dt: Implicit interval in seconds or zero for ordinary queries.
+        coupling: Nonlocal joint loads, if present.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -82,13 +86,15 @@ def _one(
             result = full.at[..., indices].set(result)
         valid &= jnp.isfinite(q).all()
     elif name in DERIVED_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES:
-        assert plan is not None
-        result, valid = eval_dynamics_term(plan, name, packed_params, q, v, coordinates)
+        assert dynamics is not None
+        result, valid = eval_dynamics_term(
+            dynamics, name, packed_params, q, v, coordinates
+        )
     else:
-        assert plan is not None
+        assert dynamics is not None
         if schedule is not None:
             return eval_recursive_dynamics(
-                plan,
+                dynamics,
                 schedule,
                 packed_params,
                 q,
@@ -96,13 +102,12 @@ def _one(
                 name=name,
                 generalized_input=data,
                 coordinates=coordinates,
-                passive_dt=passive_dt,
+                dt=dt,
+                coupling=coupling,
             )
         if name == "static_residual":
             v = jnp.zeros_like(v)
-        terms, valid = assemble(
-            plan, name, packed_params, q, v, coordinates, passive_dt=passive_dt
-        )
+        terms, valid = assemble(dynamics, name, packed_params, q, v, coordinates, dt=dt)
         if name == "static_residual":
             result = terms.gravity_force + terms.passive_force
         elif name in mech.TERM_NAMES:
@@ -134,7 +139,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         Callable yielding a native value and status.
     """
     model = runtime.models[0]
-    plan = (
+    dynamics = (
         None if name in mech.KINEMATICS else layout.dynamics(model, runtime.num_worlds)
     )
 
@@ -142,8 +147,8 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     if name in EFFORT_QUERIES or (
         name == "forward_dynamics" and runtime.forward_dynamics_solver == "recursive"
     ):
-        assert plan is not None
-        schedule = elimination_schedule(mass_path(plan))
+        assert dynamics is not None
+        schedule = elimination_schedule(mass_path(dynamics))
 
     def evaluate(
         params: Parameters,
@@ -151,7 +156,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         *,
         target: sm.Frame | None = None,
         generalized_input: Array | None = None,
-        passive_dt: float = 0.0,
+        implicit_step: FixedStepIntegrator | None = None,
         workspace: object | None = None,
         out: object | None = None,
         status: Status | None = None,
@@ -163,7 +168,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             state: Independent configurations and velocities on the runtime device.
             target: Frame selection for kinematics.
             generalized_input: Validated external force or prescribed acceleration.
-            passive_dt: Implicit passive interval in seconds, zero for instantaneous dynamics.
+            implicit_step: Bound method for implicit passive forces, otherwise None.
             workspace: Must be None on JAX.
             out: Must be None on JAX.
             status: Must be None on JAX.
@@ -198,12 +203,12 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             codes = jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
             return result, make_status(codes, OPERATION_IDS[name])
         mount = None
-        if plan is None:
+        if dynamics is None:
             assert target is not None
             mount = traversal.kinematics(model, runtime.num_worlds, target).compact()
             path = mount
         else:
-            path = plan.path
+            path = dynamics.path
         values = [params._leaves[k] for k in path.fields]
         coordinates = runtime._ops.array(runtime, path.coordinates)
         varying_modes = len(path.strain_basis.samples) > 1
@@ -218,6 +223,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             if generalized_input is None
             else generalized_input
         )
+
+        dt = implicit_step.dt if implicit_step else 0.0
+        coupling = implicit_step._joint_coupling(model) if implicit_step else None
 
         def one(
             q: Array, v: Array, operand: Array, endpoints: Array, *leaves: Array
@@ -234,20 +242,24 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             Returns:
                 One query value and scalar failure code.
             """
-            local_plan, local_mount = plan, mount
+            local_dynamics, local_mount = dynamics, mount
             if varying_modes:
                 samples = leaves[-1]
                 leaves = leaves[:-1]
                 local_path = replace(
                     path, strain_basis=replace(path.strain_basis, samples=samples[None])
                 )
-                if plan is None:
+                if dynamics is None:
                     local_mount = local_path
                 else:
-                    local_plan = replace(plan, path=local_path)
+                    local_dynamics = replace(dynamics, path=local_path)
+            if coupling is not None:
+                local_dynamics = replace(
+                    local_dynamics, impedance=coupling.local_impedance
+                )
             packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
             return _one(
-                local_plan,
+                local_dynamics,
                 name,
                 local_mount,
                 packed_params,
@@ -256,7 +268,8 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 operand,
                 endpoints,
                 schedule,
-                passive_dt,
+                dt,
+                coupling,
             )
 
         result, code = map_worlds(

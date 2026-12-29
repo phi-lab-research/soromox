@@ -31,7 +31,7 @@ class Dynamics:
 
     Attributes:
         rest_energy: Constant elastic energy contribution in joules.
-        passive_dt: Step duration for implicit passive loads, or zero.
+        dt: Step duration for implicit passive loads, or zero.
         step_width: Local column capacity for recursive step corrections.
         step_ranges: First coordinate, exclusive end and storage offset per
             dense CUDA site, when integrating passive forces implicitly.
@@ -55,7 +55,7 @@ class Dynamics:
     """
 
     rest_energy: wp.float64
-    passive_dt: wp.float64
+    dt: wp.float64
     step_width: int
     step_ranges: wp.array[wp.vec3i]
     step_entries: wp.array2d[wp.float64]
@@ -133,7 +133,7 @@ def joint_terms(
         )
         for k in range(2 * num_dofs):
             effort += data.impedance[index, 1 + k] * params[world, offset + k]
-        h = data.passive_dt
+        h = data.dt
         if h > wp.float64(0.0):
             stiffness = params[world, field + layout.STIFFNESS]
             damping = params[world, field + layout.DAMPING]
@@ -299,7 +299,7 @@ def eval_mass_site(
     first = int(path.steps[node, traversal.START])
     stop = int(path.steps[node, traversal.STOP])
     fraction = data.sites[site, layout.FRACTION]
-    h = data.passive_dt
+    h = data.dt
     delta_xi = Vec6d()
     for j in range(first, stop):
         coordinate = params[world, offset + j]

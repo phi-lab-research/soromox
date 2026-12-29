@@ -1,6 +1,7 @@
 """Shared integration checks for actuators, passive forces and open trees."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -344,6 +345,7 @@ def check_implicit_mechanism(
     array: Callable,
     host: Callable[[Any], np.ndarray],
     compile_query: Callable,
+    single: smx.ModelRuntime | None = None,
 ) -> None:
     """Compare a step with independent public operators on a tree or floating rod.
 
@@ -352,6 +354,7 @@ def check_implicit_mechanism(
         array: Native array constructor.
         host: Read a native array as NumPy.
         compile_query: Compile the combined evaluation on JAX.
+        single: Optional single precision runtime for the same model.
     """
     h = 0.002
     params = run.parameters()
@@ -391,6 +394,33 @@ def check_implicit_mechanism(
     position = run.retract_configuration(state.q, array(h * velocity))
     np.testing.assert_allclose(host(result.v), velocity, rtol=1e-8, atol=1e-9)
     np.testing.assert_allclose(host(result.q), host(position), rtol=1e-8, atol=1e-10)
+    if single is not None:
+        # Assemble the reference in double precision. Rounding a poorly
+        # conditioned mass matrix before the solve can dominate the error.
+        fields = single.parameters()
+        initial = single.state(
+            fields,
+            q=single.import_arrays(host(state.q).astype(np.float32)),
+            v=single.import_arrays(v.astype(np.float32)),
+        )
+        solver = single.integrator(smx.LinearlyImplicitEuler(), dt=h)
+
+        @compile_query
+        def advance(p: Parameters, x: State) -> State:
+            """Advance the same mechanism in single precision.
+
+            Args:
+                p: Physical parameters.
+                x: Initial state.
+
+            Returns:
+                State at the end of one accepted step.
+            """
+            return solver.step(p, x, errors="return")[0]
+
+        actual = advance(fields, initial)
+        np.testing.assert_allclose(host(actual.v), velocity, rtol=2e-4, atol=2e-5)
+        np.testing.assert_allclose(host(actual.q), host(position), rtol=2e-5, atol=1e-6)
 
 
 def coupled_joints() -> sm.Model:
@@ -409,6 +439,96 @@ def coupled_joints() -> sm.Model:
             damping=((2.0, -1.0), (-1.0, 2.0)),
         )
     ).build()
+
+
+def coupled_tree(*, coupled: bool = True) -> sm.Model:
+    """Mount two rigid branches on a bending trunk.
+
+    Args:
+        coupled: Connect the branches with two overlapping differential springs.
+
+    Returns:
+        Tree with one independent coupling direction and distinct rest positions.
+    """
+    trunk = uniform_rod("trunk", 0.18)
+    spec = sm.ModelSpec(trunk, gravity=(0.0, -9.81, 0.0))
+    joints = tuple(
+        sm.JointSpec.revolute(name, axis=(0.0, 0.0, 1.0)) for name in ("a", "b")
+    )
+    for joint, mass in zip(joints, (0.05, 0.08), strict=True):
+        link = sm.LinkSpec(
+            f"branch_{joint.name}",
+            mass=mass,
+            com=(0.04, 0.0, 0.0),
+            inertia_com=sm.diagonal_inertia(1e-5, 4e-5, 4e-5),
+            tip=(0.08, 0.0, 0.0),
+        )
+        spec = spec.attach(link, joint=joint, parent=trunk.frame(fraction=0.8))
+    if coupled:
+        differential = np.array([[1.0, -1.0], [-1.0, 1.0]])
+        spec = spec.with_passive_elements(
+            sm.JointImpedance(
+                "spring",
+                joints=joints,
+                rest=(0.12, -0.1),
+                stiffness=6.5 * differential,
+                damping=0.09 * differential,
+            ),
+            sm.JointImpedance(
+                "return",
+                joints=joints[::-1],
+                rest=(0.03, 0.15),
+                stiffness=0.8 * differential,
+                damping=0.01 * differential,
+            ),
+        )
+    return spec.build(
+        spatial_discretization={
+            trunk: sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+        }
+    )
+
+
+def check_coupled_products(
+    run: smx.ModelRuntime, array: Callable, host: Callable
+) -> None:
+    """Differentiate a coupled solve across reuse of the primal workspace.
+
+    Args:
+        run: Two joint mechanism.
+        array: Native input constructor.
+        host: Read an array for comparison.
+    """
+    params = run.parameters()
+    state = run.state(params, q=array([[0.15, -0.03]]), v=array([[0.2, 0.4]]))
+    direction = array([[1.0, -0.5]])
+    seed = array([[0.25, 0.8]])
+    method = smx.LinearlyImplicitEuler()
+    original = run.integrator(method, dt=0.02)
+    stepper = replace(original, dt=0.1)
+    expected = run.integrator(method, dt=0.1).step(params, state)
+    np.testing.assert_allclose(host(stepper.step(params, state).v), host(expected.v))
+    for mode in ("mixed", "autodiff"):
+        query = stepper.query("step", derivative_mode=mode, wrt=("state",))
+        y, linear = query.linearize(params, state, run.control())
+        with linear:
+            eps = 1e-6
+            velocities = []
+            for sign in (-1, 1):
+                q = array(host(state.q) + sign * eps * host(direction))
+                velocities.append(host(stepper.step(params, state.at.set(q=q)).v))
+            difference = (velocities[1] - velocities[0]) / (2 * eps)
+            tangent = linear.jvp(state=state.tangent(q=direction))
+            gradient = linear.vjp(y.tangent(v=seed))
+            np.testing.assert_allclose(
+                host(tangent.v), difference, rtol=1e-7, atol=1e-8
+            )
+            np.testing.assert_allclose(
+                host(gradient.state.q) @ host(direction).T,
+                difference @ host(seed).T,
+                rtol=1e-7,
+                atol=1e-8,
+            )
 
 
 def check_linearly_implicit_euler(
@@ -430,11 +550,12 @@ def check_linearly_implicit_euler(
         compile_query: Optional transformation for expensive reference queries.
     """
 
-    def prepare(model: sm.Model) -> smx.ModelRuntime:
+    def prepare(model: sm.Model, dtype: str = "float64") -> smx.ModelRuntime:
         """Bind the selected mechanism.
 
         Args:
             model: Discretized mechanism.
+            dtype: Runtime precision.
 
         Returns:
             A single world or two oscillator instances.
@@ -442,7 +563,7 @@ def check_linearly_implicit_euler(
         return model.prepare(
             backend=backend,
             device=device,
-            dtype="float64",
+            dtype=dtype,
             forward_dynamics_solver=solver,
             num_worlds=2 if case == "oscillator" else 1,
         )
@@ -454,7 +575,7 @@ def check_linearly_implicit_euler(
             values: Values in world order.
 
         Returns:
-            A native double precision array.
+            A native array in the runtime precision.
         """
         return run.import_arrays(np.asarray(values, dtype=np.float64))
 
@@ -470,13 +591,21 @@ def check_linearly_implicit_euler(
                 "tree": mixed_tree,
                 "floating": floating_rod_with_payload,
                 "coupling": coupled_joints,
+                "branches": coupled_tree,
             }[case]()
         )
-        if case == "coupling" and solver == "recursive":
-            with pytest.raises(smx.UnsupportedQueryError, match="dense"):
-                run.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
-        else:
-            check_implicit_mechanism(run, array, host, compile_query)
+        single = (
+            prepare(run.models[0], "float32")
+            if case in ("coupling", "branches")
+            else None
+        )
+        check_implicit_mechanism(run, array, host, compile_query, single)
+        if case == "coupling":
+            check_coupled_products(run, array, host)
+        if case == "branches" and solver == "recursive":
+            model = run.models[0]
+            stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=0.002)
+            assert stepper._joint_coupling(model).modes.shape[0] == 1
 
 
 def axial_rod() -> sm.Model:
