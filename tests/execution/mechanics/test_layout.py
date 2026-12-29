@@ -8,6 +8,9 @@ from soromox import DynamicsTerms
 from soromox import model as sm
 from soromox.execution import defaults
 from soromox.execution.mechanics import layout, output_shape, traversal
+from soromox.execution.mechanics.coordinate_impedance import (
+    decompose_coordinate_impedance,
+)
 from tests.cases.mechanisms import (
     CosineBasis,
     bending_rod,
@@ -17,7 +20,7 @@ from tests.cases.mechanisms import (
     serial_model,
     uniform_rod,
 )
-from tests.execution.integration_cases import coupled_tree
+from tests.execution.integration_cases import coupled_modes, coupled_tree
 
 
 def test_physical_columns() -> None:
@@ -129,10 +132,9 @@ def test_scalar_joint_offsets_and_coordinate_impedance() -> None:
     offsets = description.scalar_joint_offsets
     np.testing.assert_array_equal(offsets[:, 0], [2, 3])
     impedance = description.coordinate_impedance
-    assert impedance.shape == (4, 9)
-    np.testing.assert_array_equal(impedance[:2], 0)
-    np.testing.assert_array_equal(impedance[:, [1, 2, 5, 6]], 0)
-    assert impedance[2, 4] == impedance[3, 3] != 0
+    np.testing.assert_array_equal(impedance.pairs, [[2, 2], [2, 3], [3, 2], [3, 3]])
+    np.testing.assert_array_equal(impedance.preload[:2], 0)
+    np.testing.assert_allclose(impedance.coefficients[1:3], [[-7.3, -0.1]] * 2)
 
 
 def test_mass_site_layout() -> None:
@@ -179,10 +181,122 @@ def test_impedance_across_bases() -> None:
         }
     )
     # Six base rates, two left coefficients, then the right coefficient.
-    expected = np.zeros((9, 19))
-    expected[7:, 0] = [0.0, 0.5]
-    expected[7:, 8:10] = [[2.0, 1.0], [1.0, 3.0]]
-    expected[7:, 17:] = [[0.2, 0.1], [0.1, 0.5]]
+    impedance = layout.build_dynamics_layout(model, 1).coordinate_impedance
+    np.testing.assert_array_equal(impedance.pairs, [[7, 7], [7, 8], [8, 7], [8, 8]])
+    np.testing.assert_allclose(impedance.preload, [0.0] * 8 + [0.5], atol=1e-15)
     np.testing.assert_allclose(
-        layout.build_dynamics_layout(model, 1).coordinate_impedance, expected
+        impedance.coefficients, [[2, 0.2], [1, 0.1], [1, 0.1], [3, 0.5]]
+    )
+
+
+def test_impedance_partition() -> None:
+    """Equivalent declarations use the same two responses and sparse local rows."""
+    assert decompose_coordinate_impedance(coupled_modes(), 0.01) is None
+    link = uniform_rod("rod", 0.25)
+    targets = tuple(
+        link.strain_coordinate(component="kappa_z", cell=i) for i in range(8)
+    )
+    stiffness = np.eye(8)
+    stiffness[0, 7] = stiffness[7, 0] = -0.5
+    rest = np.arange(8) * 0.01
+
+    def build(*groups: list[int]) -> sm.Model:
+        """Specify the same matrix as one or more components.
+
+        Args:
+            *groups: Coordinate indices for each independent element.
+
+        Returns:
+            A rod with one coupled pair and six independent springs.
+        """
+        elements = tuple(
+            sm.CoordinateImpedance(
+                str(i),
+                coordinates=tuple(targets[j] for j in group),
+                rest=rest[group],
+                stiffness=stiffness[np.ix_(group, group)],
+                damping=0.01 * stiffness[np.ix_(group, group)],
+            )
+            for i, group in enumerate(groups)
+        )
+        return sm.ModelSpec(link, passive_elements=elements).build(
+            spatial_discretization=sm.GVS.legendre(
+                order=0, cells=8, strain_components=("kappa_z",)
+            )
+        )
+
+    for model in (build(list(range(8))), build([7, 0], list(range(1, 7)))):
+        correction = decompose_coordinate_impedance(model, 0.01)
+        assert correction is not None
+        u = correction.impedance_factor
+        assert u.shape == (2, 8)
+        local = correction.local_coordinate_impedance
+        assert local.pairs.shape == local.coefficients.shape == (6, 2)
+        cross = stiffness.copy()
+        cross[1:7, 1:7] = 0
+        np.testing.assert_allclose(u.T @ u, 0.0002 * cross)
+        np.testing.assert_allclose(
+            u.T @ correction.projected_spring_coefficients, cross
+        )
+        np.testing.assert_allclose(
+            u.T @ correction.projected_preload + local.preload, stiffness @ rest
+        )
+
+
+def test_impedance_rank_and_cancellation() -> None:
+    """Keep weak independent modes and remove null directions and cancelling pairs."""
+    link = uniform_rod("rod", 0.25)
+    targets = tuple(
+        link.strain_coordinate(component="kappa_z", cell=i) for i in range(8)
+    )
+    choice = sm.GVS.legendre(order=0, cells=8, strain_components=("kappa_z",))
+    direction = np.arange(1.0, 9.0)
+    spring = sm.CoordinateImpedance(
+        "spring",
+        coordinates=targets,
+        rest=direction,
+        stiffness=np.outer(direction, direction),
+        damping=np.zeros((8, 8)),
+    )
+    spec = sm.ModelSpec(link, passive_elements=(spring,))
+    step = 0.01
+    correction = decompose_coordinate_impedance(
+        spec.build(spatial_discretization=choice), step
+    )
+    assert correction is not None
+    assert correction.impedance_factor.shape == (1, 8)
+    np.testing.assert_allclose(
+        correction.impedance_factor.T @ correction.impedance_factor,
+        step**2 * np.asarray(spring.stiffness),
+    )
+    pair = sm.CoordinateImpedance(
+        "pair",
+        coordinates=targets[:2],
+        rest=(0.1, 0.2),
+        stiffness=((1.0, 5e-11), (5e-11, 1e-20)),
+        damping=np.zeros((2, 2)),
+    )
+    weak = spec.with_passive_elements(pair).build(spatial_discretization=choice)
+    correction = decompose_coordinate_impedance(weak, step)
+    assert correction is not None
+    u = correction.impedance_factor
+    assert u.shape == (2, 8)
+    np.testing.assert_allclose((u.T @ u)[:2, :2], step**2 * np.asarray(pair.stiffness))
+    opposing = sm.CoordinateImpedance(
+        "opposing",
+        coordinates=targets[:2],
+        rest=(0.3, 0.4),
+        stiffness=((1.0, -5e-11), (-5e-11, 1e-20)),
+        damping=np.zeros((2, 2)),
+    )
+    uncoupled = spec.with_passive_elements(pair, opposing).build(
+        spatial_discretization=choice
+    )
+    assert decompose_coordinate_impedance(uncoupled, step) is None
+    terms = layout.build_dynamics_layout(uncoupled, 1).coordinate_impedance
+    np.testing.assert_array_equal(terms.pairs, [[0, 0], [1, 1]])
+    np.testing.assert_allclose(
+        terms.preload[:2],
+        np.asarray(pair.stiffness) @ pair.rest
+        + np.asarray(opposing.stiffness) @ opposing.rest,
     )

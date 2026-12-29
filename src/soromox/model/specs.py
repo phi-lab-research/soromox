@@ -310,7 +310,7 @@ class LinkSpec(_FrameOwner):
 
     def strain_coordinate(
         self, *, component: str, mode: int = 0, cell: int = 0
-    ) -> StrainCoordinate:
+    ) -> Coordinate:
         """Select one strain coefficient for a passive element.
 
         Args:
@@ -324,31 +324,33 @@ class LinkSpec(_FrameOwner):
         Raises:
             ValueError: If the link lacks a backbone or a selector is invalid.
         """
-        return StrainCoordinate(self, component=component, mode=mode, cell=cell)
+        return Coordinate(self, component=component, mode=mode, cell=cell)
 
 
 @dataclass(frozen=True, slots=True)
-class StrainCoordinate:
-    """Identify one coefficient of a link's strain increment.
+class Coordinate:
+    """Select a scalar joint motion or one coefficient of a rod's strain increment.
 
-    The selected basis defines the coefficient's units and normalization.
-    Model construction checks that the cell and mode exist.
+    Use JointSpec.coordinate or LinkSpec.strain_coordinate. Model construction
+    checks that the cell and mode exist in the chosen spatial discretization.
 
     Args:
-        link: Physical rod link.
-        component: One of kappa_x, kappa_y, kappa_z, sigma_x, sigma_y or sigma_z.
+        owner: Physical joint or rod link.
+        motion: Scalar member of a compound joint, otherwise None.
+        component: Strain component name for a rod.
         mode: Zero-based mode within the component.
-        cell: Zero-based strain cell on the link.
+        cell: Zero-based strain cell along the link.
 
     Raises:
-        ValueError: If the target lacks a backbone, the component is unknown
-            or either index is a negative or nonintegral value.
+        ValueError: If the owner and selector are incompatible.
     """
 
-    link: LinkSpec
-    """Rod owning this coefficient."""
+    owner: JointSpec | LinkSpec
+    """Joint or link that owns this coordinate."""
     _: KW_ONLY
-    component: str
+    motion: JointSpec | None = None
+    """Selected scalar member of a compound joint."""
+    component: str | None = None
     """Canonical strain component name."""
     mode: int = 0
     """Index within the component's basis."""
@@ -356,13 +358,24 @@ class StrainCoordinate:
     """Index of the strain cell."""
 
     def __post_init__(self) -> None:
-        """Validate the selector independently of the spatial discretization."""
-        if not isinstance(self.link, LinkSpec) or self.link.length is None:
-            raise ValueError("A strain coordinate requires a rod link")
-        if not isinstance(self.component, str) or self.component not in _COMPONENTS:
-            raise ValueError(f"Unknown strain component {self.component!r}")
+        """Check the selector before resolving the spatial discretization."""
         object.__setattr__(self, "mode", _integer(self.mode, "mode", minimum=0))
         object.__setattr__(self, "cell", _integer(self.cell, "cell", minimum=0))
+        if isinstance(self.owner, JointSpec):
+            if self.component is not None or self.mode or self.cell:
+                raise ValueError("A joint coordinate cannot select strain")
+            if self.owner.kind == "compound":
+                if self.motion not in self.owner.motions:
+                    raise ValueError("Select one scalar motion of this compound joint")
+            elif self.owner.kind not in _SCALAR or self.motion is not None:
+                raise ValueError("Expected a scalar joint without a motion selector")
+        else:
+            if not isinstance(self.owner, LinkSpec) or self.owner.length is None:
+                raise ValueError("A strain coordinate requires a rod link")
+            if self.motion is not None:
+                raise ValueError("A strain coordinate cannot select a joint motion")
+            if not isinstance(self.component, str) or self.component not in _COMPONENTS:
+                raise ValueError(f"Unknown strain component {self.component!r}")
 
 
 _SCALAR = ("revolute", "prismatic", "screw")
@@ -495,6 +508,20 @@ class JointSpec(_FrameOwner):
             if lower >= upper:
                 raise ValueError("Limits must be increasing")
             object.__setattr__(self, "limits", (lower, upper))
+
+    def coordinate(self, *, motion: JointSpec | None = None) -> Coordinate:
+        """Select one internal joint coordinate.
+
+        Args:
+            motion: Member of a compound joint. Omit for a scalar joint.
+
+        Returns:
+            A coordinate in radians or metres, according to the motion.
+
+        Raises:
+            ValueError: If the selection does not identify one scalar motion.
+        """
+        return Coordinate(self, motion=motion)
 
     @classmethod
     def fixed(

@@ -15,6 +15,7 @@ from ..mechanics.coordinate_impedance import (
     CoordinateImpedanceDecomposition,
     decompose_coordinate_impedance,
 )
+from ..mechanics.layout import impedance_block_schedule
 from ..queries import ErrorPolicy, UnsupportedQueryError
 from ..status import Status
 from .protocols import StepOperator
@@ -101,8 +102,15 @@ class FixedStepIntegrator:
             self.uses_implicit_passive_forces
             and self.runtime.forward_dynamics_solver == "recursive"
         ):
-            for model in self.runtime.groups:
-                impedance_decomposition = decompose_coordinate_impedance(model, self.dt)
+            for model, worlds in self.runtime.groups.items():
+                if not model._impedance_indices:
+                    continue
+                schedule = impedance_block_schedule(
+                    model, len(worlds), self.runtime._frame_rows.get(model)
+                )
+                impedance_decomposition = decompose_coordinate_impedance(
+                    model, self.dt, schedule=schedule
+                )
                 if impedance_decomposition is not None:
                     self._impedance_decompositions[model] = impedance_decomposition
 

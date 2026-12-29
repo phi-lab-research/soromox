@@ -7,7 +7,7 @@ from dataclasses import KW_ONLY, dataclass
 import numpy as np
 
 from .._validation import _as_vector, _finite, _positive_scalar
-from ..specs import _SCALAR, JointSpec, StrainCoordinate
+from ..specs import Coordinate
 from .transmissions import Tendon
 
 _Matrix = tuple[tuple[float, ...], ...]
@@ -49,7 +49,7 @@ class CoordinateImpedance:
 
     Args:
         name: Passive element name.
-        coordinates: Scalar joints or strain coefficients in matrix order.
+        coordinates: Selectors from JointSpec.coordinate or LinkSpec.strain_coordinate in matrix order.
         rest: Unloaded values in the selected coordinate units, shape (n,).
         stiffness: Passive matrix [row effort per column position], shape (n, n).
         damping: Passive matrix [row effort per column velocity], shape (n, n).
@@ -61,7 +61,7 @@ class CoordinateImpedance:
     name: str
     """Element name for diagnostics."""
     _: KW_ONLY
-    coordinates: tuple[JointSpec | StrainCoordinate, ...]
+    coordinates: tuple[Coordinate, ...]
     """Ordered scalar coordinates."""
     rest: tuple[float, ...]
     """Unloaded values in coordinate order."""
@@ -75,14 +75,10 @@ class CoordinateImpedance:
         coordinates = tuple(self.coordinates)
         if (
             not coordinates
-            or any(
-                not isinstance(target, StrainCoordinate)
-                and not (isinstance(target, JointSpec) and target.kind in _SCALAR)
-                for target in coordinates
-            )
+            or any(not isinstance(target, Coordinate) for target in coordinates)
             or len(set(coordinates)) != len(coordinates)
         ):
-            raise ValueError("Expected distinct scalar joints or strain coordinates")
+            raise ValueError("Expected distinct scalar coordinates")
         object.__setattr__(self, "coordinates", coordinates)
         object.__setattr__(
             self, "rest", _as_vector(self.rest, len(coordinates), "rest")

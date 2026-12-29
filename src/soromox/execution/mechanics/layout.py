@@ -6,7 +6,11 @@ import numpy as np
 
 from ... import model as sm
 from . import traversal
-from .coordinate_impedance import assemble_coordinate_impedance
+from .blocks import BlockSchedule, elimination_schedule
+from .coordinate_impedance import (
+    CoordinateImpedanceTerms,
+    assemble_coordinate_impedance,
+)
 
 BODY, RECTANGLE, CIRCLE, ELLIPSE = range(4)
 # Site metadata, common to host and device.
@@ -112,7 +116,7 @@ class DynamicsLayout:
     """One row per attached mass or quadrature point."""
     scalar_joint_offsets: np.ndarray
     """Velocity index and packed offsets of the axis and rest position per scalar joint."""
-    coordinate_impedance: np.ndarray
+    coordinate_impedance: CoordinateImpedanceTerms
     """Preload, stiffness and damping in generalized velocity order."""
     elastic_energy_offset: float
     """Elastic energy offset in joules."""
@@ -270,3 +274,36 @@ def build_dynamics_layout(
         ),
         tuple(builder.offsets[x] for x in model.spec.links if x.strain_plane == "xy"),
     )
+
+
+def impedance_block_schedule(
+    model: sm.Model, num_worlds: int, frame_rows: tuple[int, ...] | None
+) -> BlockSchedule | None:
+    """Resolve the elimination order only when clipped mounts can merge cells.
+
+    Args:
+        model: Mechanism with coordinate impedance.
+        num_worlds: Number of worlds in this group.
+        frame_rows: Original world rows for the physical mounts.
+
+    Returns:
+        The actual schedule for potentially merged cells, otherwise None
+        to use the independent joint and cell ranges directly.
+    """
+    frames = [edge.parent for edge in model.spec.connections]
+    frames.extend(body.frame for body in model.spec.inertias)
+    clipped = {
+        frame.owner
+        for frame in frames
+        if frame.binding == sm.FrameBinding.ABSCISSA
+        or isinstance(frame.coordinate, tuple)
+    }
+    if not clipped or not any(
+        link.link in clipped
+        and link.spatial_discretization is not None
+        and link.spatial_discretization.cells > 1
+        for link in model.link_layouts
+    ):
+        return None
+    description = build_dynamics_layout(model, num_worlds, frame_rows=frame_rows)
+    return elimination_schedule(description.motion_traversal)

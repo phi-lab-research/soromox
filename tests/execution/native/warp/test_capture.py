@@ -14,7 +14,12 @@ from tests.cases.mechanisms import (
     floating_rod_with_payload,
     serial_model,
 )
-from tests.execution.integration_cases import braced_rod, coupled_joints, rotor
+from tests.execution.integration_cases import (
+    braced_rod,
+    coupled_joints,
+    coupled_modes,
+    rotor,
+)
 
 
 @pytest.mark.parametrize("count", [1, 2, 3])
@@ -207,6 +212,7 @@ def test_consecutive_steps(
         rod,
         coupled_joints(),
         braced_rod(),
+        coupled_modes(),
     ]
     run = smx.ModelRuntime.from_models(
         models,

@@ -55,17 +55,16 @@ def eval_armature_and_passive_terms(
     Returns:
         Armature, passive effort, damping, preload and reference energy.
     """
-    passive_force = -dynamics_layout.coordinate_impedance[:, 0].astype(object)
+    impedance = dynamics_layout.coordinate_impedance
+    preload = impedance.preload.astype(object)
+    passive_force = -preload
     damping = np.zeros_like(v)
-    coords = np.r_[q, v]
-    for i, j in zip(
-        *np.nonzero(dynamics_layout.coordinate_impedance[:, 1:]), strict=True
+    for (i, j), (stiffness, viscosity) in zip(
+        impedance.pairs, impedance.coefficients, strict=True
     ):
-        effort = dynamics_layout.coordinate_impedance[i, j + 1] * coords[j]
-        passive_force[i] += effort
-        if j >= len(v):
-            damping[i] += effort
-    preload = dynamics_layout.coordinate_impedance[:, 0].astype(object)
+        loss = viscosity * v[j]
+        passive_force[i] += stiffness * q[j] + loss
+        damping[i] += loss
     elastic_energy_offset = dynamics_layout.elastic_energy_offset
     joint_armature = np.zeros_like(v)
     for j, _, offset in dynamics_layout.scalar_joint_offsets:

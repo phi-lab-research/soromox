@@ -42,7 +42,8 @@ class DynamicsWorkspace:
             Empty when both orders agree.
         scalar_joint_offsets: Velocity index, axis offset and passive field offset per scalar joint.
         impedance_entries: Nonzero stiffness or damping pairs in row-major order.
-        coordinate_impedance: Preload, stiffness and damping in generalized velocity order.
+        impedance_coefficients: Stiffness and damping for each nonzero pair.
+        impedance_preload: Spring preload in generalized velocity order.
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
         supports_planar_inertia: Whether planar projection preserves the complete system inertia.
@@ -67,7 +68,8 @@ class DynamicsWorkspace:
     active_site_indices: wp.array[int]
     scalar_joint_offsets: wp.array2d[int]
     impedance_entries: wp.array[wp.vec2i]
-    coordinate_impedance: wp.array2d[wp.float64]
+    impedance_coefficients: wp.array[wp.vec2d]
+    impedance_preload: wp.array[wp.float64]
     terms: wp.array2d[wp.float64]
     recursive: bool
     supports_planar_inertia: bool
@@ -153,22 +155,31 @@ def initialize_armature_and_passive_terms(
         pair = dynamics_workspace.impedance_entries[entry]
         row = pair[0]
         column = pair[1]
-        stiffness = dynamics_workspace.coordinate_impedance[row, 1 + column]
-        damping = dynamics_workspace.coordinate_impedance[row, 1 + num_dofs + column]
+        coefficients = dynamics_workspace.impedance_coefficients[entry]
+        stiffness = coefficients[0]
+        damping = coefficients[1]
         position = packed_params[world, configuration_offset + column]
         rate = packed_params[world, configuration_offset + num_dofs + column]
         effort = stiffness * position + damping * rate
         if row != previous_row:
-            effort -= dynamics_workspace.coordinate_impedance[row, 0]
+            effort -= dynamics_workspace.impedance_preload[row]
             previous_row = row
         if h > wp.float64(0.0):
             effort += h * stiffness * rate
-            # The reduced solve has already excluded coupled elements from
-            # the recursive workspace, leaving only diagonal entries.
-            slot = row * num_dofs + column
-            if dynamics_workspace.recursive:
-                slot = num_dofs + row
-            dynamics_workspace.terms[world, slot] += h * (damping + h * stiffness)
+            correction = h * (damping + h * stiffness)
+            if not dynamics_workspace.recursive:
+                dynamics_workspace.terms[world, row * num_dofs + column] += correction
+            elif row == column:
+                dynamics_workspace.terms[world, num_dofs + row] += correction
+            elif column < row:
+                # Use the same lower triangle as the material stiffness.
+                slot = (
+                    2 * num_dofs
+                    + row * dynamics_workspace.max_block_dofs
+                    + row
+                    - column
+                )
+                dynamics_workspace.terms[world, slot] += correction
         dynamics_workspace.terms[world, passive + row] += effort
     return valid
 

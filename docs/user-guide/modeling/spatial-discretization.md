@@ -5,6 +5,11 @@ and [sensor](frames-and-inertias.md#mount-a-sensor-along-a-rod). Run those
 blocks first to define `upper`, `lower`, `material` and `loaded_arm`.
 All choices here use `soromox.model` and require only the core package.
 
+Use `link.strain_coordinate(component="kappa_z", cell=0, mode=0)` to select
+one coefficient for [coordinate impedance](links-and-joints.md#couple-coordinates).
+Cell and mode indices start at zero. Angular coefficients use radians per
+metre by default and radians with `normalize_rotation=True`.
+
 ## Choose a strain basis per link
 
 Build several models from the same physical arm. A rigid approximation

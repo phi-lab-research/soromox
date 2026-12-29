@@ -29,15 +29,20 @@ def test_arm_motor_and_coupled_passive_matrix() -> None:
     stiffness[0, 1] = stiffness[1, 0] = -0.1
     springs = smx.CoordinateImpedance(
         "springs",
-        coordinates=[shoulder, elbow],
+        coordinates=[shoulder.coordinate(), elbow.coordinate()],
         rest=(0, 0),
         stiffness=stiffness,
         damping=np.diag(case.damping),
     )
-    assert springs.coordinates == (shoulder, elbow)
-    for invalid_target in (shoulder, forearm, smx.JointSpec.free()):
-        with pytest.raises(ValueError, match="distinct scalar joints"):
-            replace(springs, coordinates=(shoulder, invalid_target))
+    assert springs.coordinates == (shoulder.coordinate(), elbow.coordinate())
+    for invalid_target in (
+        shoulder.coordinate(),
+        shoulder,
+        forearm,
+        smx.JointSpec.free(),
+    ):
+        with pytest.raises(ValueError, match="distinct scalar coordinates"):
+            replace(springs, coordinates=(shoulder.coordinate(), invalid_target))
     stiffness[:] = 0
     model = graph.with_passive_elements(springs).build()
     assert model.spec.passive_elements[0].stiffness == ((0.5, -0.1), (-0.1, 0.3))
@@ -56,7 +61,9 @@ def test_arm_motor_and_coupled_passive_matrix() -> None:
         compliant_arm().with_passive_elements(springs)
     arm = compliant_arm()
     with pytest.raises(ValueError, match="Duplicate stiffness"):
-        arm.with_passive_elements(replace(springs, coordinates=arm.joints))
+        arm.with_passive_elements(
+            replace(springs, coordinates=tuple(j.coordinate() for j in arm.joints))
+        )
     for invalid in ([[1, 2], [2, 1]], [[1, 0], [1, 1]], [[1]], [[np.nan, 0], [0, 1]]):
         with pytest.raises(ValueError, match="damping"):
             replace(springs, damping=invalid)
@@ -109,3 +116,43 @@ def test_strain_coordinate_validation() -> None:
     )
     assert first._impedance_indices[element] == (5,)
     assert second._impedance_indices[element] == (3,)
+
+
+def test_joint_coordinate_selection() -> None:
+    """Resolve compound motion identity and reject ambiguous selectors."""
+    yaw = smx.JointSpec.revolute("yaw", axis=(0, 0, 1))
+    slide = smx.JointSpec.prismatic("slide", axis=(1, 0, 0))
+    wrist = smx.JointSpec.compound("wrist", motions=(yaw, slide))
+    for joint in (
+        wrist,
+        smx.JointSpec.fixed(),
+        smx.JointSpec.free(),
+        smx.JointSpec.planar(),
+    ):
+        with pytest.raises(ValueError):
+            joint.coordinate()
+    with pytest.raises(ValueError):
+        wrist.coordinate(motion=replace(slide))
+    with pytest.raises(ValueError):
+        yaw.coordinate(motion=slide)
+    with pytest.raises(ValueError):
+        replace(yaw.coordinate(), component="kappa_z")
+    rod = uniform_rod("rod", 0.2)
+    bend = rod.strain_coordinate(component="kappa_z")
+    assert isinstance(bend, smx.Coordinate)
+    assert isinstance(yaw.coordinate(), smx.Coordinate)
+    spring = smx.CoordinateImpedance(
+        "brace",
+        coordinates=(bend, wrist.coordinate(motion=slide)),
+        rest=(0, 0),
+        stiffness=np.eye(2),
+        damping=np.zeros((2, 2)),
+    )
+    model = smx.ModelSpec(rod, root_joint=wrist, passive_elements=(spring,)).build(
+        spatial_discretization=smx.GVS.legendre(order=0, strain_components=("kappa_z",))
+    )
+    assert model._impedance_indices[spring] == (2, 1)
+    with pytest.raises(ValueError, match="outside"):
+        model.spec.with_passive_elements(
+            replace(spring, coordinates=(bend, slide.coordinate()))
+        )

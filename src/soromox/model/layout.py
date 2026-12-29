@@ -233,28 +233,29 @@ def resolve_impedance_indices(
             continue
         indices = []
         for target in element.coordinates:
-            if isinstance(target, JointSpec):
-                indices.append(joint_indices[target])
+            if isinstance(target.owner, JointSpec):
+                indices.append(joint_indices[target.motion or target.owner])
                 continue
-            link = by_link[target.link]
+            link = by_link[target.owner]
             choice = link.spatial_discretization
             if choice is None or choice.basis is None:
                 raise ValueError(
-                    f"Rigid link {target.link.name!r} has no strain coordinates"
+                    f"Rigid link {target.owner.name!r} has no strain coordinates"
                 )
             if target.cell >= choice.cells:
                 raise ValueError(
-                    f"Missing strain cell {target.cell} on {target.link.name!r}"
+                    f"Missing strain cell {target.cell} on {target.owner.name!r}"
                 )
-            if target.link not in column_offsets:
-                column_offsets[target.link] = {
+            if target.owner not in column_offsets:
+                column_offsets[target.owner] = {
                     pair: i for i, pair in enumerate(choice.basis.columns)
                 }
-            columns = column_offsets[target.link]
+            columns = column_offsets[target.owner]
+            assert target.component is not None
             column = (_COMPONENTS.index(target.component), target.mode)
             if column not in columns:
                 raise ValueError(
-                    f"Missing {target.component} mode {target.mode} on {target.link.name!r}"
+                    f"Missing {target.component} mode {target.mode} on {target.owner.name!r}"
                 )
             indices.append(link.v.start + target.cell * len(columns) + columns[column])
         resolved[element] = tuple(indices)

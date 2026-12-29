@@ -4,11 +4,11 @@ Use `soromox.model` to describe a mechanism with the core installation.
 Keep the returned objects when you add components. Two links with the same
 name and dimensions still represent different pieces of hardware.
 
-1. [Connect links and joints](links-and-joints.md) to build a hinged rod or an articulated arm.
+1. [Connect links and joints](links-and-joints.md) and couple their coordinates with springs and dampers.
 2. [Choose a frame and attach inertia](frames-and-inertias.md) to place a sensor along a rod or a housing at a joint.
 3. [Choose a spatial discretization](spatial-discretization.md) and inspect the resulting coordinates and integration grid.
 4. [Define transmissions](transmissions.md) for joint drives, tendons, pushrods and pressure chambers.
-5. [Choose actuator models and passive loads](actuation.md) to describe actuator dynamics, coordinate impedance and tendon elasticity.
+5. [Choose actuator models](actuation.md) to describe actuator dynamics and tendon elasticity.
 6. [Select links, joints and parameters](selections.md) to follow a branch or locate actuator inputs.
 
 A model has one root and one incoming joint per link. Calling `attach`

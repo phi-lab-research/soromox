@@ -159,7 +159,7 @@ def check_arm(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     )
     springs = sm.CoordinateImpedance(
         "coupled",
-        coordinates=(elbow, shoulder),
+        coordinates=(elbow.coordinate(), shoulder.coordinate()),
         rest=rest,
         stiffness=stiffness,
         damping=damping,

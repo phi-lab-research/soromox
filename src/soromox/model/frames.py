@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 Vector3 = tuple[float, float, float]
 Matrix3 = tuple[Vector3, Vector3, Vector3]
-Coordinate = float | tuple[float, ...] | tuple[tuple[float, ...], ...]
+FrameCoordinate = float | tuple[float, ...] | tuple[tuple[float, ...], ...]
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -167,7 +167,7 @@ class Frame:
     binding: FrameBinding
     """Location rule on the owner."""
     _: KW_ONLY
-    coordinate: Coordinate | None = None
+    coordinate: FrameCoordinate | None = None
     """Reference abscissa [m] or unitless fraction in [0, 1], in world order."""
     chord_index: int | None = None
     """Simulation chord index for an imported chord frame."""
@@ -218,7 +218,7 @@ class Frame:
             raise ValueError(
                 f"Expected coordinates in [0, {upper}] with shape (), (W,) or (W,S)"
             )
-        coordinate: Coordinate
+        coordinate: FrameCoordinate
         if values.ndim == 2:
             coordinate = tuple(map(tuple, values.tolist()))
         elif values.ndim == 1:

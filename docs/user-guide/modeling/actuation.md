@@ -1,8 +1,7 @@
-# Actuators and passive loads
+# Actuators
 
 An actuator combines a [transmission](transmissions.md) with an actuator model.
-The model converts commands and internal state into efforts. Passive elements
-such as springs respond to the mechanism without a command.
+The model converts commands and internal state into efforts.
 
 These examples declare and validate the model with the core package.
 Force evaluation and time integration require solver support.
@@ -64,78 +63,6 @@ spring = smx.ElasticTendon(flexor.transmission, rest_length=0.19, stiffness=500.
 passive = spec.with_actuators().with_passive_elements(spring)
 ```
 
-## Couple two joints with springs
-
-`CoordinateImpedance` couples scalar joints and strain coefficients. The order
-of `coordinates` determines the order of the rest positions and the rows
-and columns of both matrices. Set the elasticity of a deformable link
-through its material and cross section.
-
-The shoulder motor accepts one torque command in Nm. The off-diagonal
-stiffness terms couple the shoulder and elbow. Declare the stiffness here
-only once to avoid counting it again on the joints.
-
-```python
-upper = smx.LinkSpec(
-    "upper", mass=1.0, com=(0.25, 0, 0),
-    inertia_com=smx.diagonal_inertia(0.02, 0.03, 0.04), tip=(0.50, 0, 0),
-)
-lower = smx.LinkSpec(
-    "lower", mass=0.8, com=(0.20, 0, 0),
-    inertia_com=smx.diagonal_inertia(0.01, 0.02, 0.02), tip=(0.40, 0, 0),
-)
-shoulder = smx.JointSpec.revolute("shoulder", axis=(0, 0, 1))
-elbow = smx.JointSpec.revolute("elbow", axis=(0, 1, 0))
-motor = smx.ActuatorSpec(
-    "motor", transmission=smx.JointEffort(shoulder), model=smx.DirectEffort(),
-)
-springs = smx.CoordinateImpedance(
-    "springs", coordinates=(shoulder, elbow), rest=(0.0, 0.0),
-    stiffness=((0.5, -0.1), (-0.1, 0.3)),
-    damping=((0.02, 0.0), (0.0, 0.01)),
-)
-arm = smx.ModelSpec(upper, root_joint=shoulder, actuators=(motor,))
-arm = arm.attach(lower, parent=upper.tip, joint=elbow).with_passive_elements(springs)
-assert arm.build().num_control_inputs == 1
-```
-
-## Couple a hinge to a bending mode
-
-A brace can resist the relative displacement between the elbow and a
-bending coefficient of the rod defined above. Here both coordinates use
-radians because the strain basis normalizes angular strain by link length.
-The stiffness matrix penalizes the difference between them.
-
-```python
-bend = rod.strain_coordinate(component="kappa_z", mode=0, cell=0)
-brace = smx.CoordinateImpedance(
-    "brace", coordinates=(elbow, bend), rest=(0.0, 0.0),
-    stiffness=((0.5, -0.5), (-0.5, 0.5)),
-    damping=((0.02, -0.02), (-0.02, 0.02)),
-)
-braced = smx.ModelSpec(rod, root_joint=elbow).with_passive_elements(brace)
-braced_model = braced.build(
-    spatial_discretization=smx.GVS.legendre(
-        order=1, strain_components=("kappa_z",), normalize_rotation=True,
-    )
-)
-assert braced_model.num_generalized_velocities == 3
-```
-
-`cell` and `mode` default to zero. Each mode index belongs to one
-component within a cell. Select another coefficient with the same
-method to couple two cells, components or links. The selector follows
-the basis chosen at build time. Check the units of the rest values and
-matrices when changing basis or normalization. With the default angular
-normalization disabled, curvature coefficients use radians per metre.
-
-The brace adds to the rod's material elasticity. In the declared coordinate
-order its contribution to `passive_force` is `K @ (q - rest) + D @ v`.
-Supply symmetric positive semidefinite matrices. Each target can appear
-once per element. Different elements may share a coordinate. A rigid
-link or missing coefficient raises an error at build time. Free and
-planar base poses cannot be selected.
-
 ## Describe a custom actuator model
 
 The custom actuator model accepts two voltages and a shared
@@ -144,6 +71,13 @@ first torque acts on the shoulder and its second on the elbow. The
 component name and version identify the evaluator on each backend.
 
 ```python
+shoulder = smx.JointSpec.revolute("shoulder", axis=(0, 0, 1))
+elbow = smx.JointSpec.revolute("elbow", axis=(0, 1, 0))
+forearm = smx.LinkSpec(
+    "forearm", length=0.15, density=rod.density,
+    cross_section=rod.cross_section, material=rod.material,
+)
+arm = smx.ModelSpec(rod, root_joint=shoulder).attach(forearm, parent=rod.tip, joint=elbow)
 actuator_model = smx.CustomActuatorModel(
     name="dual_motor", version="1",
     parameters=(smx.FieldSpec("gain", "1", (1.0, 1.2)),),
@@ -158,7 +92,7 @@ actuator_model = smx.CustomActuatorModel(
 pair = smx.ActuatorSpec(
     "pair", transmission=(smx.JointEffort(shoulder), smx.JointEffort(elbow)), model=actuator_model,
 )
-coupled = arm.with_actuators(pair).build()
+coupled = arm.with_actuators(pair).build(spatial_discretization=smx.GVS.rigid())
 assert (pair.num_control_inputs, pair.num_actuator_states, pair.num_efforts) == (3, 4, 2)
 assert (coupled.num_control_inputs, coupled.num_actuator_states, coupled.num_efforts) == (3, 4, 2)
 ```
@@ -177,7 +111,7 @@ assert filtered_pair.num_actuator_states == 7
 ```
 
 `with_actuators` returns a new specification with the supplied drives in
-order. It replaces the original motor and retains the springs.
+order.
 `with_passive_elements` likewise replaces the passive elements. See the
 [actuator reference](../../api/model/actuators.md) for ranges, sampling
 and output timing.

@@ -1,4 +1,4 @@
-# Actuators and passive loads
+# Actuators
 
 An actuator model describes how a command produces force, torque or pressure
 over time. Choose a [transmission](transmissions.md) for each output.
@@ -22,10 +22,6 @@ drive with filtered tension and pressure commands.
 Use the [parameter and state fields](specifications.md#parameter-and-state-fields)
 to describe parameters and initial state.
 
-## Passive elements
-
-::: soromox.model.StrainCoordinate
-
-::: soromox.model.CoordinateImpedance
+## Passive tendon
 
 ::: soromox.model.ElasticTendon

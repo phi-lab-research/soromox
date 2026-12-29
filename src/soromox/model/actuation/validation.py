@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..frames import Frame
-from ..specs import JointSpec, LinkSpec, StrainCoordinate
+from ..specs import JointSpec, LinkSpec
 from .passive import CoordinateImpedance
 from .transmissions import FixedTransmission, JointEffort
 from .transmissions.routing.route import (
@@ -72,13 +72,11 @@ def validate_loads(
     for element in spec.passive_elements:
         if isinstance(element, CoordinateImpedance):
             for i, target in enumerate(element.coordinates):
-                if isinstance(target, StrainCoordinate):
-                    if target.link not in owners:
-                        raise ValueError("Impedance link is outside this model")
+                if target.owner not in owners:
+                    raise ValueError("Impedance coordinate is outside this model")
+                if isinstance(target.owner, LinkSpec):
                     continue
-                joint = target
-                if joint not in joints:
-                    raise ValueError("Impedance joint is outside this model")
+                joint = target.motion or target.owner
                 for key in ("stiffness", "damping"):
                     if getattr(joint, key) and getattr(element, key)[i][i]:
                         raise ValueError(f"Duplicate {key} on joint {joint.name!r}")

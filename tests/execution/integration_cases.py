@@ -433,7 +433,7 @@ def coupled_joints() -> sm.Model:
     return spec.with_passive_elements(
         sm.CoordinateImpedance(
             "coupling",
-            coordinates=spec.joints,
+            coordinates=tuple(j.coordinate() for j in spec.joints),
             rest=(0.1, -0.2),
             stiffness=((9.0, 3.0), (3.0, 6.0)),
             damping=((2.0, -1.0), (-1.0, 2.0)),
@@ -469,14 +469,14 @@ def coupled_tree(*, coupled: bool = True) -> sm.Model:
         spec = spec.with_passive_elements(
             sm.CoordinateImpedance(
                 "spring",
-                coordinates=joints,
+                coordinates=tuple(j.coordinate() for j in joints),
                 rest=(0.12, -0.1),
                 stiffness=6.5 * differential,
                 damping=0.09 * differential,
             ),
             sm.CoordinateImpedance(
                 "return",
-                coordinates=joints[::-1],
+                coordinates=tuple(j.coordinate() for j in reversed(joints)),
                 rest=(0.03, 0.15),
                 stiffness=0.8 * differential,
                 damping=0.01 * differential,
@@ -595,8 +595,11 @@ def check_linearly_implicit_euler(
         check_implicit_mechanism(run, array, host, compile_query, single)
         if case == "brace":
             check_brace_loads(run, array, host, compile_query)
-        if case in ("coupling", "brace"):
+        if case in ("coupling", "brace", "local_modes"):
             check_coupled_products(run, array, host)
+        if case in ("local_modes", "clipped_cells"):
+            method = run.integrator(smx.LinearlyImplicitEuler(), dt=0.002)
+            assert method._impedance_decomposition(run.models[0]) is None
         if case == "branches" and solver == "recursive":
             model = run.models[0]
             stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=0.002)
@@ -628,7 +631,7 @@ def braced_rod() -> sm.Model:
     bend = beam.strain_coordinate(component="kappa_z")
     brace = sm.CoordinateImpedance(
         "brace",
-        coordinates=(bend, hinge),
+        coordinates=(bend, hinge.coordinate()),
         rest=(0.08, -0.02),
         stiffness=((1.0, -0.5), (-0.5, 0.25)),
         damping=((0.02, 0.01), (0.01, 0.01)),
@@ -742,7 +745,51 @@ def check_brace_loads(
     np.testing.assert_allclose(required, expected, rtol=1e-10, atol=1e-11)
 
 
+def coupled_modes() -> sm.Model:
+    """Couple two bending modes in one elimination block.
+
+    Returns:
+        A single cell with off-diagonal stiffness and damping.
+    """
+    link = uniform_rod("beam", 0.25)
+    brace = sm.CoordinateImpedance(
+        "brace",
+        coordinates=tuple(
+            link.strain_coordinate(component="kappa_z", mode=i) for i in range(2)
+        ),
+        rest=(0.08, -0.03),
+        stiffness=((1.0, -0.5), (-0.5, 0.5)),
+        damping=((0.02, 0.01), (0.01, 0.01)),
+    )
+    return sm.ModelSpec(link, passive_elements=(brace,)).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, strain_components=("kappa_z",), normalize_rotation=True
+        )
+    )
+
+
+def clipped_cells() -> sm.Model:
+    """Attach a sensor at a fixed distance along a rod with coupled cells.
+
+    Returns:
+        A floating rod whose two strain cells share one elimination block.
+    """
+    rod = coupled_cells()
+    sensor = sm.InertiaSpec(
+        "sensor",
+        rod.spec.root.frame(s=0.09),
+        mass=0.03,
+        com=(0.0, 0.0, 0.0),
+        inertia_com=sm.diagonal_inertia(1e-5, 2e-5, 2e-5),
+    )
+    return rod.spec.with_inertias(sensor).build(
+        spatial_discretization=rod.link_layouts[0].spatial_discretization
+    )
+
+
 _IMPLICIT_MECHANISMS = {
+    "clipped_cells": clipped_cells,
+    "local_modes": coupled_modes,
     "tree": mixed_tree,
     "floating": floating_rod_with_payload,
     "coupling": coupled_joints,
