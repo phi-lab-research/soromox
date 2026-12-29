@@ -55,6 +55,23 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
     params = run.parameters()
     with pytest.raises(NumericalError):
         run.project_state(params, run.state(params), iterations=2)
+    # Diagonal compliance makes the solve invertible while the two
+    # physical rows still prescribe the same tangent direction.
+    regularized = run.constraint_dynamics(
+        params, run.state(params), regularization=0.01
+    )
+    np.testing.assert_array_equal(host(regularized.rank), [1, 1])
+    np.testing.assert_allclose(
+        host(regularized.reactions[lock]),
+        host(regularized.reactions[other]),
+        rtol=1.0e-10,
+    )
+    np.testing.assert_allclose(
+        host(regularized.acceleration)[:, 1:]
+        + 0.01 * host(regularized.reactions[lock]),
+        0.0,
+        atol=1.0e-11,
+    )
 
 
 def check_floating_pin(prepare: Callable, host: Callable) -> None:

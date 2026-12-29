@@ -172,6 +172,53 @@ def rates_kernel(
     rate[w, i] = u
 
 
+@wp.func
+def _factor_response(
+    w: int,
+    jac: wp.array3d[wp.float64],
+    response: wp.array3d[wp.float64],
+    regularization: wp.float64,
+    tolerance: wp.float64,
+    system: wp.array3d[wp.float64],
+) -> int:
+    """Factor the constraint response with optional diagonal compliance.
+
+    Args:
+        w: World index.
+        jac: Physical tangent rows.
+        response: Mechanical response columns.
+        regularization: Diagonal compliance.
+        tolerance: Relative threshold for an unregularized pivot.
+        system: In place LDL factors.
+
+    Returns:
+        Number of independent pivots of the factored system.
+    """
+    rank = int(0)
+    zero = wp.float64(0.0)
+    n = jac.shape[2]
+    for i in range(jac.shape[1]):
+        for j in range(i + 1):
+            value = wp.float64(0.0)
+            for k in range(n):
+                value += jac[w, i, k] * response[w, j, k]
+            initial = value
+            for k in range(j):
+                value -= system[w, i, k] * system[w, j, k] * system[w, k, k]
+            if i == j:
+                if regularization > zero or value > tolerance * wp.abs(initial):
+                    rank += 1
+                else:
+                    value = wp.float64(0.0)
+                system[w, i, i] = value + regularization
+            else:
+                factor = wp.float64(0.0)
+                if system[w, j, j] > zero:
+                    factor = value / system[w, j, j]
+                system[w, i, j] = factor
+    return rank
+
+
 @wp.kernel(enable_backward=False)
 def solve_kernel(
     jac: wp.array3d[wp.float64],
@@ -214,7 +261,6 @@ def solve_kernel(
     count = jac.shape[1]
     n = jac.shape[2]
     zero = wp.float64(0.0)
-    rank[w] = 0
     codes[w] = 0
     for i in range(count):
         residual = error[w, i]
@@ -224,25 +270,10 @@ def solve_kernel(
             for k in range(n):
                 residual += jac[w, i, k] * wp.float64(free[w, k])
         reaction[w, i] = -residual
-        for j in range(i + 1):
-            value = wp.float64(0.0)
-            for k in range(n):
-                value += jac[w, i, k] * response[w, j, k]
-            initial = value
-            for k in range(j):
-                value -= system[w, i, k] * system[w, j, k] * system[w, k, k]
-            if i == j:
-                if value > tolerance * wp.abs(initial):
-                    rank[w] += 1
-                else:
-                    value = wp.float64(0.0)
-                system[w, i, i] = value + regularization
-            else:
-                factor = wp.float64(0.0)
-                if system[w, j, j] > zero:
-                    factor = value / system[w, j, j]
-                system[w, i, j] = factor
-                reaction[w, i] -= factor * reaction[w, j]
+    rank[w] = _factor_response(w, jac, response, regularization, tolerance, system)
+    for i in range(count):
+        for j in range(i):
+            reaction[w, i] -= system[w, i, j] * reaction[w, j]
     for index in range(count):
         i = count - 1 - index
         value = wp.float64(0.0)
@@ -251,6 +282,10 @@ def solve_kernel(
             for j in range(i + 1, count):
                 value -= system[w, j, i] * reaction[w, j]
         reaction[w, i] = value
+    if regularization > zero:
+        # Compliance can make duplicate rows invertible. Report the rank
+        # of the physical equations using the now disposable factor storage.
+        rank[w] = _factor_response(w, jac, response, zero, tolerance, system)
     for k in range(n):
         corrected = wp.float64(0.0)
         if mode != 1:
