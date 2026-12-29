@@ -3,7 +3,7 @@
 import numpy as np
 
 from .... import model as sm
-from ...actuation.layout import span_layout
+from ...actuation.layout import custom_spans, span_layout
 from ...queries import UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ..math.expressions import ExpressionGraph, cos, cross, positive, sin, sqrt
@@ -93,8 +93,13 @@ def eval_actuation(
                 plan = span_layout(model, span)
                 length = params[model, plan.link, "length"].item()
                 ref = params[model, plan.link, "reference_strain"]
-                for node, basis in zip(plan.nodes, plan.basis, strict=True):
+                sample_key = custom_spans(model).get(span)
+                for i, (node, basis) in enumerate(
+                    zip(plan.nodes, plan.basis, strict=True)
+                ):
                     weight, distance, y, z0, dy, dz, sign, profile = node
+                    if sample_key is not None:
+                        y, z0, dy, dz = params[sample_key].reshape(-1, 4)[i]
                     if model[
                         plan.link
                     ].layout.spatial_discretization.normalize_rotation:

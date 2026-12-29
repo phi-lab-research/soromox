@@ -1,6 +1,7 @@
 """Resolve material quadrature and scalar actuator channels at binding."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import lru_cache
 
 import numpy as np
 
@@ -146,6 +147,66 @@ def span_layout(
     return SpanLayout(link, layout.q, layout.v, samples, nodes, starts, modes)
 
 
+@lru_cache(maxsize=64)
+def custom_spans(model: sm.Model) -> dict[sm.Span, tuple]:
+    """Assign one editable sample field to each distinct custom span.
+
+    Args:
+        model: Built transmission topology.
+
+    Returns:
+        Parameter keys shared by drives using the same span.
+    """
+    fields = {}
+    for drive in model.spec.actuators:
+        for target in drive.transmissions:
+            route = getattr(target, "route", None)
+            if not isinstance(route, sm.Route):
+                continue
+            for span in route.elements:
+                profile = getattr(getattr(span, "routing", None), "profile", None)
+                if (
+                    isinstance(profile, sm.routing.CustomProfile)
+                    and profile.evaluate is not None
+                ):
+                    fields.setdefault(
+                        span, (model, drive, f"route_samples_{len(fields)}")
+                    )
+    return fields
+
+
+def profile_samples(
+    model: sm.Model, span: sm.Span, profile: sm.routing.CustomProfile
+) -> np.ndarray:
+    """Sample a replacement on the original quadrature and drawing grids.
+
+    Args:
+        model: Spatial layout of the mechanism.
+        span: Authored custom span.
+        profile: New offset and slope evaluator.
+
+    Returns:
+        Quadrature samples followed by drawing samples, each with four components.
+
+    Raises:
+        ValueError: If the edit changes the partition or attachments.
+    """
+    original = span.routing.profile
+    if not isinstance(profile, sm.routing.CustomProfile) or (
+        profile.start_yz,
+        profile.end_yz,
+        profile.breakpoints,
+    ) != (original.start_yz, original.end_yz, original.breakpoints):
+        raise ValueError("Keep the original profile endpoints and breakpoints")
+    edited = replace(span, routing=sm.routing.PrescribedPath(profile=profile))
+    return np.concatenate(
+        [
+            span_layout(model, edited, geometry=draw).nodes[:, 2:6]
+            for draw in (False, True)
+        ]
+    )
+
+
 # Integer columns in effort order. A negative index denotes an absent field.
 JOINT_Q, JOINT_V, GEAR_INDEX, FILTER_INDEX, NODE_START, NODE_STOP = range(6)
 # Integer columns in quadrature order.
@@ -178,6 +239,7 @@ class ActuationLayout:
     biases: tuple[tuple[int, float], ...]
     chords: tuple[tuple[int, sm.Frame, sm.Frame], ...]
     scales: tuple[tuple[int, tuple | None, float], ...]
+    custom_profiles: tuple[tuple[slice, tuple], ...]
     gear_keys: tuple[tuple, ...]
     time_constant_keys: tuple[tuple, ...]
     length_keys: tuple[tuple, ...]
@@ -205,6 +267,8 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
     nodes = []
     modes = []
     num_nodes = 0
+    profiles = []
+    custom = custom_spans(model)
     affine, biases, chords, scales = [], [], [], []
     outputs = ((d, t) for d in model.spec.actuators for t in d.transmissions)
     for channel, (drive, target) in enumerate(outputs):
@@ -262,6 +326,8 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
             link_index = links.setdefault(plan.link, len(links))
             width = plan.cell_basis.shape[1]
             count = len(plan.nodes)
+            if span in custom:
+                profiles.append((slice(num_nodes, num_nodes + count), custom[span]))
             indices = np.empty((count, 6), dtype=np.int32)
             indices[:] = (
                 channel,
@@ -295,6 +361,7 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
         tuple(biases),
         tuple(chords),
         tuple(scales),
+        tuple(profiles),
         tuple(gears),
         tuple(filters),
         tuple((model, link, "length") for link in links),

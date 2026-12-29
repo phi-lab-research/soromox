@@ -1,12 +1,13 @@
 """Material samples for rendering and transmission inspection."""
 
+from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
 from ...model import Model, Span, routing
 from ..arrays import Parameters, State
-from ..queries import ErrorPolicy, Query, UnsupportedQueryError
-from .layout import SpanLayout, span_layout
+from ..queries import ErrorPolicy, Query
+from .layout import SpanLayout, custom_spans, span_layout
 
 
 @lru_cache(maxsize=64)
@@ -30,7 +31,7 @@ class RouteGeometry(Query):
         self,
         params: Parameters,
         state: State,
-        span: Span,
+        span: Span | Mapping[Model, Span],
         *,
         errors: ErrorPolicy = "raise",
     ) -> Any:
@@ -46,15 +47,30 @@ class RouteGeometry(Query):
             World positions in entrance order and optional diagnostics.
 
         Raises:
-            UnsupportedQueryError: If the batch contains different models.
-            ValueError: For an invalid error policy.
+            ValueError: For an invalid error policy or model selection.
         """
         run = self.runtime
-        if len(run.groups) != 1:
-            raise UnsupportedQueryError("Bind span geometry per model")
         if errors not in ("raise", "return"):
             raise ValueError("Unknown error policy")
-        if isinstance(span.routing, routing.ShortestPath):
+        if params.runtime is not run or state.runtime is not run:
+            raise ValueError("Expected parameters and state from this runtime")
+        if len(run.groups) != 1:
+            if not isinstance(span, Mapping) or span.keys() != run.groups.keys():
+                raise ValueError("Supply one span per model")
+            points = {}
+            status = run.status()
+            groups = run._ops.groups
+            if not hasattr(run._workspaces, "route_groups"):
+                run._workspaces.route_groups = groups.partition(run, separate=True)
+            for group in run._workspaces.route_groups:
+                model = group.runtime.models[0]
+                points[model], check = group.runtime.route_geometry(
+                    group.pack(params), group.pack(state), span[model], errors="return"
+                )
+                groups.transfer_status(check, status, gather=False)
+        elif isinstance(span, Mapping):
+            raise ValueError("Supply one span for a homogeneous runtime")
+        elif isinstance(span.routing, routing.ShortestPath):
             a, first = run.forward_kinematics(
                 params, state, span.start, errors="return"
             )
@@ -65,7 +81,11 @@ class RouteGeometry(Query):
             layout = _samples(run.models[0], span)
             grid = layout.link.frame(fraction=layout.fractions[None])
             poses, status = run.forward_kinematics(params, state, grid, errors="return")
-            points = self.evaluate(poses, params[layout.link].length, layout.nodes)
+            key = custom_spans(run.models[0]).get(span)
+            samples = params._leaves[key] if key is not None else None
+            points = self.evaluate(
+                poses, params[layout.link].length, layout.nodes, samples
+            )
         if errors == "return":
             return points, status
         status.raise_if_failed()

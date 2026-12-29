@@ -30,6 +30,7 @@ class _ProjectionLayout:
     node_indices: wp.array2d[int]
     nodes: wp.array2d[wp.float64]
     basis: wp.array3d[wp.float64]
+    profile_indices: wp.array2d[int]
     time_constant_start: int
     length_start: int
     reference_strain_start: int
@@ -114,6 +115,26 @@ def _integrate_tendon(
             z = plan.nodes[node, 2] * wp.sin(angle)
             offset = wp.vec3d(wp.float64(0.0), y, z)
             slope = wp.vec3d(wp.float64(0.0), -frequency * z, frequency * y)
+        if plan.profile_indices.shape[0] > 0:
+            field_index = plan.profile_indices[node, 0]
+            if field_index >= 0:
+                field = params[field_index]
+                base = (local_world_id * field.width) % field.values.shape[
+                    0
+                ] + plan.profile_indices[node, 1]
+                offset = wp.vec3d(
+                    wp.float64(0.0),
+                    wp.float64(field.values[base]),
+                    wp.float64(field.values[base + 1]),
+                )
+                slope = (
+                    wp.vec3d(
+                        wp.float64(0.0),
+                        wp.float64(field.values[base + 2]),
+                        wp.float64(field.values[base + 3]),
+                    )
+                    / length
+                )
         curvature = wp.vec3d()
         extension = wp.vec3d()
         for axis in range(3):
@@ -478,14 +499,21 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
         for channel, key, scale in host.scales:
             scales[channel] = (scale, float(area_indices.get(key, -1)))
         plan.scales = wp.array(scales, dtype=wp.float64, device=device)
-        bind_params = bind_fields(
-            runtime,
+        keys = (
             host.gear_keys
             + host.time_constant_keys
             + host.length_keys
             + host.reference_strain_keys
-            + areas,
+            + areas
         )
+        if host.custom_profiles:
+            indices = np.full((len(host.nodes), 2), -1, dtype=np.int32)
+            for rows, key in host.custom_profiles:
+                indices[rows, 0] = len(keys)
+                indices[rows, 1] = 4 * np.arange(rows.stop - rows.start)
+                keys += (key,)
+            plan.profile_indices = wp.array(indices, dtype=int, device=device)
+        bind_params = bind_fields(runtime, keys)
         bind_commands = bind_fields(runtime, host.command_keys)
 
     def launch_actuation(
@@ -763,6 +791,7 @@ def _route_points_kernel(
     poses: wp.array4d[Any],
     length: wp.array[Any],
     nodes: wp.array2d[Any],
+    samples: wp.array3d[Any],
     points: wp.array3d[Any],
 ) -> None:
     """Transform one sample per thread.
@@ -771,6 +800,7 @@ def _route_points_kernel(
         poses: Material frames.
         length: Reference length per world or shared.
         nodes: Prescribed node data.
+        samples: Optional editable offsets at the end of the sample table.
         points: World coordinates.
 
     Returns:
@@ -780,7 +810,11 @@ def _route_points_kernel(
     distance = length[w % length.shape[0]] * nodes[i, 1]
     y = nodes[i, 2]
     z = nodes[i, 3]
-    if nodes[i, 7] == type(y)(0.0):
+    if samples.shape[0] > 0:
+        index = samples.shape[1] - nodes.shape[0] + i
+        y = samples[w % samples.shape[0], index, 0]
+        z = samples[w % samples.shape[0], index, 1]
+    elif nodes[i, 7] == type(y)(0.0):
         y += distance * nodes[i, 4]
         z += distance * nodes[i, 5]
     elif nodes[i, 7] == type(y)(2.0):
@@ -794,7 +828,10 @@ def _route_points_kernel(
 
 
 def route_points(
-    first: wp.array, second: wp.array, nodes: np.ndarray | None
+    first: wp.array,
+    second: wp.array,
+    nodes: np.ndarray | None,
+    samples: wp.array | None = None,
 ) -> wp.array:
     """Map transmission samples to world points.
 
@@ -802,6 +839,7 @@ def route_points(
         first: Material poses or first chord pose.
         second: Reference lengths or last chord pose.
         nodes: Prescribed samples, or None for a chord.
+        samples: Optional custom offsets and slopes per world.
 
     Returns:
         Batched world positions.
@@ -815,10 +853,12 @@ def route_points(
         wp.copy(points[:, 1, :], second[:, :3, 3])
     else:
         table = wp.array(nodes, dtype=first.dtype, device=first.device)
+        if samples is None:
+            samples = wp.empty((0, 0, 4), dtype=first.dtype, device=first.device)
         wp.launch(
             _route_points_kernel,
             points.shape[:2],
-            inputs=[first, second, table, points],
+            inputs=[first, second, table, samples, points],
             device=first.device,
         )
     return points

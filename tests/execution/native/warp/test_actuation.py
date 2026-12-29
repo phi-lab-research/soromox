@@ -147,6 +147,16 @@ def test_mixed_chords(device: str) -> None:
         .at[model][drive]
         .set(area=run.import_arrays(np.array([2.0e-5, 3.0e-5])))
     )
+    points = run.route_geometry(
+        params,
+        run.state(params),
+        {
+            model: span,
+            other: other.spec.actuators[1].transmissions[0].route.elements[0],
+        },
+    )
+    assert points[model].shape == (2, 2, 3)
+    assert points[other].shape[0] == 1
     result = run.transmission_coordinates(params, run.state(params))
     np.testing.assert_allclose(result[model].numpy(), [[6.0e-6], [9.0e-6]])
     single = model.prepare(backend="warp", device=device, num_worlds=1, dtype="float64")

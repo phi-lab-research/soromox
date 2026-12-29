@@ -23,6 +23,7 @@ from .worlds import group_worlds
 
 if TYPE_CHECKING:
     from ..model import Frame, Model, ParameterRef, Span
+    from ..model.actuation.transmissions.routing import CustomProfile
     from .warp.mechanics.workspace import Workspace
 
 
@@ -1129,11 +1130,52 @@ class ModelRuntime(ConstrainedDynamics):
         """
         return self.query("actuation_matrix")(params, state, errors=errors)
 
+    def update_route_profile(
+        self,
+        params: Parameters,
+        span: Span,
+        profile: CustomProfile | Sequence[CustomProfile],
+        *,
+        model: Model | None = None,
+    ) -> Parameters:
+        """Resample custom routing without rebuilding the mechanism.
+
+        Args:
+            params: Physical inputs belonging to this runtime.
+            span: Authored custom span to edit.
+            profile: One shared profile or one per local world. Sampling runs
+                on the host before tracing or recording device work.
+            model: Owner if several models use the same span.
+
+        Returns:
+            Updated parameters for mechanics and geometry queries.
+
+        Raises:
+            ValueError: If ownership, sample counts or attachments disagree.
+        """
+        self._check_live()
+        matches = [
+            m
+            for m in self.groups
+            if (model is None or model is m) and span in defaults.custom_spans(m)
+        ]
+        if params.runtime is not self or len(matches) != 1:
+            raise ValueError("Select exactly one model with this custom span")
+        owner = matches[0]
+        profiles = profile if isinstance(profile, Sequence) else (profile,)
+        if len(profiles) not in (1, len(self.groups[owner])):
+            raise ValueError("Expected one shared profile or one per local world")
+        values = np.stack(
+            [defaults.profile_samples(owner, span, item) for item in profiles]
+        )
+        key = defaults.custom_spans(owner)[span]
+        return Parameters(self, {**params._leaves, key: self._ops.array(self, values)})
+
     def route_geometry(
         self,
         params: Parameters,
         state: State,
-        span: Span,
+        span: Span | Mapping[Model, Span],
         *,
         errors: ErrorPolicy = "raise",
     ) -> Any:
@@ -1142,11 +1184,11 @@ class ModelRuntime(ConstrainedDynamics):
         Args:
             params: Current physical parameters.
             state: Pose of the mechanism.
-            span: Authored material span or chord.
+            span: Authored material span or chord. For a mixed batch supply a mapping from each model to its span.
             errors: Raise or return device status.
 
         Returns:
-            Native positions in entrance order with shape (W, samples, 3).
+            Native positions in entrance order with shape (W, samples, 3), keyed by model for mixed worlds.
         """
         return self.query("route_geometry")(params, state, span, errors=errors)
 

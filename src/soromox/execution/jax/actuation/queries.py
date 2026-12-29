@@ -68,6 +68,14 @@ def _project_tendons(
     weight, distance, y, z, dy, dz, direction, profile = jnp.asarray(
         plan.nodes, dtype=q.dtype
     ).T
+    if plan.custom_profiles:
+        columns = jnp.broadcast_to(jnp.stack((y, z, dy, dz)), (q.shape[0], 4, len(y)))
+        for indices, key in plan.custom_profiles:
+            count = indices.stop - indices.start
+            columns = columns.at[:, :, indices].set(
+                params._leaves[key][:, :count].swapaxes(1, 2)
+            )
+        y, z, dy, dz = columns.swapaxes(0, 1)
     zero = jnp.zeros_like(y)
     slope = jnp.stack((zero, dy, dz), axis=-1)
     offset = jnp.stack((zero, y, z), axis=-1) + (length * distance)[..., None] * slope
@@ -268,13 +276,16 @@ def resolve(runtime: ModelRuntime) -> Callable:
     return evaluate
 
 
-def route_points(first: Array, second: Array, nodes: np.ndarray | None) -> Array:
+def route_points(
+    first: Array, second: Array, nodes: np.ndarray | None, samples: Array | None = None
+) -> Array:
     """Map transmission samples to world points.
 
     Args:
         first: Material poses or first chord pose.
         second: Reference lengths or last chord pose.
         nodes: Prescribed samples, or None for a chord.
+        samples: Optional custom offsets and slopes per world.
 
     Returns:
         Batched world positions.
@@ -283,6 +294,8 @@ def route_points(first: Array, second: Array, nodes: np.ndarray | None) -> Array
         return jnp.stack((first[:, :3, 3], second[:, :3, 3]), axis=1)
     distance = second[:, None] * jnp.asarray(nodes[:, 1], dtype=first.dtype)
     y, z, dy, dz, _, kind = jnp.asarray(nodes[:, 2:], dtype=first.dtype).T
+    if samples is not None:
+        y, z = samples[:, -len(nodes) :, 0], samples[:, -len(nodes) :, 1]
     angle = z + distance * dy
     local_y = jnp.where(
         kind == 2, y * jnp.cos(angle), jnp.where(kind == 1, y, y + distance * dy)

@@ -306,6 +306,33 @@ def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> N
         np.testing.assert_allclose(
             points[0, [0, -1]], [[0.0, 0.003, 0.0], [0.2, 0.003, 0.0]], atol=1.0e-12
         )
+        if isinstance(profile.profile, sm.routing.CustomProfile):
+
+            def curved(
+                fraction: float, fields: tuple
+            ) -> tuple[tuple[float, float], tuple[float, float]]:
+                """Bow the middle of the route while keeping its anchors fixed."""
+                return (0.003, 0.04 * fraction * (1 - fraction)), (
+                    0.0,
+                    0.04 * (1 - 2 * fraction),
+                )
+
+            bow = sm.routing.CustomProfile(
+                name="bow",
+                version="1",
+                start_yz=(0.003, 0),
+                end_yz=(0.003, 0),
+                breakpoints=(0.3,),
+                evaluate=curved,
+            )
+            changed = run.update_route_profile(params, span, [profile.profile, bow])
+            state = run.state(changed)
+            points = host(run.route_geometry(changed, state, span))
+            np.testing.assert_allclose(points[0, :, 2], 0.0, atol=1e-12)
+            assert np.max(points[1, :, 2]) > 0.008
+            lengths = host(run.transmission_coordinates(changed, state))[:, 0]
+            assert lengths[1] > lengths[0]
+            np.testing.assert_allclose(lengths[0], 0.2)
         edited = params.at[link].set(length=array([0.1, 0.4]))
         if slope is not None:
             length = np.array([0.1, 0.4])

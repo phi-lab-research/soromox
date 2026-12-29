@@ -67,10 +67,17 @@ when the length changes. For a custom profile, supply `CustomProfile.evaluate`
 as a function of span fraction and the declared parameter fields. It returns
 the offset and its derivative with respect to fraction in meters. Binding
 samples the function on the rod grid and splits integration at breakpoints.
+Use `params = run.update_route_profile(params, span, profiles)` to change
+the shape between anchors. Supply one custom profile or one per local world
+with the original endpoints and breakpoints. Resample on the host before
+tracing or capture. Both queries read the updated device arrays.
 
 Use `run.route_geometry(params, state, span)` to obtain world positions
 from entrance to exit for rendering. A chord has two samples. A prescribed
 span includes its anchors and the material samples between them.
+For heterogeneous Warp worlds pass a mapping such as
+`{first_model: cable, second_model: chain}` in place of `span`.
+The result maps each model to its samples in local world order.
 
 Measure a prescribed profile from its entrance even for a reversed span.
 For piecewise linear offsets, supply increasing knots from 0 to 1. Match
