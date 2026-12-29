@@ -83,11 +83,11 @@ describe storage. The world pose of a finger also depends on its ancestors.
 See [Kinematics of chains and trees](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees)
 for how this affects the Jacobian.
 
-To select one position and velocity, use a [joint motion](links-and-joints.md#combine-joint-motions)
-or a link's `strain_coordinate(component=..., mode=..., cell=...)`.
-A selection cannot contain both a coordinate and its entire joint or link.
-Use the joint motion to edit its physical fields. Rod material properties
-belong to the link.
+For the [compound joint](links-and-joints.md#combine-joint-motions),
+`state[wrist].q` has shape `(W, 2)` and `state[tilt_coordinate].q` has shape
+`(W, 1)`. Use `params[tilt_coordinate].stiffness` for that motion's stiffness.
+Select a strain coefficient with `link.strain_coordinate(component=..., mode=..., cell=...)`.
+A selection cannot include both a coordinate and its entire joint or link.
 
 ## Identify physical inputs
 

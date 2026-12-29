@@ -746,7 +746,10 @@ def _allocate_workspace(
                     num_dofs, motion_traversal
                 )
                 block_schedule = elimination_schedule(
-                    description.mass_traversal if project_sites else motion_traversal
+                    description.mass_traversal if project_sites else motion_traversal,
+                    description.coordinate_impedance.coupled_joint_blocks
+                    if implicit_integrator is not None
+                    else (),
                 )
                 width = block_schedule.width
                 if implicit_integrator is not None:
@@ -780,15 +783,8 @@ def _allocate_workspace(
                 )
             elif recursive:
                 terms_width = 4 * num_dofs
-                width = max(
-                    model.joint_layouts[0].v.stop,
-                    int(
-                        max(
-                            motion_traversal.steps[:, traversal.STOP]
-                            - motion_traversal.steps[:, traversal.START]
-                        )
-                    ),
-                )
+                ranges = motion_traversal.velocity_ranges()
+                width = int(np.max(ranges[:, 1] - ranges[:, 0]))
                 dynamics_workspace.accelerations = wp.empty(
                     (num_worlds, len(motion_traversal.steps)),
                     dtype=Vec6d,

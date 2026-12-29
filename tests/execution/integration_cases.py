@@ -589,7 +589,7 @@ def check_linearly_implicit_euler(
         run = prepare(_IMPLICIT_MECHANISMS[case]())
         single = (
             prepare(run.models[0], "float32")
-            if case in ("coupling", "branches", "brace")
+            if case in ("coupling", "branches", "brace", "compound")
             else None
         )
         check_implicit_mechanism(run, array, host, compile_query, single)
@@ -597,7 +597,9 @@ def check_linearly_implicit_euler(
             check_brace_loads(run, array, host, compile_query)
         if case in ("coupling", "brace", "local_modes", "compound"):
             check_coupled_products(run, array, host)
-        if case in ("local_modes", "clipped_cells"):
+        if case == "compound_tree":
+            check_compound_tangent(run, array, host)
+        if case in ("local_modes", "clipped_cells", "compound"):
             method = run.integrator(smx.LinearlyImplicitEuler(), dt=0.002)
             assert method._impedance_decomposition(run.models[0]) is None
         if case == "branches" and solver == "recursive":
@@ -815,6 +817,32 @@ def compound_joint() -> sm.Model:
     return sm.ModelSpec(body, root_joint=joint, passive_elements=(brace,)).build()
 
 
+def check_compound_tangent(
+    run: smx.ModelRuntime, array: Callable, host: Callable
+) -> None:
+    """Select a wrist and the final strain column after a quaternion root.
+
+    Args:
+        run: Floating compound tree with two bending branches.
+        array: Convert host data to a device array.
+        host: Copy a device result to NumPy.
+    """
+    model = run.models[0]
+    wrist = model.spec.joints[1]
+    yaw = wrist.coordinate(motion=wrist.motions[0])
+    bend = model.spec.links[-1].strain_coordinate(component="kappa_z")
+    state = run.state(run.parameters())
+    values = np.arange(model.num_generalized_velocities, dtype=float)[None, :]
+    direction = state.tangent(coordinates="tangent", q=array(values))
+    assert state[yaw, bend].q_indices == (8, 11)
+    assert direction[yaw, bend].q_indices == (7, 10)
+    assert direction[model.spec.root_joint, wrist].q_offsets == (0, 6, 8)
+    np.testing.assert_array_equal(host(direction[yaw, bend].q), values[:, [7, 10]])
+    updated = direction.at[bend, yaw].set(q=array([[-1, -2]]))
+    values[:, [10, 7]] = [-1, -2]
+    np.testing.assert_array_equal(host(updated.q), values)
+
+
 def compound_tree() -> sm.Model:
     """Couple a universal joint to bending on the opposite branch.
 
@@ -826,14 +854,14 @@ def compound_tree() -> sm.Model:
     )
     pivot = sm.Transform(xyz=(0.01, 0, 0))
     yaw = sm.JointSpec.revolute("yaw", axis=(0, 0, 1))
-    pitch = sm.JointSpec.revolute(
-        "pitch", axis=(0, 1, 0), parent_xform=pivot, child_xform=pivot
+    tilt = sm.JointSpec.revolute(
+        "tilt", axis=(0, 1, 0), parent_xform=pivot, child_xform=pivot
     )
-    joint = sm.JointSpec.compound("wrist", motions=(yaw, pitch))
+    joint = sm.JointSpec.compound("wrist", motions=(yaw, tilt))
     brace = sm.CoordinateImpedance(
         "brace",
         coordinates=(
-            joint.coordinate(motion=pitch),
+            joint.coordinate(motion=tilt),
             right.strain_coordinate(component="kappa_z"),
         ),
         rest=(0.04, 0.1),

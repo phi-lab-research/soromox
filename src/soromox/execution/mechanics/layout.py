@@ -303,4 +303,7 @@ def impedance_block_schedule(
     ):
         return None
     description = build_dynamics_layout(model, num_worlds, frame_rows=frame_rows)
-    return elimination_schedule(description.motion_traversal)
+    return elimination_schedule(
+        description.motion_traversal,
+        description.coordinate_impedance.coupled_joint_blocks,
+    )

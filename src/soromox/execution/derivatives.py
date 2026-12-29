@@ -220,7 +220,10 @@ class DifferentiableQuery:
                     )
                 ),
             )
-        if len(set(self.wrt)) != len(self.wrt):
+        targets = {
+            ref if isinstance(ref, str) else storage.field_key(ref) for ref in self.wrt
+        }
+        if len(targets) != len(self.wrt):
             raise ValueError("Duplicate derivative input")
         for ref in self.wrt:
             if isinstance(ref, str):

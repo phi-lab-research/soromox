@@ -94,9 +94,14 @@ class CoordinateSelection:
             )
         _validate(items)
         object.__setattr__(self, "items", items)
-        q, q_offsets = _columns(item.layout.q for item in items)
-        v, v_offsets = _columns(item.layout.v for item in items)
-        if len(set(q)) != len(q):
+        layouts = tuple(
+            item if isinstance(item, CoordinateView) else item.layout for item in items
+        )
+        q, q_offsets = _columns(layout.q for layout in layouts)
+        v, v_offsets = _columns(layout.v for layout in layouts)
+        if any(isinstance(item, CoordinateView) for item in items) and len(
+            set(q)
+        ) != len(q):
             raise ValueError("Duplicate coordinate or overlapping selections")
         object.__setattr__(self, "q_indices", q)
         object.__setattr__(self, "q_offsets", q_offsets)

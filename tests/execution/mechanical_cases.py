@@ -280,6 +280,18 @@ def check_screw_derivatives(
     params = run.parameters().at[lead].set(pitch=array(pitch))
     state = run.state(params, q=array([[0.4], [-0.2]]))
     ref = model.parameters[lead].pitch
+    alias = model.parameters[screw].pitch
+    with pytest.raises(ValueError, match="Duplicate derivative input"):
+        run.query("forward_dynamics", wrt=(ref, alias))
+    with pytest.raises(ValueError, match="Duplicate parameter direction"):
+        params.tangent({ref: array([1.0, 1.0]), alias: array([2.0, 2.0])})
+    with pytest.raises(ValueError, match="Duplicate parameter direction"):
+        params.tangent(
+            {
+                model.parameters[screw,].pitch: array([[1.0], [1.0]]),
+                ref: array([2.0, 2.0]),
+            }
+        )
     inertia = 0.1 + 2 * pitch**2
     expected = -19.62 * (0.1 - 2 * pitch**2) / inertia**2
     for mode in ("mixed", "autodiff"):

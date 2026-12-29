@@ -248,6 +248,10 @@ def test_floating_tangent_transfer(device: str) -> None:
         seed[a].q.fill_(1.0)
         grad = linear.vjp(seed).state
         assert grad[a].q.shape == (2, 6)
+        assert grad[a][spec.root_joint].q_indices == tuple(range(6))
+        np.testing.assert_array_equal(
+            grad[a][spec.root_joint].q.numpy(), grad[a].q.numpy()
+        )
         assert grad[b].q.shape == (1, 6)
         np.testing.assert_array_equal(grad[b].q.numpy(), 0.0)
         np.testing.assert_allclose(

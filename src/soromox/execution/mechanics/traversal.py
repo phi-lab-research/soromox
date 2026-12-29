@@ -66,15 +66,15 @@ class MotionGroups:
     Attributes:
         fixed: Constant poses and mounts for free and planar roots.
         strain: Nonempty batches of backbone intervals.
-        joints: Revolute, prismatic and screw joint rows.
-        has_screws: Whether the joint batch reads pitch parameters.
+        joints: Revolute and prismatic rows with a three-component axis.
+        screws: Screw rows with a signed pitch following the axis.
         order: Gather from the concatenated batches back to traversal order.
     """
 
     fixed: np.ndarray
     strain: tuple[StrainGroup, ...]
     joints: np.ndarray
-    has_screws: bool
+    screws: np.ndarray
     order: np.ndarray
 
     @classmethod
@@ -90,7 +90,8 @@ class MotionGroups:
         """
         kinds = steps[:, KIND]
         fixed = np.flatnonzero(np.isin(kinds, (FIXED, PLANAR, FREE)))
-        joints = np.flatnonzero(np.isin(kinds, (REVOLUTE, PRISMATIC, SCREW)))
+        joints = np.flatnonzero(np.isin(kinds, (REVOLUTE, PRISMATIC)))
+        screws = np.flatnonzero(kinds == SCREW)
         strain = []
         for variable in (False, True):
             for planar in (True, False):
@@ -101,12 +102,14 @@ class MotionGroups:
                 )
                 if len(indices):
                     strain.append(StrainGroup(indices, variable, planar))
-        packed = np.concatenate((fixed, *(group.indices for group in strain), joints))
+        packed = np.concatenate(
+            (fixed, *(group.indices for group in strain), joints, screws)
+        )
         return cls(
             fixed,
             tuple(strain),
             joints,
-            bool(np.any(kinds == SCREW)),
+            screws,
             np.argsort(packed),
         )
 

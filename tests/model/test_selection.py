@@ -156,6 +156,10 @@ def test_scalar_coordinates_with_free_root() -> None:
     assert selected.q_indices == (11, 9)
     assert selected.v_indices == (10, 8)
     assert model[model[bend]].spec is distal
+    assert model[bend].q == slice(11, 12)
+    assert model[bend].v == slice(10, 11)
+    assert model[joint.coordinate()].q == slice(9, 10)
+    assert model[joint.coordinate()].v == slice(8, 9)
     with pytest.raises(ValueError, match="overlapping"):
         model[proximal:distal, bend]
     with pytest.raises(ValueError, match="another model"):

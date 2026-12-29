@@ -95,10 +95,10 @@ def test_compound_order_identity_pivot_and_ownership() -> None:
     proximal, distal = hinged_rod().links
     pivot = smx.Transform(xyz=(0.01, 0, 0))
     yaw = smx.JointSpec.revolute("yaw", axis=(0, 0, 1), limits=(-0.5, 0.5))
-    pitch = smx.JointSpec.revolute(
-        "pitch", axis=(0, 1, 0), parent_xform=pivot, child_xform=pivot
+    tilt = smx.JointSpec.revolute(
+        "tilt", axis=(0, 1, 0), parent_xform=pivot, child_xform=pivot
     )
-    motions = [yaw, pitch]
+    motions = [yaw, tilt]
     wrist = smx.JointSpec.compound("wrist", motions=motions)
     motions.reverse()
     base = smx.JointSpec.free()
@@ -106,12 +106,12 @@ def test_compound_order_identity_pivot_and_ownership() -> None:
         distal, parent=proximal.tip, joint=wrist
     )
     assert graph.joints == (base, wrist)
-    assert graph.joints[1].motions == (yaw, pitch)
+    assert graph.joints[1].motions == (yaw, tilt)
     assert wrist.motions[0].limits == (-0.5, 0.5)
     assert wrist.motions[1].parent_xform == pivot
     graph.with_inertias(smx.InertiaSpec("collar", wrist.child_anchor, 0.08))
     with pytest.raises(ValueError, match="owner"):
-        graph.with_inertias(smx.InertiaSpec("collar", pitch.child_anchor, 0.08))
+        graph.with_inertias(smx.InertiaSpec("collar", tilt.child_anchor, 0.08))
     with pytest.raises(ValueError, match="only once"):
         graph.attach(hinged_rod().root, parent=distal.tip, joint=yaw)
     with pytest.raises(ValueError, match="distinct"):

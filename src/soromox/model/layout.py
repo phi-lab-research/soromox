@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .actuation.passive import CoordinateImpedance
@@ -86,6 +86,9 @@ class LinkLayout:
     """Strain coefficients in the configuration vector."""
     v: slice
     """Strain rates in the velocity vector."""
+    _strain_columns: dict[tuple[int, int], int] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
 
 def _joint_widths(joint: JointSpec) -> tuple[int, int]:
@@ -219,15 +222,12 @@ def resolve_layout(
     return tuple(links), tuple(joints)
 
 
-def strain_offset(
-    layout: LinkLayout, target: Coordinate, columns: dict[tuple[int, int], int]
-) -> int:
+def strain_offset(layout: LinkLayout, target: Coordinate) -> int:
     """Locate a strain mode within a link's state.
 
     Args:
         layout: Link selected by the coordinate.
         target: Cell, component and mode in the specified basis.
-        columns: Lookup shared by selections of this link in a single build.
 
     Returns:
         Local position and velocity offset in the link.
@@ -240,6 +240,7 @@ def strain_offset(
         raise ValueError(f"Rigid link {layout.link.name!r} has no strain coordinates")
     if target.cell >= choice.cells:
         raise ValueError(f"Missing strain cell {target.cell} on {layout.link.name!r}")
+    columns = layout._strain_columns
     if not columns:
         columns.update((pair, i) for i, pair in enumerate(choice.basis.columns))
     assert target.component is not None
@@ -273,7 +274,6 @@ def resolve_impedance_indices(
     if not spec.passive_elements:
         return {}
     by_link = {layout.link: layout for layout in links}
-    column_offsets: dict[LinkSpec, dict[tuple[int, int], int]] = {}
     resolved = {}
     for element in spec.passive_elements:
         if not isinstance(element, CoordinateImpedance):
@@ -284,11 +284,6 @@ def resolve_impedance_indices(
                 indices.append(motions[target.motion or target.owner].v.start)
                 continue
             link = by_link[target.owner]
-            indices.append(
-                link.v.start
-                + strain_offset(
-                    link, target, column_offsets.setdefault(target.owner, {})
-                )
-            )
+            indices.append(link.v.start + strain_offset(link, target))
         resolved[element] = tuple(indices)
     return resolved

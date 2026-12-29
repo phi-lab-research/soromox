@@ -201,10 +201,12 @@ class Selection:
             candidates = matches
         model = candidates[0]
         if isinstance(self.data, Parameters):
-            model.parameters[key]
+            selected = model.parameters[key]
         else:
-            model[key]
-        return replace(self, model=model, key=key)
+            selected = model[key]
+            if not isinstance(selected, (sm.CoordinateSelection, sm.ActuatorSelection)):
+                selected = model[selected,]
+        return replace(self, model=model, key=selected)
 
     def worlds(self, ids: Sequence[int]) -> Selection:
         """Choose global rows within one model.
@@ -281,9 +283,9 @@ class Selection:
                 )
                 if not key:
                     raise ValueError(f"Unknown parameter {name}")
+                selection = model.parameters[key]
             else:
-                key, field = self.key, name
-            selection = model.parameters[key]
+                selection, field = self.key, name
             if field.startswith("custom:"):
                 selection.custom_parameter(field[7:])
             else:
@@ -297,7 +299,7 @@ class Selection:
             if name == "u":
                 drives = model.spec.actuators
                 if self.key is not None:
-                    drives = tuple(item.spec for item in self._items())
+                    drives = tuple(item.spec for item in self.key.items)
             elif self.key is None:
                 drives = tuple(
                     item for item in model.spec.actuators if item.name == name
@@ -314,12 +316,17 @@ class Selection:
         columns = None if self.key is None else self._indices(name + "_indices")
         return [(model, None, name)], columns, "single"
 
-    def _items(self) -> tuple:
-        item = self._owner()[self.key]
-        return item.items if hasattr(item, "items") else (item,)
-
     def _indices(self, name: str) -> tuple:
-        selected = self._owner()[self._items()]
+        model = self._owner()
+        selected = self.key
+        if name in ("q_indices", "q_offsets") and isinstance(self.data, State):
+            # A free root stores a quaternion but uses three angular directions.
+            # The leaf width survives JAX transformations and heterogeneous gathers.
+            width = self.data._leaves[model, None, "q"].shape[-1]
+            if width == model.num_generalized_velocities:
+                name = "v_" + name[2:]
+            elif width != model.num_generalized_coordinates:
+                raise ValueError("Invalid configuration width for this model")
         if not hasattr(selected, name):
             raise ValueError(f"Incompatible selection for {name}")
         return getattr(selected, name)
@@ -496,20 +503,25 @@ def _tangent(
     """
     run = data.runtime
     leaves = {k: run._ops.products.zeros_like(v) for k, v in data._leaves.items()}
+    assigned: set[tuple] = set()
     for field, value in fields.items():
         if isinstance(data, Parameters):
+            references = expand_fields(field)
+            keys = tuple(field_key(ref) for ref in references)
+            if not assigned.isdisjoint(keys):
+                raise ValueError("Duplicate parameter direction")
+            assigned.update(keys)
             if field.selection.keep_entity_axis:
                 run._ops.validate(run, value, "tangent")
                 if value.shape[1:] != field.shape:
                     raise ValueError("Tangent shape must match parameter selection")
                 width = int(np.prod(field.shape[1:]))
-                for i, ref in enumerate(expand_fields(field)):
-                    key = field_key(ref)
+                for i, (key, ref) in enumerate(zip(keys, references, strict=True)):
                     if key not in leaves or leaves[key].shape[0] != value.shape[0]:
                         raise ValueError("Tangent shape must match source rows")
                     leaves[key] = run._ops.extract(value, i * width, ref.shape)
                 continue
-            key = field_key(field)
+            key = keys[0]
         elif isinstance(field, str) and len(run.groups) == 1:
             key = run.models[0], None, field
             if (

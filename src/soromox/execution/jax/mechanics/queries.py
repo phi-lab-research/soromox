@@ -161,13 +161,18 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         else layout.build_dynamics_layout(model, runtime.num_worlds)
     )
 
-    block_schedule = None
+    block_schedule = implicit_schedule = None
     if query_name in EFFORT_QUERIES or (
         query_name == "forward_dynamics"
         and runtime.forward_dynamics_solver == "recursive"
     ):
         assert dynamics_layout is not None
         block_schedule = elimination_schedule(dynamics_layout.mass_traversal)
+        spans = dynamics_layout.coordinate_impedance.coupled_joint_blocks
+        if spans and query_name == "forward_dynamics":
+            implicit_schedule = elimination_schedule(
+                dynamics_layout.mass_traversal, spans
+            )
 
     def evaluate(
         params: Parameters,
@@ -309,7 +314,9 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 v,
                 world_input,
                 world_reference_abscissas,
-                block_schedule,
+                implicit_schedule
+                if dt and implicit_schedule is not None
+                else block_schedule,
                 dt,
                 impedance_decomposition,
             )

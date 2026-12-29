@@ -55,51 +55,24 @@ when choosing units for stiffness, damping and rest values.
 
 ## Combine joint motions
 
-A compound joint connects two links through ordered motions. Using the rods
-above, rotate about z and then about the moving y axis. The wrist has two
-coordinates. Its parent and child anchors enclose both motions.
+A compound joint applies its motions in order. Here the second rotation
+uses the y axis after the first rotation about z.
 
 ```python
 yaw = smx.JointSpec.revolute("yaw", axis=(0, 0, 1))
-pitch = smx.JointSpec.revolute("pitch", axis=(0, 1, 0), stiffness=0.1)
-wrist = smx.JointSpec.compound("wrist", motions=(yaw, pitch))
-tilt = wrist.coordinate(motion=pitch)
-mechanism = smx.ModelSpec(upper).attach(lower, parent=upper.tip, joint=wrist)
-model = mechanism.build(
-    spatial_discretization=smx.GVS.legendre(order=0, strain_components=("kappa_z",))
-)
+tilt = smx.JointSpec.revolute("tilt", axis=(0, 1, 0))
+wrist = smx.JointSpec.compound("wrist", motions=(yaw, tilt))
+tilt_coordinate = wrist.coordinate(motion=tilt)
 ```
 
-=== "JAX"
+For an offset pivot, give the motion matching `parent_xform` and
+`child_xform` values. Use a separate link for an intermediate body
+with its own inertia or branch.
 
-    ```python
-    run = model.prepare(backend="jax", device="cpu", num_worlds=2)
-    ```
-
-=== "Warp"
-
-    ```python
-    run = model.prepare(backend="warp", device="cpu", num_worlds=2)
-    ```
-
-```python
-params = run.parameters()
-state = run.state(params)
-assert state[wrist].q.shape == (2, 2)
-assert state[tilt].q.shape == (2, 1)
-assert params[tilt].stiffness.shape == (1,)  # Shared across both worlds
-```
-
-For a pivot offset, give an inner motion identical `parent_xform` and
-`child_xform` values. Give a massive yoke or an intermediate branch its own
-link. Each motion needs independent inertia from the mechanism or armature
-for an unconstrained solve.
-
-A screw rotates and translates along one axis. For example,
-`smx.JointSpec.screw("lead", axis=(0, 0, 1), pitch=-0.002)` translates
-−2 mm per positive radian. Use a screw alone or as one motion of a compound
-joint. A screw uses one coordinate. A revolute and a prismatic motion in
-a cylindrical joint can move independently.
+A screw couples rotation and translation in one coordinate.
+`smx.JointSpec.screw("lead", axis=(0, 0, 1), pitch=-0.002)` moves
+−2 mm along z per positive radian. For independent rotation and
+translation, combine revolute and prismatic motions along the same axis.
 
 ## Build a compliant arm
 

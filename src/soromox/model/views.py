@@ -232,8 +232,10 @@ class CoordinateView:
     """Build defining the state layout."""
     coordinate: Coordinate
     """Scalar selector with its original physical owner."""
-    layout: JointLayout | LinkLayout = field(init=False, compare=False)
-    """Layout restricted to one position and one velocity."""
+    q: slice = field(init=False, compare=False)
+    """Position column in the stored configuration."""
+    v: slice = field(init=False, compare=False)
+    """Velocity column, also used for tangent configurations."""
 
     def __post_init__(self) -> None:
         """Validate ownership and resolve the selected scalar slices."""
@@ -242,12 +244,14 @@ class CoordinateView:
             layout = self.owner._scalar_joint_layouts[
                 self.coordinate.motion or source.spec
             ]
+            q, v = layout.q, layout.v
         else:
             link = source.layout
-            offset = strain_offset(link, self.coordinate, {})
-            q, v = link.q.start + offset, link.v.start + offset
-            layout = replace(link, q=slice(q, q + 1), v=slice(v, v + 1))
-        object.__setattr__(self, "layout", layout)
+            offset = strain_offset(link, self.coordinate)
+            start_q, start_v = link.q.start + offset, link.v.start + offset
+            q, v = slice(start_q, start_q + 1), slice(start_v, start_v + 1)
+        object.__setattr__(self, "q", q)
+        object.__setattr__(self, "v", v)
 
     @property
     def spec(self) -> JointSpec | LinkSpec:

@@ -6,7 +6,7 @@ from dataclasses import replace
 import numpy as np
 
 from ....mechanics import layout, traversal
-from ....mechanics.blocks import elimination_schedule
+from ....mechanics.blocks import BlockSchedule, elimination_schedule
 from ....mechanics.coordinate_impedance import CoordinateImpedanceDecomposition
 from ...math.expressions import ExpressionGraph, cross, linear_algebra
 from ...math.expressions.graph import Scalar
@@ -43,7 +43,7 @@ def _spatial_inertia(
 
 
 def record_block_elimination(
-    motion_traversal: traversal.Traversal,
+    schedule: BlockSchedule,
     columns: dict[int, np.ndarray],
     sites: list[tuple[np.ndarray, Scalar, np.ndarray]],
     joint_armature: np.ndarray,
@@ -53,7 +53,7 @@ def record_block_elimination(
     """Record block elimination explicitly for the autodiff policy.
 
     Args:
-        motion_traversal: Traversal in parent order.
+        schedule: Joint and strain blocks for this solve.
         columns: World motion columns of each local increment.
         sites: Mass centers, masses and tensors in world axes.
         joint_armature: Diagonal joint inertia.
@@ -63,7 +63,6 @@ def record_block_elimination(
     Returns:
         Acceleration and optional responses to the impedance directions.
     """
-    schedule = elimination_schedule(motion_traversal)
     # Motion columns accumulate within a cell and across clipped cells that
     # share an entrance. Fixed transforms preserve world screws.
     for node, previous, shift, width in schedule.prefixes:
@@ -175,6 +174,7 @@ def record_recursive_dynamics(
         Required effort or, given applied effort, the solved acceleration.
     """
     motion_traversal = dynamics_layout.motion_traversal
+    spans = dynamics_layout.coordinate_impedance.coupled_joint_blocks
     aligned_q = q[len(q) - len(v) :]
     if impedance_decomposition is not None:
         projected_load = (
@@ -311,7 +311,7 @@ def record_recursive_dynamics(
     if impedance_decomposition is not None:
         rhs = np.column_stack((rhs, impedance_decomposition.impedance_factor.T))
     solved = record_block_elimination(
-        motion_traversal,
+        elimination_schedule(motion_traversal, spans if dt else ()),
         columns,
         sites,
         joint_armature,
