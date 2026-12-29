@@ -2,13 +2,13 @@
 
 import warp as wp
 
-from ....model import Frame
+from ....model import Frame, Model
 from ...arrays import Parameters, State
 from .. import commands as submit
 from ..math.spatial import angular_part, linear_part
 from .kinematics import MotionWorkspace, eval_frame_motion, point_column
 from .queries import launch_pack_operands
-from .workspace import allocate_workspace
+from .workspace import _allocate_workspace
 
 
 @wp.kernel(enable_backward=False)
@@ -69,7 +69,12 @@ def _frame_response_kernel(
 
 
 def frame_response(
-    params: Parameters, state: State, frame: Frame, *, compute_bias: bool = True
+    params: Parameters,
+    state: State,
+    frame: Frame,
+    model: Model | None = None,
+    *,
+    compute_bias: bool = True,
 ) -> tuple[wp.array, wp.array, wp.array, wp.array]:
     """Reuse a stream-local frame layout for all quantities at an attachment.
 
@@ -77,23 +82,30 @@ def frame_response(
         params: Physical parameters.
         state: Current configuration and velocity.
         frame: One material point per world.
+        model: Owner of the frame in a heterogeneous batch.
         compute_bias: Propagate motion for acceleration equations.
 
     Returns:
         Pose rows, full Jacobian, velocity and convective acceleration in world axes.
     """
     runtime = state.runtime
-    model = runtime.models[0]
+    model = runtime.models[0] if model is None else model
     local = runtime._workspaces
     if not hasattr(local, "frame_responses"):
         local.frame_responses = {}
-    key = (wp.get_stream(runtime.device) if runtime.device.is_cuda else None, frame)
+    key = (
+        wp.get_stream(runtime.device) if runtime.device.is_cuda else None,
+        model,
+        frame,
+    )
     if key not in local.frame_responses:
-        workspace = allocate_workspace(runtime, "jacobian", target=frame)
+        workspace = _allocate_workspace(
+            runtime, "jacobian", target=frame, only_model=model
+        )
         local.frame_responses[key] = workspace.groups[model]
     group = local.frame_responses[key]
     launch_pack_operands(group, params, state, None)
-    worlds = runtime.num_worlds
+    worlds = len(runtime.groups[model])
     dofs = model.num_generalized_velocities
     pose = wp.empty((worlds, 3, 4), dtype=wp.float64, device=runtime.device)
     columns = wp.empty((worlds, 6, dofs), dtype=wp.float64, device=runtime.device)

@@ -16,6 +16,7 @@ class SpanLayout:
     link: sm.LinkSpec
     q: slice
     v: slice
+    fractions: np.ndarray
     nodes: np.ndarray
     mode_start: np.ndarray
     cell_basis: np.ndarray
@@ -54,12 +55,15 @@ def _fraction(frame: sm.Frame) -> float:
     raise UnsupportedQueryError("Linear tendon spans require scalar material fractions")
 
 
-def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
-    """Restrict the rod quadrature to the span and tabulate Legendre modes.
+def span_layout(
+    model: sm.Model, span: sm.Span, *, geometry: bool = False
+) -> SpanLayout:
+    """Restrict rod quadrature to the span and tabulate its strain basis.
 
     Args:
         model: Physical and spatial layout.
-        span: Frictionless prescribed linear span.
+        span: Frictionless prescribed span.
+        geometry: Include endpoints and preserve the full sample grid.
 
     Returns:
         Dimensionless weights, entrance distances, offsets, slopes and basis.
@@ -74,7 +78,7 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
     boundaries = np.asarray(grid.boundaries)
     intervals = np.searchsorted(boundaries, fractions, side="right") - 1
     left, right = boundaries[intervals], boundaries[intervals + 1]
-    knots = getattr(profile, "knots", (0.0, 1.0))
+    knots = getattr(profile, "knots", (0.0, *getattr(profile, "breakpoints", ()), 1.0))
     blocks = []
     locations = []
     for index, (a, b) in enumerate(zip(knots[:-1], knots[1:], strict=True)):
@@ -86,7 +90,12 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
         scale = (upper[active] - lower[active]) / (right[active] - left[active])
         samples = lower[active] + (fractions[active] - left[active]) * scale
         weights = np.asarray(grid.weights)[active] * scale
-        if (
+        if geometry:
+            if direction < 0:
+                samples = samples[::-1]
+            samples = np.r_[entrance, samples, exit_fraction]
+            weights = np.zeros_like(samples)
+        elif (
             hasattr(profile, "slope_yz")
             and not any(profile.slope_yz)
             and choice.is_constant
@@ -100,7 +109,23 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
         block[:, 0] = weights
         block[:, 1] = abs(samples - entrance)
         block[:, 6] = direction
-        if hasattr(profile, "knots"):
+        if isinstance(profile, sm.routing.CustomProfile):
+            for node, fraction in zip(
+                block, (samples - start) / (end - start), strict=True
+            ):
+                offset, slope = profile.sample(float(fraction))
+                node[2:4] = offset
+                node[4:6] = np.asarray(slope) / abs(end - start)
+            block[:, 7] = 1
+        elif getattr(profile, "turns", None) is not None:
+            frequency = 2 * np.pi * profile.turns / abs(end - start)
+            angle = profile.phase + frequency * block[:, 1]
+            block[:, 2] = profile.radius * np.cos(angle)
+            block[:, 3] = profile.radius * np.sin(angle)
+            block[:, 4] = -block[:, 3] * frequency
+            block[:, 5] = block[:, 2] * frequency
+            block[:, 7] = 1
+        elif hasattr(profile, "knots"):
             initial = np.asarray(profile.offsets_yz[index])
             slope = (profile.offsets_yz[index + 1] - initial) / abs(
                 exit_fraction - entrance
@@ -118,7 +143,7 @@ def span_layout(model: sm.Model, span: sm.Span) -> SpanLayout:
     samples = np.concatenate(locations)
     nodes = np.concatenate(blocks)
     starts, modes = cell_strain_map(choice, samples)
-    return SpanLayout(link, layout.q, layout.v, nodes, starts, modes)
+    return SpanLayout(link, layout.q, layout.v, samples, nodes, starts, modes)
 
 
 # Integer columns in effort order. A negative index denotes an absent field.
@@ -289,6 +314,7 @@ def unsupported(model: sm.Model, name: str = "state_derivative") -> str | None:
         First missing capability, or None.
     """
     measuring = name in (
+        "route_geometry",
         "actuation_matrix",
         "transmission_coordinates",
         "transmission_rates",
@@ -307,7 +333,10 @@ def unsupported(model: sm.Model, name: str = "state_derivative") -> str | None:
                 if not isinstance(span, sm.Span):
                     return f"{drive.name} requires a winding model"
                 if isinstance(span.routing, sm.routing.PrescribedPath):
-                    if isinstance(span.routing.profile, sm.routing.CustomProfile):
+                    if (
+                        isinstance(span.routing.profile, sm.routing.CustomProfile)
+                        and span.routing.profile.evaluate is None
+                    ):
                         return f"{drive.name} needs a registered profile evaluator"
                     _fraction(span.start)
                     _fraction(span.end)

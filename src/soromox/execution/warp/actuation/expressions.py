@@ -5,13 +5,15 @@ import numpy as np
 from .... import model as sm
 from ...actuation.layout import span_layout
 from ...queries import UnsupportedQueryError
+from ...runtime import ModelRuntime
 from ..math.expressions import ExpressionGraph, cos, cross, positive, sin, sqrt
 from ..math.expressions.spatial import configuration_rate
+from ..mechanics.expressions.kinematics import attachment_pose
 
 
 def eval_actuation(
     graph: ExpressionGraph,
-    model: sm.Model,
+    run: ModelRuntime,
     params: dict[tuple, np.ndarray],
     q: np.ndarray,
     z: np.ndarray,
@@ -21,7 +23,7 @@ def eval_actuation(
 
     Args:
         graph: Graph used to differentiate tendon shortening.
-        model: Mechanism defining actuator order and state slices.
+        run: Runtime defining actuator order and world samples.
         params: Symbolic parameters keyed by model, entity and field.
         q: Generalized configuration of the mechanism.
         z: Continuous filter values in actuator state order.
@@ -33,6 +35,7 @@ def eval_actuation(
     Raises:
         UnsupportedQueryError: If a drive specifies command or effort limits.
     """
+    model = run.models[0]
     num_dofs = model.num_generalized_velocities
     force = np.zeros(num_dofs, object)
     rates = []
@@ -61,13 +64,32 @@ def eval_actuation(
                 force[model._scalar_joint_layouts[joint].v.start] += u * ratio
         else:
             coordinate = 0.0
+            previous = None
+            scale = (
+                params[model, drive, "area"].item()
+                if isinstance(target, sm.Chamber)
+                else target.coordinate_scale
+            )
             for span in target.route.elements:
-                if not isinstance(span, sm.Span) or isinstance(
-                    span.routing, sm.routing.ShortestPath
-                ):
-                    raise UnsupportedQueryError(
-                        "Warp products through frame chords are unavailable"
+                if isinstance(span, sm.Guide):
+                    first = previous
+                    previous = span.frame
+                    if first is None:
+                        continue
+                    last = span.frame
+                elif isinstance(span.routing, sm.routing.ShortestPath):
+                    first, last = span.start, span.end
+                    previous = None
+                else:
+                    first = None
+                    previous = None
+                if first is not None:
+                    delta = (
+                        attachment_pose(run, graph, params, q, last)[:3, 3]
+                        - attachment_pose(run, graph, params, q, first)[:3, 3]
                     )
+                    coordinate += scale * sqrt(delta @ delta)
+                    continue
                 plan = span_layout(model, span)
                 length = params[model, plan.link, "length"].item()
                 ref = params[model, plan.link, "reference_strain"]
@@ -92,11 +114,6 @@ def eval_actuation(
                         offset = np.array([0.0, a, b], object)
                         slope = np.array([0.0, -b * dy, a * dy], object)
                     tangent = (strain[3:] + cross(strain[:3], offset)) * sign + slope
-                    scale = (
-                        params[model, drive, "area"].item()
-                        if isinstance(target, sm.Chamber)
-                        else target.coordinate_scale
-                    )
                     coordinate += scale * length * weight * sqrt(tangent @ tangent)
             for j, direction in enumerate(np.eye(num_dofs)):
                 force[j] += (

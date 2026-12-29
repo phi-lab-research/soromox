@@ -59,7 +59,7 @@ This model uses the flexor. To switch to the valve use
 an `ElasticTendon`. It carries tension only when taut.
 
 ```python
-spring = smx.ElasticTendon(flexor.transmission, rest_length=0.19, stiffness=500.0)
+spring = smx.ElasticTendon(flexor.transmissions[0], rest_length=0.19, stiffness=500.0)
 passive = spec.with_actuators().with_passive_elements(spring)
 ```
 

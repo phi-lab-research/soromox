@@ -62,6 +62,16 @@ helix = smx.routing.PrescribedPath.helical(radius=0.003, pitch=0.05)
 wound = smx.Span(inlet, outlet, routing=helix)
 ```
 
+Specify `turns=4` in place of `pitch=0.05` to preserve the winding count
+when the length changes. For a custom profile, supply `CustomProfile.evaluate`
+as a function of span fraction and the declared parameter fields. It returns
+the offset and its derivative with respect to fraction in meters. Binding
+samples the function on the rod grid and splits integration at breakpoints.
+
+Use `run.route_geometry(params, state, span)` to obtain world positions
+from entrance to exit for rendering. A chord has two samples. A prescribed
+span includes its anchors and the material samples between them.
+
 Measure a prescribed profile from its entrance even for a reversed span.
 For piecewise linear offsets, supply increasing knots from 0 to 1. Match
 both anchors. Use a [route](../../api/model/transmissions.md) to combine

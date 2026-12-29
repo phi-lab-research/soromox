@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..actuation import queries as actuation
+from ..actuation.geometry import RouteGeometry
 from ..mechanics import queries as mechanics
 from ..queries import Query
 from . import constraints, integration
@@ -70,6 +71,8 @@ def unsupported(model: Model, name: str) -> str | None:
     Returns:
         Reason for rejecting the query, or None when supported.
     """
+    if name == "route_geometry":
+        return mechanics.unsupported(model, "forward_kinematics")
     if name in actuation.OPERATIONS:
         return actuation.unsupported(model, name) or mechanics.unsupported(
             model, "jacobian"
@@ -87,6 +90,8 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     Returns:
         Backend query.
     """
+    if name == "route_geometry":
+        return RouteGeometry(runtime, name, projection.route_points)
     if name == "cross_section_contours":
         return resolve_contours(runtime, name)
     return actuation.resolve(runtime, name, resolve_mechanics, projection.resolve)

@@ -22,7 +22,7 @@ from .status import Status
 from .worlds import group_worlds
 
 if TYPE_CHECKING:
-    from ..model import Frame, Model, ParameterRef
+    from ..model import Frame, Model, ParameterRef, Span
     from .warp.mechanics.workspace import Workspace
 
 
@@ -1128,6 +1128,27 @@ class ModelRuntime(ConstrainedDynamics):
             Native arrays in world order, optionally paired with diagnostics.
         """
         return self.query("actuation_matrix")(params, state, errors=errors)
+
+    def route_geometry(
+        self,
+        params: Parameters,
+        state: State,
+        span: Span,
+        *,
+        errors: ErrorPolicy = "raise",
+    ) -> Any:
+        """Sample one transmission span in world coordinates.
+
+        Args:
+            params: Current physical parameters.
+            state: Pose of the mechanism.
+            span: Authored material span or chord.
+            errors: Raise or return device status.
+
+        Returns:
+            Native positions in entrance order with shape (W, samples, 3).
+        """
+        return self.query("route_geometry")(params, state, span, errors=errors)
 
     def transmission_coordinates(
         self, params: Parameters, state: State, *, errors: ErrorPolicy = "raise"

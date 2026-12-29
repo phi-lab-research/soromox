@@ -219,6 +219,10 @@ def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> N
     u = run.control(
         **{f"d{i}": array([[value]]) for i, value in enumerate((0.5, 1.0, 1.0, 1e5))}
     )
+    points = host(run.route_geometry(p, x, chord))
+    np.testing.assert_allclose(
+        points[0], [[0.9, 0.0, 0.3], [0.9, 0.0, 0.0]], atol=1.0e-12
+    )
     effort = host(run.actuator_efforts(p, x, u))
     np.testing.assert_allclose(effort, [[0.5, 1.0, 1.0, 1.0e5]] * 2)
     np.testing.assert_allclose(
@@ -233,7 +237,31 @@ def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> N
 
     rod = filtered_flexor()
     link = rod.root
+
+    def offset(
+        fraction: float, fields: tuple
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        """Return an offset and slope in normalized span coordinates."""
+        return (0.003, 0.0), (0.0, 0.0)
+
     for profile, slope in (
+        (
+            sm.routing.PrescribedPath(
+                profile=sm.routing.CustomProfile(
+                    name="offset",
+                    version="1",
+                    start_yz=(0.003, 0.0),
+                    end_yz=(0.003, 0.0),
+                    breakpoints=(0.3,),
+                    evaluate=offset,
+                )
+            ),
+            0.0,
+        ),
+        (
+            sm.routing.PrescribedPath.helical(radius=0.003, turns=2.0),
+            0.003 * 2 * np.pi / 0.1,
+        ),
         (
             sm.routing.PrescribedPath.piecewise_linear(
                 knots=(0.0, 0.25, 1.0),
@@ -273,3 +301,16 @@ def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> N
             host(run.transmission_coordinates(params, run.state(params)))[:, 0],
             expected,
         )
+
+        points = host(run.route_geometry(params, run.state(params), span))
+        np.testing.assert_allclose(
+            points[0, [0, -1]], [[0.0, 0.003, 0.0], [0.2, 0.003, 0.0]], atol=1.0e-12
+        )
+        edited = params.at[link].set(length=array([0.1, 0.4]))
+        if slope is not None:
+            length = np.array([0.1, 0.4])
+            distance = 0.2 if getattr(profile.profile, "turns", None) else length
+            np.testing.assert_allclose(
+                host(run.transmission_coordinates(edited, run.state(edited)))[:, 0],
+                np.hypot(length, slope * distance),
+            )

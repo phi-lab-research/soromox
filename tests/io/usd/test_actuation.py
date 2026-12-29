@@ -26,7 +26,7 @@ def _target(prim: Usd.Prim, name: str) -> Usd.Prim:
 
 
 @pytest.mark.parametrize(
-    "variant", ["linear", "piecewiseLinear", "helical", "unconstrained"]
+    "variant", ["linear", "piecewiseLinear", "helical", "fixedTurns", "unconstrained"]
 )
 def test_tendon_actuator(variant: str) -> None:
     """Preserve the drive, command filter and route when composing and flattening.
@@ -51,7 +51,7 @@ def test_tendon_actuator(variant: str) -> None:
         assert command_filter.GetAttribute(
             "soromox:timeConstant"
         ).Get() == pytest.approx(0.02)
-        tendon = _target(drive, "transmission")
+        tendon = _target(drive, "transmissions")
         assert tendon.GetAttribute("soromox:kind").Get() == "tendon"
         assert tendon.GetAttribute("soromox:tensionRef").Get() == "first"
         route = tendon.GetRelationship("soromox:route").GetTargets()
@@ -62,6 +62,9 @@ def test_tendon_actuator(variant: str) -> None:
         kind = segment.GetAttribute("soromox:kind").Get()
         if variant == "unconstrained":
             assert kind == "shortestPath"
+        elif variant == "fixedTurns":
+            assert segment.GetAttribute("soromox:turns").Get() == 4
+            assert not segment.HasAttribute("soromox:pitch")
         else:
             assert kind == "prescribedPath"
             assert segment.GetAttribute("soromox:profile").Get() == variant

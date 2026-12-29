@@ -350,6 +350,9 @@ force = runtime.actuation_force(params, state, control)
 rates = runtime.state_derivative(params, state, control)
 ```
 
+Force queries accumulate efforts directly. Only request the matrix when
+you need the individual columns.
+
 The hinge example has no actuators, so the matrix has zero columns.
 Pass commands through `runtime.control()` on an actuated model. Command limits
 apply before filtering and effort limits apply before projection. A first

@@ -624,6 +624,7 @@ def _allocate_workspace(
     fused: bool = False,
     implicit_integrator: FixedStepIntegrator | None = None,
     _reuse: dict | None = None,
+    only_model: sm.Model | None = None,
 ) -> Workspace:
     """Allocate double precision assembly scratch on the runtime device.
 
@@ -634,6 +635,7 @@ def _allocate_workspace(
         fused: Force a single dense forward kernel to reduce CUDA scratch.
         implicit_integrator: Bound step that owns the effective dynamics equation.
         _reuse: Internal runtime scratch transferred across a model replacement.
+        only_model: Restrict a private frame query to one model group.
 
     Returns:
         Reusable workspace with independent group buffers.
@@ -645,7 +647,12 @@ def _allocate_workspace(
     device = runtime.device
     groups: dict[sm.Model, _MechanicsBuffers | _StrainBuffers] = {}
     groups.update(_reuse or {})
-    for layout, description in _descriptions(runtime, name, target, tuple(groups)):
+    skip = tuple(
+        m
+        for m in runtime.groups
+        if m in groups or (only_model is not None and m is not only_model)
+    )
+    for layout, description in _descriptions(runtime, name, target, skip):
         model = layout.model
         num_dofs = model.num_generalized_velocities
         num_worlds = len(layout.world_ids)
@@ -895,7 +902,7 @@ def _allocate_workspace(
         runtime,
         name,
         dict(target) if isinstance(target, dict) else target,
-        {m: groups[m] for m in runtime.groups},
+        {m: groups[m] for m in runtime.groups if m in groups},
         wp.empty(runtime.num_worlds, dtype=wp.int32, device=device),
         ref(implicit_integrator) if implicit_integrator is not None else None,
     )

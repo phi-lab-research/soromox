@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from math import cos, pi, sin
 from typing import cast
@@ -34,8 +34,9 @@ class _Helical:
     """Store a signed winding about the material x axis."""
 
     radius: float
-    pitch: float
+    pitch: float | None
     phase: float
+    turns: float | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -50,6 +51,9 @@ class CustomProfile:
         end_yz: Declared exit offset [m] at the authored span length.
         breakpoints: Strictly increasing interior fractions for integration.
         derivative_order: Number of spatial derivatives available on smooth parts.
+        evaluate: Host callback of normalized span fraction and parameter fields.
+            Return the transverse offset and its derivative per unit fraction [m].
+            The runtime samples this function once when binding a route.
 
     Raises:
         ValueError: If the name or version is blank, parameter fields are invalid,
@@ -71,12 +75,26 @@ class CustomProfile:
     derivative_order: int = 1
     """Spatial derivative order available on each smooth interval."""
 
+    evaluate: Callable[[float, tuple[FieldSpec, ...]], tuple[_Pair, _Pair]] | None = (
+        None
+    )
+    """Versioned evaluator supplied with this profile, or None for metadata only."""
+
     def __post_init__(self) -> None:
         """Validate the declared endpoints and smooth intervals."""
         _validate_identity(self.name, self.version)
         object.__setattr__(self, "parameters", _fields(self.parameters))
         for key in ("start_yz", "end_yz"):
             object.__setattr__(self, key, _as_vector(getattr(self, key), 2, key))
+        if self.evaluate is not None:
+            for fraction, expected in ((0.0, self.start_yz), (1.0, self.end_yz)):
+                offset, _ = self.sample(fraction)
+                if any(
+                    abs(x - y) > 1.0e-12 for x, y in zip(offset, expected, strict=True)
+                ):
+                    raise ValueError(
+                        "Custom profile endpoint disagrees with the declared offset"
+                    )
         knots = tuple(float(x) for x in self.breakpoints)
         _check_knots((0.0, *knots, 1.0))
         object.__setattr__(self, "breakpoints", knots)
@@ -85,6 +103,25 @@ class CustomProfile:
             2,
         ):
             raise ValueError("Expected one or two spatial derivatives")
+
+    def sample(self, fraction: float) -> tuple[_Pair, _Pair]:
+        """Evaluate the normalized material profile on the host.
+
+        Args:
+            fraction: Fraction along the span from its entrance.
+
+        Returns:
+            Offset and derivative with respect to fraction.
+
+        Raises:
+            ValueError: If the evaluator is missing or the output is invalid.
+        """
+        if self.evaluate is None:
+            raise ValueError("Missing custom profile evaluator")
+        offset, slope = self.evaluate(fraction, self.parameters)
+        return cast(_Pair, _as_vector(offset, 2, "offset")), cast(
+            _Pair, _as_vector(slope, 2, "slope")
+        )
 
 
 def _check_knots(knots: tuple[float, ...]) -> None:
@@ -174,22 +211,35 @@ class PrescribedPath:
 
     @classmethod
     def helical(
-        cls, *, radius: float, pitch: float, phase: float = 0.0
+        cls,
+        *,
+        radius: float,
+        pitch: float | None = None,
+        turns: float | None = None,
+        phase: float = 0.0,
     ) -> PrescribedPath:
-        """Wind around the local backbone with a signed pitch.
+        """Wind around the local backbone with a fixed pitch or turn count.
 
         Args:
             radius: Positive radial distance [m].
             pitch: Signed distance per turn [m], measured along the span.
+            turns: Signed number of turns preserved when the link length changes.
             phase: Entrance angle from material +y toward +z [rad].
 
         Returns:
-            A helical profile with angle phase + 2π s_span / pitch.
+            A helix parameterized by exactly one of pitch and turns.
 
         Raises:
             ValueError: If the radius, pitch or phase is invalid.
         """
         radius = _positive_scalar(radius, "radius")
+        if (turns is None) == (pitch is None):
+            raise ValueError("Specify exactly one of pitch and turns")
+        if turns is not None:
+            turns = _finite(turns, "turns")
+            if not turns:
+                raise ValueError("Helix turns must be nonzero")
+            return cls(profile=_Helical(radius, None, _finite(phase, "phase"), turns))
         pitch = _finite(pitch, "pitch")
         if not pitch:
             raise ValueError("Helix pitch must be nonzero")
@@ -212,7 +262,9 @@ class PrescribedPath:
         if isinstance(p, _PiecewiseLinear):
             return p.offsets_yz[0], p.offsets_yz[-1]
         if isinstance(p, _Helical):
-            end = p.phase + 2 * pi * length / p.pitch
+            end = p.phase + 2 * pi * (
+                p.turns if p.turns is not None else length / p.pitch
+            )
             return (p.radius * cos(p.phase), p.radius * sin(p.phase)), (
                 p.radius * cos(end),
                 p.radius * sin(end),

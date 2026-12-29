@@ -35,6 +35,7 @@ def _project_tendons(
     q: Array,
     coordinates: Array,
     matrix: Array,
+    loads: Array | None,
 ) -> tuple[Array, Array, Array]:
     """Accumulate signed shortening and its virtual work at all routed nodes.
 
@@ -43,7 +44,8 @@ def _project_tendons(
         params: Editable material properties.
         q: Generalized coordinates.
         coordinates: Signed displacements including joint contributions.
-        matrix: Effort projection including joint contributions.
+        matrix: Effort projection or one accumulated force column.
+        loads: Scaled efforts for direct force projection, otherwise None.
 
     Returns:
         Updated coordinates, projection and per-world validity.
@@ -100,10 +102,17 @@ def _project_tendons(
             wrench = wrench.at[..., :3].multiply(scale)
         values = jnp.einsum("wnj,nkj->wnk", wrench, basis)
         v_indices = np.where(active, v_start[:, None] + modes, 0)
-        matrix = matrix.at[:, v_indices, channels[:, None]].add(values)
+        if loads is None:
+            matrix = matrix.at[:, v_indices, channels[:, None]].add(values)
+        else:
+            # Collapse shared route loads before quadrature projection.
+            if np.any(plan.projection_channels != np.arange(len(plan.channels))):
+                loads = jnp.zeros_like(loads).at[:, plan.projection_channels].add(loads)
+            matrix = matrix.at[:, v_indices, 0].add(values * loads[:, channels, None])
     if np.any(plan.projection_channels != np.arange(len(plan.channels))):
         coordinates = coordinates[:, plan.projection_channels]
-        matrix = matrix[:, :, plan.projection_channels]
+        if loads is None:
+            matrix = matrix[:, :, plan.projection_channels]
     return coordinates, matrix, jnp.all((length > 0) & (size > 0), axis=1)
 
 
@@ -146,48 +155,11 @@ def resolve(runtime: ModelRuntime) -> Callable:
         q, v = state.q, state.v
         num_worlds = q.shape[0]
         coordinates = jnp.zeros((num_worlds, model.num_efforts), dtype=q.dtype)
-        matrix = jnp.zeros((*v.shape, model.num_efforts), dtype=q.dtype)
+        matrix = jnp.zeros(
+            (*v.shape, 1 if compute_efforts else model.num_efforts), dtype=q.dtype
+        )
         valid = jnp.ones(num_worlds, dtype=bool)
-        if joints.size:
-            gear = _columns(params, plan.gear_keys)
-            coordinates = coordinates.at[:, joints].set(q[:, joint_q] * gear)
-            matrix = matrix.at[:, joint_v, joints].set(gear)
-            valid &= jnp.all(gear != 0, axis=1)
-        if plan.length_keys:
-            coordinates, matrix, valid_tendons = _project_tendons(
-                plan, params, q, coordinates, matrix
-            )
-            valid &= valid_tendons
-
-        for channel, position, velocity, ratio in plan.affine:
-            coordinates = coordinates.at[:, channel].add(q[:, position] * ratio)
-            matrix = matrix.at[:, velocity, channel].add(ratio)
-        for channel, bias in plan.biases:
-            coordinates = coordinates.at[:, channel].add(bias)
-        for channel, start, end in plan.chords:
-            first, last = (
-                runtime.forward_kinematics(params, state, f, errors="return")[0]
-                for f in (start, end)
-            )
-            left, right = (
-                runtime.jacobian(params, state, f, errors="return")[0]
-                for f in (start, end)
-            )
-            delta = last[:, :3, 3] - first[:, :3, 3]
-            length = jnp.linalg.norm(delta, axis=1)
-            coordinates = coordinates.at[:, channel].add(-length)
-            gradient = jnp.einsum(
-                "wi,wij->wj", delta / length[:, None], left[:, 3:] - right[:, 3:]
-            )
-            matrix = matrix.at[:, :, channel].add(gradient)
-        for channel, key, scale in plan.scales:
-            factor = -params._leaves[key] if key else jnp.asarray(scale, dtype=q.dtype)
-            valid &= factor < 0
-            coordinates = coordinates.at[:, channel].multiply(factor)
-            matrix = matrix.at[:, :, channel].multiply(factor[..., None])
-        transmission_rates = jnp.einsum("wve,wv->we", matrix, v)
         actuator_state_dot = jnp.zeros_like(state.actuator_state)
-        generalized_force = jnp.zeros_like(v)
         effort = jnp.zeros_like(coordinates)
         if compute_efforts and model.num_efforts:
             command = (
@@ -210,7 +182,65 @@ def resolve(runtime: ModelRuntime) -> Callable:
                 ) / time_constant
                 effort = effort.at[:, filtered].set(state.actuator_state)
             effort = jnp.clip(effort, minimum, maximum)
-            generalized_force = jnp.einsum("wve,we->wv", matrix, effort)
+        loads = effort if compute_efforts else None
+        factors = {}
+        for channel, key, scale in plan.scales:
+            factor = -params._leaves[key] if key else jnp.asarray(scale, dtype=q.dtype)
+            valid &= factor < 0
+            factors[channel] = factor
+            if loads is not None:
+                loads = loads.at[:, channel].multiply(factor)
+        if joints.size:
+            gear = _columns(params, plan.gear_keys)
+            coordinates = coordinates.at[:, joints].set(q[:, joint_q] * gear)
+            if compute_efforts:
+                matrix = matrix.at[:, joint_v, 0].add(gear * effort[:, joints])
+            else:
+                matrix = matrix.at[:, joint_v, joints].set(gear)
+            valid &= jnp.all(gear != 0, axis=1)
+        if plan.length_keys:
+            coordinates, matrix, valid_tendons = _project_tendons(
+                plan, params, q, coordinates, matrix, loads
+            )
+            valid &= valid_tendons
+
+        for channel, position, velocity, ratio in plan.affine:
+            coordinates = coordinates.at[:, channel].add(q[:, position] * ratio)
+            if compute_efforts:
+                matrix = matrix.at[:, velocity, 0].add(effort[:, channel] * ratio)
+            else:
+                matrix = matrix.at[:, velocity, channel].add(ratio)
+        for channel, bias in plan.biases:
+            coordinates = coordinates.at[:, channel].add(bias)
+        for channel, start, end in plan.chords:
+            first, last = (
+                runtime.forward_kinematics(params, state, f, errors="return")[0]
+                for f in (start, end)
+            )
+            left, right = (
+                runtime.jacobian(params, state, f, errors="return")[0]
+                for f in (start, end)
+            )
+            delta = last[:, :3, 3] - first[:, :3, 3]
+            length = jnp.linalg.norm(delta, axis=1)
+            coordinates = coordinates.at[:, channel].add(-length)
+            gradient = jnp.einsum(
+                "wi,wij->wj", delta / length[:, None], left[:, 3:] - right[:, 3:]
+            )
+            if compute_efforts:
+                matrix = matrix.at[:, :, 0].add(gradient * loads[:, channel, None])
+            else:
+                matrix = matrix.at[:, :, channel].add(gradient)
+        for channel, factor in factors.items():
+            coordinates = coordinates.at[:, channel].multiply(factor)
+            if not compute_efforts:
+                matrix = matrix.at[:, :, channel].multiply(factor[..., None])
+        transmission_rates = (
+            jnp.zeros_like(coordinates)
+            if compute_efforts
+            else jnp.einsum("wve,wv->we", matrix, v)
+        )
+        generalized_force = matrix[:, :, 0] if compute_efforts else jnp.zeros_like(v)
         if external_force is not None:
             generalized_force = generalized_force + external_force
         terms = ActuationTerms(
@@ -236,3 +266,32 @@ def resolve(runtime: ModelRuntime) -> Callable:
         return {model: result}, make_status(~valid, OPERATION_IDS["actuation"])
 
     return evaluate
+
+
+def route_points(first: Array, second: Array, nodes: np.ndarray | None) -> Array:
+    """Map transmission samples to world points.
+
+    Args:
+        first: Material poses or first chord pose.
+        second: Reference lengths or last chord pose.
+        nodes: Prescribed samples, or None for a chord.
+
+    Returns:
+        Batched world positions.
+    """
+    if nodes is None:
+        return jnp.stack((first[:, :3, 3], second[:, :3, 3]), axis=1)
+    distance = second[:, None] * jnp.asarray(nodes[:, 1], dtype=first.dtype)
+    y, z, dy, dz, _, kind = jnp.asarray(nodes[:, 2:], dtype=first.dtype).T
+    angle = z + distance * dy
+    local_y = jnp.where(
+        kind == 2, y * jnp.cos(angle), jnp.where(kind == 1, y, y + distance * dy)
+    )
+    local_z = jnp.where(
+        kind == 2, y * jnp.sin(angle), jnp.where(kind == 1, z, z + distance * dz)
+    )
+    return (
+        first[:, :, :3, 3]
+        + local_y[..., None] * first[:, :, :3, 1]
+        + local_z[..., None] * first[:, :, :3, 2]
+    )
