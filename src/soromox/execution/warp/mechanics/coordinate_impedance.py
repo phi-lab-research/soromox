@@ -229,7 +229,7 @@ def solve_impedance_efforts_kernel(
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],
 ) -> None:
-    """Apply the joint correction after the CUDA tree solve.
+    """Apply the coordinate impedance correction after the CUDA tree solve.
 
     Args:
         first_world: First world assigned to this worker.
@@ -258,7 +258,7 @@ def solve_impedance_efforts_kernel(
     )
 
 
-# Keep the fused CPU traversal out of the CUDA joint correction module.
+# Keep the fused CPU traversal out of the CUDA coordinate impedance module.
 @wp.kernel(module="unique", enable_backward=False)
 def forward_dynamics_with_impedance_kernel(
     first_world: int,
@@ -282,7 +282,7 @@ def forward_dynamics_with_impedance_kernel(
         motion_workspace: Local motion increments and world poses.
         dynamics_workspace: Mass descriptors, passive effort and armature.
         factors: Elimination order and reusable factors.
-        impedance_workspace: Impedance modes and reduced solve buffers.
+        impedance_workspace: Impedance directions and reduced solve buffers.
         result: Corrected acceleration buffer.
         status_codes: Per-world status.
 
