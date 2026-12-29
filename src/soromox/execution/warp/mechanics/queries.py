@@ -322,7 +322,7 @@ def _launch_worlds(
     Args:
         runtime: Owner of the CPU workers.
         group: Shared buffers and cached commands.
-        key: Operation ID, negated for the coupled joint correction.
+        key: Operation ID, negated for the coordinate impedance correction.
         kernel: Warp function with a leading world offset.
         inputs: Kernel arguments after the offset.
 

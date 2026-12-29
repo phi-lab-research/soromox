@@ -62,7 +62,7 @@ def _evaluate_world(
         reference_abscissas: Endpoint coordinates for the current world.
         block_schedule: Static block partition for recursive dynamics and inertia products.
         dt: Implicit interval in seconds or zero for ordinary queries.
-        impedance_decomposition: Nonlocal joint loads, if present.
+        impedance_decomposition: Coupled coordinate loads, if present.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.

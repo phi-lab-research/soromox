@@ -23,7 +23,7 @@ def assemble_terms_kernel(
     Args:
         num_dofs: Generalized velocity width.
         sites: Contributions in the same order as the fused traversal.
-        dynamics_workspace: Joint terms and optional site contributions to implicit inertia.
+        dynamics_workspace: Armature, passive terms and optional site contributions to implicit inertia.
 
     Returns:
         None. Add site contributions in order and fill both matrix triangles.

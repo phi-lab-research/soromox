@@ -48,7 +48,7 @@ def initialize_tree_kernel(
         status_codes: Group diagnostics.
 
     Returns:
-        None. Refresh joint terms, root motion and cached rigid properties.
+        None. Refresh armature, passive terms, root motion and cached rigid properties.
     """
     world = wp.tid()
     ok = initialize_motion(

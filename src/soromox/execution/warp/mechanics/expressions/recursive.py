@@ -12,8 +12,8 @@ from ...math.expressions import ExpressionGraph, cross, linear_algebra
 from ...math.expressions.graph import Scalar
 from ...math.expressions.spatial import left_jacobian_columns, skew_matrix
 from .assembly import (
+    eval_armature_and_passive_terms,
     eval_effective_inertia_correction,
-    eval_joint_terms,
     eval_mass_site,
 )
 from .kinematics import eval_relative_motion
@@ -258,7 +258,7 @@ def record_recursive_dynamics(
     if dt:
         passive_velocity = v + dt * a
         aligned_q = aligned_q + dt * passive_velocity
-    joint_armature, passive_force, *_ = eval_joint_terms(
+    joint_armature, passive_force, *_ = eval_armature_and_passive_terms(
         dynamics_layout, packed_params, aligned_q, passive_velocity
     )
     wrench = np.zeros_like(velocity)

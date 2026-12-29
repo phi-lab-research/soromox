@@ -38,7 +38,7 @@ def eval_effective_inertia_correction(
     )
 
 
-def eval_joint_terms(
+def eval_armature_and_passive_terms(
     dynamics_layout: layout.DynamicsLayout,
     packed_params: np.ndarray,
     q: np.ndarray,
@@ -47,7 +47,7 @@ def eval_joint_terms(
     """Build joint armature and passive contributions for either solver.
 
     Args:
-        dynamics_layout: Joint indices and linear impedance.
+        dynamics_layout: Scalar joint offsets and coordinate impedance.
         packed_params: Physical fields in layout order.
         q: Configuration aligned with velocity indices.
         v: Generalized velocity.
@@ -68,7 +68,7 @@ def eval_joint_terms(
     preload = dynamics_layout.coordinate_impedance[:, 0].astype(object)
     elastic_energy_offset = dynamics_layout.elastic_energy_offset
     joint_armature = np.zeros_like(v)
-    for j, _, offset in dynamics_layout.joint_axes:
+    for j, _, offset in dynamics_layout.scalar_joint_offsets:
         rest, k, d, joint_armature[j] = packed_params[offset : offset + 4]
         passive_force[j] += k * (q[j] - rest) + d * v[j]
         damping[j] += d * v[j]
@@ -221,7 +221,7 @@ def assemble(
     if dt:
         aligned_q = aligned_q + dt * v
     joint_armature, passive_force, damping, preload, elastic_energy_offset = (
-        eval_joint_terms(dynamics_layout, packed_params, aligned_q, v)
+        eval_armature_and_passive_terms(dynamics_layout, packed_params, aligned_q, v)
     )
     np.fill_diagonal(mass, joint_armature)
     gravitational = 0.0

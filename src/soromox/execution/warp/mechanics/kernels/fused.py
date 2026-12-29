@@ -10,7 +10,7 @@ from ..assembly import (
     DynamicsWorkspace,
     accumulate_point_inertia,
     eval_site_mass_properties,
-    joint_terms,
+    initialize_armature_and_passive_terms,
     update_cached_params,
 )
 from ..dense import eval_forward_dynamics
@@ -274,7 +274,7 @@ def evaluate_mechanics_kernel(
         compute_coriolis,
     )
     if (
-        not joint_terms(
+        not initialize_armature_and_passive_terms(
             dynamics_workspace, packed_params, world, configuration_offset, num_dofs
         )
         or not valid

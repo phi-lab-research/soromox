@@ -56,7 +56,7 @@ class DynamicsLayout:
     Args:
         motion_traversal: Motion traversal with a target at each mass site.
         mass_sites: Site geometry, quadrature weights and interpolation indices.
-        joint_axes: Coordinate indices and parameter offsets of joint axes.
+        scalar_joint_offsets: Velocity index, axis offset and passive field offset per scalar joint.
         coordinate_impedance: Preload, stiffness and damping coefficients by velocity row.
         elastic_energy_offset: Constant contribution to elastic energy in joules.
         rigid_site_ranges: Half-open site ranges reduced to rigid link inertias.
@@ -68,10 +68,10 @@ class DynamicsLayout:
     """Motion nodes in parent order."""
     mass_sites: np.ndarray
     """One row per attached mass or quadrature point."""
-    joint_axes: np.ndarray
-    """Joint offsets in the packed physical fields."""
+    scalar_joint_offsets: np.ndarray
+    """Velocity index and packed offsets of the axis and rest position per scalar joint."""
     coordinate_impedance: np.ndarray
-    """Linear passive effort coefficients."""
+    """Preload, stiffness and damping in generalized velocity order."""
     elastic_energy_offset: float
     """Elastic energy offset in joules."""
     rigid_site_ranges: tuple[tuple[int, int], ...]
@@ -103,12 +103,14 @@ def build_dynamics_layout(
         Topology and offsets. Numerical parameters stay in the caller arrays.
     """
     builder = traversal.Builder(model, num_worlds, frame_rows)
-    joint_axes = []
+    scalar_joint_offsets = []
     for motion in model.joint_layouts:
         joint = motion.joint
         if joint.kind in ("fixed", "planar", "free"):
             continue
-        joint_axes.append((motion.v.start, builder.offsets[joint], builder.width))
+        scalar_joint_offsets.append(
+            (motion.v.start, builder.offsets[joint], builder.width)
+        )
         for name in ("rest", "stiffness", "damping", "armature"):
             builder.add_field(joint, name)
     targets = []
@@ -192,7 +194,7 @@ def build_dynamics_layout(
     return DynamicsLayout(
         builder.finish(targets, sample_polynomials=sample_polynomials),
         np.asarray(mass_sites, float),
-        np.array(joint_axes, np.int32).reshape(-1, 3),
+        np.array(scalar_joint_offsets, np.int32).reshape(-1, 3),
         assemble_coordinate_impedance(model),
         sum(
             0.5 * np.asarray(x.rest) @ np.asarray(x.stiffness) @ np.asarray(x.rest)

@@ -38,8 +38,8 @@ class DynamicsWorkspace:
         site_inertia_corrections: Packed lower triangles of the site corrections by world.
         compute_stiffness: Whether to assemble elastic stiffness terms.
         mass_sites: Quadrature and mass site descriptors in traversal order.
-        joint_axes: Velocity indices and packed field offsets by joint axis.
-        coordinate_impedance: Preload, stiffness and damping coefficients.
+        scalar_joint_offsets: Velocity index, axis offset and passive field offset per scalar joint.
+        coordinate_impedance: Preload, stiffness and damping in generalized velocity order.
         terms: Writable mechanical results, one row per world.
         recursive: Whether to use spatial force recursion.
         supports_planar_inertia: Whether planar projection preserves the complete system inertia.
@@ -61,7 +61,7 @@ class DynamicsWorkspace:
     site_inertia_corrections: wp.array2d[wp.float64]
     compute_stiffness: bool
     mass_sites: wp.array2d[wp.float64]
-    joint_axes: wp.array2d[int]
+    scalar_joint_offsets: wp.array2d[int]
     coordinate_impedance: wp.array2d[wp.float64]
     terms: wp.array2d[wp.float64]
     recursive: bool
@@ -76,7 +76,7 @@ class DynamicsWorkspace:
 
 
 @wp.func
-def joint_terms(
+def initialize_armature_and_passive_terms(
     dynamics_workspace: DynamicsWorkspace,
     packed_params: wp.array2d[wp.float64],
     world: int,
@@ -95,7 +95,7 @@ def joint_terms(
     Returns:
         True when scalar joint axes have unit length and planar reference
         strains contain only z curvature and x and y translational strain.
-        Initialize the joint contributions in the selected world row of dynamics_workspace.terms.
+        Write armature and passive terms to the selected world row.
     """
     valid = bool(True)
     for i in range(dynamics_workspace.planar_link_offsets.shape[0]):
@@ -111,10 +111,10 @@ def joint_terms(
         passive = 0
     for j in range(dynamics_workspace.terms.shape[1]):
         dynamics_workspace.terms[world, j] = wp.float64(0.0)
-    for j in range(dynamics_workspace.joint_axes.shape[0]):
-        index = dynamics_workspace.joint_axes[j, 0]
-        axis = dynamics_workspace.joint_axes[j, 1]
-        field = dynamics_workspace.joint_axes[j, 2]
+    for j in range(dynamics_workspace.scalar_joint_offsets.shape[0]):
+        index = dynamics_workspace.scalar_joint_offsets[j, 0]
+        axis = dynamics_workspace.scalar_joint_offsets[j, 1]
+        field = dynamics_workspace.scalar_joint_offsets[j, 2]
         direction = wp.vec3d(
             packed_params[world, axis],
             packed_params[world, axis + 1],

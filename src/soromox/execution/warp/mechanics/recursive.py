@@ -12,7 +12,7 @@ from ..math.spatial import Mat6, Vec6d, angular_part, linear_part
 from .assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
-    joint_terms,
+    initialize_armature_and_passive_terms,
     point_dynamics,
     update_cached_params,
 )
@@ -149,7 +149,7 @@ def _prepare_recursive_dynamics(
         compute_bias_acceleration,
     )
     if (
-        not joint_terms(
+        not initialize_armature_and_passive_terms(
             dynamics_workspace, packed_params, world, configuration_offset, num_dofs
         )
         or not valid

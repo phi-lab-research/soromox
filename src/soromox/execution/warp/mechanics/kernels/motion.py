@@ -6,7 +6,7 @@ import warp as wp
 from ....mechanics import traversal
 from ....status import StatusCode
 from ...math.spatial import Vec6d
-from ..assembly import DynamicsWorkspace, joint_terms
+from ..assembly import DynamicsWorkspace, initialize_armature_and_passive_terms
 from ..kinematics import (
     Motion,
     MotionWorkspace,
@@ -117,7 +117,7 @@ def initialize_motion(
     motion_workspace.poses[world, 0] = root
     for j in range(motion_workspace.motion_columns.shape[2]):
         motion_workspace.motion_columns[world, 0, j] = Vec6d()
-    ok = joint_terms(
+    ok = initialize_armature_and_passive_terms(
         dynamics_workspace, packed_params, world, configuration_offset, num_dofs
     )
     for j in range(packed_params.shape[1]):
@@ -139,10 +139,10 @@ def compose_motion_kernel(
     valid: wp.array2d[int],
     status_codes: wp.array[int],
 ) -> None:
-    """Compose increments in traversal order and initialize joint loads.
+    """Compose increments in traversal order and initialize passive loads.
 
     Launch one thread per world after increment evaluation. Each thread
-    replaces local poses in parent order and writes joint terms and status.
+    replaces local poses in parent order and writes armature, passive terms and status.
 
     Args:
         packed_params: Packed group inputs.

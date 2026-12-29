@@ -232,17 +232,17 @@ def _mass_properties(
     )
 
 
-def eval_joint_terms(
+def eval_armature_and_passive_terms(
     dynamics_layout: layout.DynamicsLayout,
     packed_params: Array,
     q: Array,
     v: Array,
     passive_force: Array,
 ) -> tuple[Array, Array, Array]:
-    """Combine joint and distributed terms for either dynamics algorithm.
+    """Combine armature, coordinate impedance and distributed elastic loads.
 
     Args:
-        dynamics_layout: Joint offsets and impedance layout.
+        dynamics_layout: Scalar joint offsets and coordinate impedance.
         packed_params: Packed physical inputs.
         q: Configuration aligned with the velocity indices.
         v: Generalized velocity.
@@ -251,7 +251,7 @@ def eval_joint_terms(
     Returns:
         Diagonal armature, total passive effort and joint axis validity.
     """
-    indices, axes, fields = dynamics_layout.joint_axes.T
+    indices, axes, fields = dynamics_layout.scalar_joint_offsets.T
     axis = packed_params[axes[:, None] + np.arange(3)]
     valid = jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
     impedance = jnp.asarray(dynamics_layout.coordinate_impedance, dtype=q.dtype)
@@ -281,7 +281,7 @@ def mechanical_properties(
     """Assemble material terms and optional effective inertia columns.
 
     Args:
-        dynamics_layout: Physical layout including mass sites and joint impedances.
+        dynamics_layout: Physical layout including mass sites and coordinate impedance.
         packed_params: Packed physical parameters for this world.
         q: Configuration aligned with velocity indices.
         v: Generalized velocities.
@@ -307,7 +307,7 @@ def mechanical_properties(
         mass, com, inertia, passive_force, valid = _mass_properties(
             dynamics_layout, packed_params, position
         )
-        joint_armature, passive_force, joints_valid = eval_joint_terms(
+        joint_armature, passive_force, joints_valid = eval_armature_and_passive_terms(
             dynamics_layout, packed_params, position, velocity, passive_force
         )
         return passive_force, (mass, com, inertia, joint_armature, valid & joints_valid)
@@ -418,7 +418,7 @@ def assemble(
     if components is not None:
         energy = jnp.zeros((), dtype=v.dtype)
         if "elastic" in components:
-            indices, _, fields = dynamics_layout.joint_axes.T
+            indices, _, fields = dynamics_layout.scalar_joint_offsets.T
             coordinate_impedance = jnp.asarray(
                 dynamics_layout.coordinate_impedance, dtype=q.dtype
             )

@@ -28,7 +28,7 @@ def has_coupled_coordinates(element: CoordinateImpedance) -> bool:
     """Check whether an element links different scalar joints.
 
     Args:
-        element: Validated impedance in joint declaration order.
+        element: Validated impedance in the element's coordinate order.
 
     Returns:
         Whether any stiffness or damping entry lies outside the diagonal.
@@ -102,14 +102,15 @@ def decompose_coordinate_impedance(
 def assemble_coordinate_impedance(
     model: Model, *, exclude_coupled_elements: bool = False
 ) -> np.ndarray:
-    """Assemble physical spring preload, stiffness and damping in joint order.
+    """Assemble physical spring preload, stiffness and damping in generalized velocity order.
 
     Args:
         model: Supported built mechanism.
         exclude_coupled_elements: Exclude elements represented by the coupled effort solve.
 
     Returns:
-        Rows containing preload and two dense coupling matrices.
+        One row per generalized velocity with preload, stiffness and damping.
+        Coordinates outside the selected scalar joints have zero entries.
     """
     num_dofs = model.num_generalized_velocities
     out = np.zeros((num_dofs, 1 + 2 * num_dofs))

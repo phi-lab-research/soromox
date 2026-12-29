@@ -623,8 +623,8 @@ def _allocate_workspace(
             dynamics_workspace.mass_sites = wp.array(
                 description.mass_sites, dtype=wp.float64, device=device
             )
-            dynamics_workspace.joint_axes = wp.array(
-                description.joint_axes, dtype=wp.int32, device=device
+            dynamics_workspace.scalar_joint_offsets = wp.array(
+                description.scalar_joint_offsets, dtype=wp.int32, device=device
             )
             dynamics_workspace.coordinate_impedance = wp.array(
                 description.coordinate_impedance

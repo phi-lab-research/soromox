@@ -12,7 +12,7 @@ from .assembly import (
     DynamicsWorkspace,
     accumulate_point_inertia,
     eval_site_mass_properties,
-    joint_terms,
+    initialize_armature_and_passive_terms,
     update_cached_params,
 )
 from .kinematics import MotionWorkspace, eval_frame_motion, point_column
@@ -164,7 +164,7 @@ def evaluate_dynamics_term_kernel(
     half = wp.float64(0.5)
     passive = num_dofs * num_dofs + 2 * num_dofs
     speed = configuration_offset + num_dofs
-    valid = joint_terms(
+    valid = initialize_armature_and_passive_terms(
         dynamics_workspace, packed_params, world, configuration_offset, num_dofs
     )
     for k in range(packed_params.shape[1]):
@@ -257,9 +257,9 @@ def evaluate_dynamics_term_kernel(
                         body.mass * wp.dot(velocity, velocity)
                         + wp.dot(omega, body.inertia_com * omega)
                     )
-        for joint in range(dynamics_workspace.joint_axes.shape[0]):
-            index = dynamics_workspace.joint_axes[joint, 0]
-            field = dynamics_workspace.joint_axes[joint, 2]
+        for joint in range(dynamics_workspace.scalar_joint_offsets.shape[0]):
+            index = dynamics_workspace.scalar_joint_offsets[joint, 0]
+            field = dynamics_workspace.scalar_joint_offsets[joint, 2]
             stiffness = packed_params[world, field + layout.STIFFNESS]
             damping = packed_params[world, field + layout.DAMPING]
             rest = packed_params[world, field + layout.REST]
