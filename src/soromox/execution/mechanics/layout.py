@@ -1,6 +1,6 @@
 """Resolve joint parameters, quadrature sites and attached masses in traversal order."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -49,6 +49,48 @@ DENSITY, YOUNG, POISSON, ANGLE, HEIGHT, WIDTH = range(6)
 REST, STIFFNESS, DAMPING, ARMATURE = range(4)
 
 
+@dataclass(frozen=True)
+class MassSiteLayout:
+    """Select contributions from the physical mass table in source order.
+
+    Attributes:
+        active_site_indices: Original row of each deformable sample, attached
+            mass and rigid aggregate, in projection order.
+        rigid_site_ranges: Half-open quadrature ranges per rigid link. The
+            first row represents the combined inertia at the link base.
+        material_site_indices: Physical rows that contribute strain forces.
+    """
+
+    active_site_indices: np.ndarray
+    rigid_site_ranges: tuple[tuple[int, int], ...]
+    material_site_indices: np.ndarray
+
+
+def build_mass_site_layout(
+    num_sites: int, num_samples: int, rigid_site_ranges: tuple[tuple[int, int], ...]
+) -> MassSiteLayout:
+    """Separate quadrature for inertia updates from projection at each step.
+
+    Args:
+        num_sites: Physical row count including attachments.
+        num_samples: Number of quadrature rows preceding the attachments.
+        rigid_site_ranges: Rigid link sample ranges in declaration order.
+
+    Returns:
+        Ordered selections shared by both solvers and backends.
+    """
+    active = np.ones(num_sites, dtype=bool)
+    material = np.ones(num_samples, dtype=bool)
+    for first, stop in rigid_site_ranges:
+        active[first + 1 : stop] = False
+        material[first:stop] = False
+    return MassSiteLayout(
+        np.flatnonzero(active).astype(np.int32),
+        rigid_site_ranges,
+        np.flatnonzero(material).astype(np.int32),
+    )
+
+
 @dataclass
 class DynamicsLayout:
     """Shared layout for the mass sites and elastic elements of one group.
@@ -59,7 +101,7 @@ class DynamicsLayout:
         scalar_joint_offsets: Velocity index, axis offset and passive field offset per scalar joint.
         coordinate_impedance: Preload, stiffness and damping coefficients by velocity row.
         elastic_energy_offset: Constant contribution to elastic energy in joules.
-        rigid_site_ranges: Half-open site ranges reduced to rigid link inertias.
+        site_layout: Active projection rows and distributed inertia ranges.
         supports_planar_inertia: Whether the whole mechanism admits planar inertia projection.
         planar_link_offsets: Packed offsets of links with a local xy restriction.
     """
@@ -74,12 +116,26 @@ class DynamicsLayout:
     """Preload, stiffness and damping in generalized velocity order."""
     elastic_energy_offset: float
     """Elastic energy offset in joules."""
-    rigid_site_ranges: tuple[tuple[int, int], ...]
-    """Start and exclusive stop of each rigid aggregate in quadrature order."""
+    site_layout: MassSiteLayout
+    """Physical rows contributing to motion and material forces."""
     supports_planar_inertia: bool
     """Use the planar inertia formula for an isolated fixed planar rod."""
     planar_link_offsets: tuple[int, ...]
     """Start of each planar link block for reference strain validation."""
+
+    @property
+    def mass_traversal(self) -> traversal.Traversal:
+        """Select the motion target of each projected mass.
+
+        Returns:
+            One target per active site, retaining all original motion nodes.
+        """
+        if not self.site_layout.rigid_site_ranges:
+            return self.motion_traversal
+        return replace(
+            self.motion_traversal,
+            targets=self.motion_traversal.targets[self.site_layout.active_site_indices],
+        )
 
 
 def build_dynamics_layout(
@@ -177,6 +233,7 @@ def build_dynamics_layout(
                     *inner,
                 )
             )
+    num_samples = len(mass_sites)
     bodies = [
         (item.link, item.link.base)
         for item in model.link_layouts
@@ -201,7 +258,7 @@ def build_dynamics_layout(
             for x in model.spec.passive_elements
             if isinstance(x, sm.CoordinateImpedance)
         ),
-        tuple(groups),
+        build_mass_site_layout(len(mass_sites), num_samples, tuple(groups)),
         bool(
             len(model.link_layouts) == 1
             and model.spec.root.strain_plane == "xy"

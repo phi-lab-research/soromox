@@ -5,7 +5,12 @@ import warp as wp
 
 from ....mechanics import layout, traversal
 from ...math.spatial import Vec6d, angular_part, linear_part
-from ..assembly import DynamicsWorkspace, eval_mass_site, point_dynamics
+from ..assembly import (
+    DynamicsWorkspace,
+    eval_cuda_projection_site,
+    point_dynamics,
+    resolve_cuda_site_index,
+)
 from ..kinematics import MotionWorkspace, point_column
 from ..strain_basis import strain_basis_column
 
@@ -13,7 +18,7 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.struct
-class SiteContributions:
+class CudaSiteContributions:
     """Per site and world, store point columns, angular momenta and loads.
 
     The last axis of loads holds Coriolis, gravity and passive efforts in
@@ -31,13 +36,13 @@ class SiteContributions:
 
 
 @wp.kernel
-def project_sites_kernel(
+def project_sites_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
     motion_workspace: MotionWorkspace,
     dynamics_workspace: DynamicsWorkspace,
-    sites: SiteContributions,
+    sites: CudaSiteContributions,
 ) -> None:
     """Project each quadrature sample or attached mass independently.
 
@@ -56,17 +61,18 @@ def project_sites_kernel(
         None. Overwrite all contributions, including inactive passive entries.
     """
     site, world = wp.tid()
-    body, stress, ds = eval_mass_site(
+    physical_site = resolve_cuda_site_index(dynamics_workspace, site)
+    body, stress, ds = eval_cuda_projection_site(
         dynamics_workspace,
         motion_workspace,
         packed_params,
         world,
         configuration_offset,
         num_dofs,
-        site,
+        physical_site,
     )
     sites.loads[site, world, 3 * num_dofs] = body.mass
-    node = motion_workspace.targets[site]
+    node = motion_workspace.targets[physical_site]
     position, tensor, acceleration, moment = point_dynamics(
         dynamics_workspace, motion_workspace, world, node, body, True
     )
@@ -87,7 +93,7 @@ def project_sites_kernel(
     if ds != wp.float64(0.0):
         first = int(motion_workspace.steps[node, traversal.START])
         stop = int(motion_workspace.steps[node, traversal.STOP])
-        fraction = dynamics_workspace.mass_sites[site, layout.FRACTION]
+        fraction = dynamics_workspace.mass_sites[physical_site, layout.FRACTION]
         for j in range(first, stop):
             strain_column = strain_basis_column(
                 motion_workspace.steps,

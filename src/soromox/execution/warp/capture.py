@@ -191,12 +191,12 @@ class BoundOperation:
         Raises:
             RuntimeError: If capture requirements are not met.
         """
-        return self._capture((self, *following), continue_in_place=False)
+        return self._capture_cuda_graph((self, *following), continue_in_place=False)
 
-    def _capture(
+    def _capture_cuda_graph(
         self, operations: tuple["BoundOperation", ...], *, continue_in_place: bool
     ) -> "CudaGraph":
-        """Check dependencies and record the sequence.
+        """Check dependencies and record the sequence in a CUDA graph.
 
         Args:
             operations: Commands in execution order.
@@ -421,7 +421,7 @@ def bind_product(linear: Linearization, mode: str, **seeds: Any) -> BoundOperati
     return BoundOperation(linear._runtime, calls, tables, seeds, result, record=linear)
 
 
-def _prepare_restore(
+def _prepare_cuda_capture_restore(
     state: State, backups: commands.FieldTables
 ) -> tuple[Callable, ...]:
     """Save the entry state before warming the second step direction.
@@ -454,7 +454,7 @@ def _prepare_restore(
     return tuple(restore)
 
 
-def capture_steps(
+def capture_cuda_steps(
     owner: FixedStepIntegrator,
     params: Parameters,
     state: State,
@@ -487,7 +487,7 @@ def capture_steps(
         pair.append(bind(owner, params, scratch, control, out=state, status=status))
     # Prepare all restore commands before warmup can overwrite the input.
     backups = commands.FieldTables()
-    restore = _prepare_restore(state, backups) if steps > 1 else ()
+    restore = _prepare_cuda_capture_restore(state, backups) if steps > 1 else ()
     try:
         for operation in pair:
             operation.warmup()
@@ -495,6 +495,6 @@ def capture_steps(
         for call in restore:
             call()
         status.clear()
-    return forward._capture(
+    return forward._capture_cuda_graph(
         tuple(pair[i % 2] for i in range(steps)), continue_in_place=True
     )

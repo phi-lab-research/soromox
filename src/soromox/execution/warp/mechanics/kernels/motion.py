@@ -6,7 +6,12 @@ import warp as wp
 from ....mechanics import traversal
 from ....status import StatusCode
 from ...math.spatial import Vec6d
-from ..assembly import DynamicsWorkspace, initialize_armature_and_passive_terms
+from ..assembly import (
+    DynamicsWorkspace,
+    eval_site_mass_properties,
+    initialize_armature_and_passive_terms,
+    update_cached_params,
+)
 from ..kinematics import (
     Motion,
     MotionWorkspace,
@@ -21,7 +26,7 @@ _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 
 
 @wp.kernel
-def evaluate_increments_kernel(
+def evaluate_increments_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -62,7 +67,7 @@ def evaluate_increments_kernel(
 
 
 @wp.func
-def compose_pose(
+def compose_cuda_node_pose(
     motion_workspace: MotionWorkspace, world: int, node: int, base: Motion
 ) -> None:
     """Compose a relative pose and both motion derivatives.
@@ -89,7 +94,7 @@ def compose_pose(
 
 
 @wp.func
-def initialize_motion(
+def initialize_cuda_motion(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -130,7 +135,7 @@ def initialize_motion(
 
 
 @wp.kernel
-def compose_motion_kernel(
+def compose_motion_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -157,7 +162,7 @@ def compose_motion_kernel(
         None. Replace each increment with its spatial motion before visiting children.
     """
     world = wp.tid()
-    ok = initialize_motion(
+    ok = initialize_cuda_motion(
         packed_params,
         configuration_offset,
         num_dofs,
@@ -170,7 +175,7 @@ def compose_motion_kernel(
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         start, stop = active_columns(motion_workspace, node)
         base = motion_workspace.poses[world, parent]
-        compose_pose(motion_workspace, world, node, base)
+        compose_cuda_node_pose(motion_workspace, world, node, base)
         for j in range(num_dofs):
             column = motion_workspace.motion_columns[world, parent, j]
             if j >= start and j < stop:
@@ -178,4 +183,18 @@ def compose_motion_kernel(
                     base, motion_workspace.motion_columns[world, node, j]
                 )
             motion_workspace.motion_columns[world, node, j] = column
+    # Refresh each rigid aggregate once before parallel site projection.
+    if update_cached_params(dynamics_workspace, packed_params, world):
+        for site in range(dynamics_workspace.rigid_group_sizes.shape[0]):
+            if dynamics_workspace.rigid_group_sizes[site] > 0:
+                eval_site_mass_properties(
+                    dynamics_workspace,
+                    motion_workspace,
+                    packed_params,
+                    world,
+                    configuration_offset,
+                    num_dofs,
+                    site,
+                    True,
+                )
     status_codes[world] = wp.where(ok, 0, _INVALID_INPUT)

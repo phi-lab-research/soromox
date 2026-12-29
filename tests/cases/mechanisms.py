@@ -394,3 +394,31 @@ def mixed_tree(*, fraction: float | tuple[float, ...] = 0.75) -> smx.Model:
             finger: smx.GVS.legendre(order=0, strain_components=("kappa_z",)),
         }
     )
+
+
+def mixed_rod_tree() -> smx.Model:
+    """Mount rigid and deformable rods and an interior inertia on a flexible trunk.
+
+    Returns:
+        A tree with quadrature rows on both sides of a rigid aggregate.
+    """
+    trunk = uniform_rod("trunk", 0.24)
+    spacer = uniform_rod("spacer", 0.05)
+    branch = uniform_rod("branch", 0.12)
+    plate = smx.InertiaSpec(
+        "plate",
+        trunk.frame(fraction=0.6),
+        mass=0.035,
+        com=(0.01, 0.02, 0.0),
+        inertia_com=smx.diagonal_inertia(1e-5, 2e-5, 2e-5),
+    )
+    spec = smx.ModelSpec(trunk, gravity=(0, -9.81, 0)).with_inertias(plate)
+    spec = spec.attach(spacer, parent=trunk.tip)
+    spec = spec.attach(branch, parent=trunk.tip)
+    return spec.build(
+        spatial_discretization={
+            trunk: smx.GVS.legendre(order=1, strain_components=("kappa_z",)),
+            spacer: smx.GVS.rigid(),
+            branch: smx.GVS.legendre(order=0, strain_components=("kappa_z",)),
+        }
+    )

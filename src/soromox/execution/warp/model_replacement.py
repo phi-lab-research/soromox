@@ -381,7 +381,7 @@ class _ModelReplacement:
         rebind = None
         if old.device.is_cuda and self._compatible and not stats["capacity_overflows"]:
             rebind = partial(
-                _rebind_graph,
+                _rebind_cuda_graph,
                 source=(ref(params), ref(state), ref(control)),
                 destination=(new_params, new_state, new_control),
                 mapping=self._mapping,
@@ -417,7 +417,7 @@ class _ModelReplacement:
         return result
 
 
-def _rebind_graph(
+def _rebind_cuda_graph(
     graph: CudaGraph,
     *,
     source: tuple[

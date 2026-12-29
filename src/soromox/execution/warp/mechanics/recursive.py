@@ -248,6 +248,32 @@ def generalized_effort_kernel(
 
 
 @wp.struct
+class BlockSiteContributions:
+    """Store independent CUDA projections in local block coordinates.
+
+    Attributes:
+        ranges: Motion node, block width, column offset and triangle offset per site.
+            A zero width marks a fixed site handled during initialization.
+        boundary_offsets: Spatial load and column offsets, both negative at a root.
+        inertia: Spatial inertia about the world origin for sites with a parent.
+        wrench: Applied wrench minus inertial bias at the world origin.
+        momentum: Spatial momentum columns passed to a parent.
+        effort: Wrench projected onto each local motion column.
+        passive_force: Material compensation in strain column order.
+        inertia_triangle: Packed lower triangle of the local inertia contribution.
+    """
+
+    ranges: wp.array[wp.vec4i]
+    boundary_offsets: wp.array[wp.vec2i]
+    inertia: wp.array2d[Mat6]
+    wrench: wp.array2d[Vec6d]
+    momentum: wp.array2d[Vec6d]
+    effort: wp.array2d[wp.float64]
+    passive_force: wp.array2d[wp.float64]
+    inertia_triangle: wp.array2d[wp.float64]
+
+
+@wp.struct
 class RecursiveFactors:
     """Device schedule and storage for recursive elimination.
 
@@ -544,6 +570,41 @@ def accumulate_columns(
 
 
 @wp.func
+def eval_site_inertia_and_wrench(
+    dynamics_workspace: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
+    world: int,
+    site: int,
+    gravity: wp.vec3d,
+) -> tuple[Mat6, Vec6d]:
+    """Shift a mass site's inertia and net wrench to the world origin.
+
+    Args:
+        dynamics_workspace: Evaluated mass properties.
+        motion_workspace: Site poses and velocity dependent acceleration.
+        world: Local world index.
+        site: Mass site index.
+        gravity: Gravitational acceleration in world axes.
+
+    Returns:
+        Spatial inertia and gravity wrench minus the bias wrench.
+    """
+    mass = dynamics_workspace.masses[world, site]
+    position, tensor, acc, moment = point_dynamics(
+        dynamics_workspace,
+        motion_workspace,
+        world,
+        motion_workspace.targets[site],
+        mass,
+        True,
+    )
+    force = mass.mass * (gravity - acc)
+    return spatial_inertia(position, tensor, mass.mass), spatial_vector(
+        wp.cross(position, force) - moment, force
+    )
+
+
+@wp.func
 def eliminate_block(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
@@ -551,6 +612,7 @@ def eliminate_block(
     motion_workspace: MotionWorkspace,
     dynamics_workspace: DynamicsWorkspace,
     factors: RecursiveFactors,
+    projected_sites: BlockSiteContributions,
     world: int,
     block: int,
     gravity: wp.vec3d,
@@ -565,6 +627,7 @@ def eliminate_block(
         motion_workspace: World motion and local columns.
         dynamics_workspace: Mass properties, passive effort and armature.
         factors: Block schedule and factor storage.
+        projected_sites: Independent local projections, empty for fused assembly.
         world: Group row.
         block: Block index.
         gravity: World gravity.
@@ -609,21 +672,33 @@ def eliminate_block(
             child = factors.block_sources[item, 2]
             site_inertia = factors.articulated_inertia[world, child]
             force = factors.boundary_vectors[world, child]
+        elif projected_sites.ranges.shape[0] > 0:
+            sites = projected_sites
+            boundary = sites.boundary_offsets[site]
+            if parent >= 0:
+                inertia += sites.inertia[boundary[0], world]
+                boundary_wrench += sites.wrench[boundary[0], world]
+            site_range = sites.ranges[site]
+            for a in range(width):
+                j = first + a
+                column = site_range[2] + a
+                if parent >= 0:
+                    factors.inertia_coupling_columns[world, j] += sites.momentum[
+                        boundary[1] + a, world
+                    ]
+                result[world, j] += sites.effort[column, world]
+                row = site_range[3] + a * (a + 1) // 2
+                for k in range(a + 1):
+                    factors.local_ldl_factors[world, j, k] += sites.inertia_triangle[
+                        row + k, world
+                    ]
+            continue
         else:
             if dynamics_workspace.rigid_group_sizes[site] < 0:
                 continue
-            mass = dynamics_workspace.masses[world, site]
-            position, tensor, acc, moment = point_dynamics(
-                dynamics_workspace,
-                motion_workspace,
-                world,
-                motion_workspace.targets[site],
-                mass,
-                True,
+            site_inertia, force = eval_site_inertia_and_wrench(
+                dynamics_workspace, motion_workspace, world, site, gravity
             )
-            site_inertia = spatial_inertia(position, tensor, mass.mass)
-            f = mass.mass * (gravity - acc)
-            force = spatial_vector(wp.cross(position, f) - moment, f)
         if parent >= 0:
             inertia += site_inertia
             boundary_wrench += force
@@ -667,9 +742,9 @@ def eliminate_block(
     return code
 
 
-@wp.kernel
-def forward_dynamics_kernel(
-    first_world: int,
+@wp.func
+def solve_recursive_dynamics(
+    world: int,
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -682,7 +757,7 @@ def forward_dynamics_kernel(
     """Eliminate one joint or GVS cell at a time, then recover accelerations.
 
     Args:
-        first_world: First packed row assigned to this launch.
+        world: Packed row to solve.
         packed_params: Packed fields, configuration, velocity and total effort.
         configuration_offset: Start of the velocity aligned configuration slice.
         num_dofs: Generalized velocity width.
@@ -696,7 +771,6 @@ def forward_dynamics_kernel(
         None. Factor each local inertia with reverse LDL elimination. A
         nonpositive pivot fails even when the applied load vanishes.
     """
-    world = first_world + wp.tid()
     for node in range(1, motion_workspace.steps.shape[0]):
         start, stop = active_columns(motion_workspace, node)
         for col_index in range(stop - start, motion_workspace.motion_columns.shape[2]):
@@ -728,6 +802,7 @@ def forward_dynamics_kernel(
             motion_workspace,
             dynamics_workspace,
             factors,
+            BlockSiteContributions(),
             world,
             b,
             gravity,
@@ -741,3 +816,45 @@ def forward_dynamics_kernel(
     if code != 0:
         for j in range(num_dofs):
             result[world, j] = wp.float64(wp.nan)
+
+
+@wp.kernel
+def forward_dynamics_kernel(
+    first_world: int,
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
+    factors: RecursiveFactors,
+    result: wp.array2d[wp.float64],
+    status_codes: wp.array[int],
+) -> None:
+    """Solve each world in one fused traversal on CPU or CUDA.
+
+    Args:
+        first_world: First packed row assigned to this launch.
+        packed_params: Packed fields, configuration, velocity and total effort.
+        configuration_offset: Start of the velocity aligned configuration slice.
+        num_dofs: Generalized velocity width.
+        motion_workspace: Local motion increments and world poses.
+        dynamics_workspace: Mass descriptors, passive effort and armature.
+        factors: Elimination order and reusable factors.
+        result: Acceleration buffer.
+        status_codes: Per-world status.
+
+    Returns:
+        None. Factor each local inertia with reverse LDL elimination. A
+        nonpositive pivot fails even when the applied load vanishes.
+    """
+    solve_recursive_dynamics(
+        first_world + wp.tid(),
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        factors,
+        result,
+        status_codes,
+    )

@@ -12,7 +12,13 @@ from soromox import (
 )
 from soromox import model as sm
 from soromox.execution.warp import api
-from tests.cases.mechanisms import compliant_arm, hinged_tree, mixed_tree, uniform_rod
+from tests.cases.mechanisms import (
+    compliant_arm,
+    hinged_tree,
+    mixed_rod_tree,
+    mixed_tree,
+    uniform_rod,
+)
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import (
     check_branch_failures,
@@ -22,13 +28,17 @@ from tests.execution.mechanical_cases import (
 )
 
 
-def test_tree_derivatives(device: str) -> None:
+@pytest.mark.parametrize(
+    "model", [mixed_tree(), mixed_rod_tree()], ids=["hinge", "rigid_rod"]
+)
+def test_tree_derivatives(device: str, model: sm.Model) -> None:
     """Check both directions through a shared GVS trunk and its child loads.
 
     Args:
         device: Warp CPU or CUDA device.
+        model: Branches carrying a rigid tool or a distributed rigid rod.
     """
-    run = mixed_tree().prepare(
+    run = model.prepare(
         backend="warp",
         device=device,
         dtype="float64",
@@ -248,9 +258,9 @@ def test_branch_schedule(device: str) -> None:
     )
     group = api.allocate_workspace(run, "forward_dynamics").groups[model]
     if device == "cpu":
-        assert group.recursive_stages is None
+        assert group.cuda_recursive_stages is None
         return
-    tree = group.recursive_stages
+    tree = group.cuda_recursive_stages
     assert tree is not None
     assert tree.blocks.levels == ((0, 1), (1, 2))
     np.testing.assert_array_equal(tree.blocks.ranges.numpy(), [0, 1, 3, 4])
@@ -258,3 +268,43 @@ def test_branch_schedule(device: str) -> None:
     assert tree.block_status_codes.shape == (4, 3)
     assert group.motion_workspace.motion_columns.shape[2] == 2
     assert len(tree.motion.levels) != len(tree.blocks.levels)
+
+
+def test_block_site_projection(device: str) -> None:
+    """Size the CUDA projection by the actual width of each source block.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    model = mixed_tree()
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    work = api.allocate_workspace(run, "forward_dynamics")
+    group = work.groups[model]
+    if device == "cpu":
+        assert group.cuda_recursive_stages is None
+        return
+    sites = group.cuda_recursive_stages.projected_sites
+    widths = sites.ranges.numpy()[:, 1]
+    assert set(widths) == {1, 2}
+    has_parent = sites.boundary_offsets.numpy()[:, 0] >= 0
+    assert has_parent.any() and not has_parent.all()
+    assert sites.inertia.shape == sites.wrench.shape == (sum(has_parent), 3)
+    assert sites.momentum.shape == (sum(widths[has_parent]), 3)
+    assert sites.effort.shape == (sum(widths), 3)
+    assert sites.inertia_triangle.shape == (sum(widths * (widths + 1) // 2), 3)
+    assert group.dynamics_workspace.site_inertia_corrections is None
+    params = run.parameters()
+    state = run.state(params)
+    reference = run.forward_dynamics(params, state, workspace=work).numpy().copy()
+    # Every evaluation must refresh the projected loads before elimination.
+    sites.effort.fill_(float("nan"))
+    sites.passive_force.fill_(float("nan"))
+    sites.inertia_triangle.fill_(float("nan"))
+    actual = run.forward_dynamics(params, state, workspace=work)
+    np.testing.assert_array_equal(actual.numpy(), reference)

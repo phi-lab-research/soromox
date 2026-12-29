@@ -34,10 +34,12 @@ class DynamicsWorkspace:
         dt: Step duration for implicit passive loads, or zero.
         max_block_dofs: Local column capacity for recursive step corrections.
         site_stiffness_ranges: First coordinate, exclusive end and storage offset per
-            dense CUDA site, when integrating passive forces implicitly.
+            CUDA site for material force and implicit stiffness projection.
         site_inertia_corrections: Packed lower triangles of the site corrections by world.
         compute_stiffness: Whether to assemble elastic stiffness terms.
         mass_sites: Quadrature and mass site descriptors in traversal order.
+        active_site_indices: Map from projected rows to physical mass sites.
+            Empty when both orders agree.
         scalar_joint_offsets: Velocity index, axis offset and passive field offset per scalar joint.
         coordinate_impedance: Preload, stiffness and damping in generalized velocity order.
         terms: Writable mechanical results, one row per world.
@@ -61,6 +63,7 @@ class DynamicsWorkspace:
     site_inertia_corrections: wp.array2d[wp.float64]
     compute_stiffness: bool
     mass_sites: wp.array2d[wp.float64]
+    active_site_indices: wp.array[int]
     scalar_joint_offsets: wp.array2d[int]
     coordinate_impedance: wp.array2d[wp.float64]
     terms: wp.array2d[wp.float64]
@@ -415,11 +418,6 @@ def eval_mass_site(
                 )
                 if dynamics_workspace.compute_stiffness:
                     dynamics_workspace.terms[world, j * num_dofs + k] += stiffness_entry
-                elif dynamics_workspace.recursive:
-                    # Store lower diagonals relative to the row. A block may
-                    # include several sites with different starting indices.
-                    slot = 2 * num_dofs + j * dynamics_workspace.max_block_dofs + j - k
-                    dynamics_workspace.terms[world, slot] += h * h * stiffness_entry
                 elif dynamics_workspace.site_stiffness_ranges.shape[0] > 0:
                     # CUDA projects sites concurrently. Give each a private
                     # triangle so assembly can reduce them in quadrature order.
@@ -433,6 +431,11 @@ def eval_mass_site(
                     dynamics_workspace.site_inertia_corrections[slot, world] = (
                         h * h * stiffness_entry
                     )
+                elif dynamics_workspace.recursive:
+                    # Store lower diagonals relative to the row. A block may
+                    # include several sites with different starting indices.
+                    slot = 2 * num_dofs + j * dynamics_workspace.max_block_dofs + j - k
+                    dynamics_workspace.terms[world, slot] += h * h * stiffness_entry
                 else:
                     dynamics_workspace.terms[world, j * num_dofs + k] += (
                         h * h * stiffness_entry
@@ -445,6 +448,62 @@ def eval_mass_site(
         bending[0], bending[1], bending[2], tension[0], tension[1], tension[2]
     )
     return out, stress, ds
+
+
+@wp.func
+def resolve_cuda_site_index(
+    dynamics_workspace: DynamicsWorkspace, projected_site: int
+) -> int:
+    """Resolve a projected row in the original quadrature table.
+
+    Args:
+        dynamics_workspace: Projection layout for this model group.
+        projected_site: Compact row after rigid aggregation.
+
+    Returns:
+        Original site index, using the first sample for a rigid link.
+    """
+    if dynamics_workspace.active_site_indices.shape[0] > 0:
+        return dynamics_workspace.active_site_indices[projected_site]
+    return projected_site
+
+
+@wp.func
+def eval_cuda_projection_site(
+    dynamics_workspace: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
+    world: int,
+    configuration_offset: int,
+    num_dofs: int,
+    site: int,
+) -> tuple[MassProperties, Vec6d, wp.float64]:
+    """Read a cached rigid inertia or evaluate an independent mass site.
+
+    Args:
+        dynamics_workspace: Mass table and current rigid inertias.
+        motion_workspace: Motion nodes and strain basis.
+        packed_params: Physical parameters and state.
+        world: Local world index.
+        configuration_offset: Velocity aligned configuration start.
+        num_dofs: Velocity width.
+        site: Physical site index.
+
+    Returns:
+        Local mass properties, stress and material integration weight.
+        Rigid aggregates have zero stress and weight.
+    """
+    if dynamics_workspace.rigid_group_sizes[site] > 0:
+        return dynamics_workspace.masses[world, site], Vec6d(), wp.float64(0.0)
+    return eval_mass_site(
+        dynamics_workspace,
+        motion_workspace,
+        packed_params,
+        world,
+        configuration_offset,
+        num_dofs,
+        site,
+    )
 
 
 @wp.func

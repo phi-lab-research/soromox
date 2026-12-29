@@ -1,53 +1,17 @@
 """Project distributed and attached inertias through a tree of motion increments."""
 
-from dataclasses import replace
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from ...mechanics import DynamicsTerms, layout, traversal
+from ...mechanics import DynamicsTerms, layout
 from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
 from ...queries import UnsupportedQueryError
 from ..math.lie_algebra import se3
 from .configuration import configuration_rate_matrix
 from .kinematics import eval_frame_motion, point_jacobians
 from .strain_basis import eval_strain_basis
-
-
-def mass_traversal(dynamics_layout: layout.DynamicsLayout) -> traversal.Traversal:
-    """Retain one world transform per composite rigid inertia.
-
-    Args:
-        dynamics_layout: Original quadrature layout.
-
-    Returns:
-        Traversal with the fixed shape samples represented by their common base.
-    """
-    if not dynamics_layout.rigid_site_ranges:
-        return dynamics_layout.motion_traversal
-    return replace(
-        dynamics_layout.motion_traversal,
-        targets=dynamics_layout.motion_traversal.targets[
-            _active_site_indices(dynamics_layout)
-        ],
-    )
-
-
-def _active_site_indices(dynamics_layout: layout.DynamicsLayout) -> np.ndarray:
-    """Select the first record of each rigid aggregate.
-
-    Args:
-        dynamics_layout: Original quadrature layout.
-
-    Returns:
-        Indices of the retained sample records.
-    """
-    active = np.ones(len(dynamics_layout.mass_sites), bool)
-    for first, stop in dynamics_layout.rigid_site_ranges:
-        active[first + 1 : stop] = False
-    return np.flatnonzero(active)
 
 
 def _mass_properties(
@@ -160,10 +124,10 @@ def _mass_properties(
         jnp.asarray(rods[:, layout.FRACTION], dtype=q.dtype),
         packed_params,
     )
-    if dynamics_layout.rigid_site_ranges:
-        starts, stops = np.asarray(dynamics_layout.rigid_site_ranges).T
+    if dynamics_layout.site_layout.rigid_site_ranges:
+        starts, stops = np.asarray(dynamics_layout.site_layout.rigid_site_ranges).T
         sites = np.concatenate(
-            [np.arange(a, b) for a, b in dynamics_layout.rigid_site_ranges]
+            [np.arange(a, b) for a, b in dynamics_layout.site_layout.rigid_site_ranges]
         )
         groups = np.repeat(np.arange(len(starts)), stops - starts)
         B = B.at[sites].set(0.0)
@@ -177,7 +141,7 @@ def _mass_properties(
     elastic_force = jnp.einsum("sin,si,s->n", B, stress, ds)
     weights = area * rho * ds
     centers = jnp.zeros((len(rods), 3), q.dtype)
-    if dynamics_layout.rigid_site_ranges:
+    if dynamics_layout.site_layout.rigid_site_ranges:
         # Trace one transform and reduction for all rigid quadrature points.
         def aggregate(values: Array) -> Array:
             """Sum quadrature contributions for each rigid link.
@@ -219,8 +183,8 @@ def _mass_properties(
         centers = centers.at[starts].set(center)
         weights = weights.at[starts].set(total)
     active = (
-        _active_site_indices(dynamics_layout)
-        if dynamics_layout.rigid_site_ranges
+        dynamics_layout.site_layout.active_site_indices
+        if dynamics_layout.site_layout.rigid_site_ranges
         else slice(None)
     )
     return (
@@ -405,7 +369,7 @@ def assemble(
             Center transforms and auxiliary poses and validity.
         """
         frames, ok = eval_frame_motion(
-            mass_traversal(dynamics_layout),
+            dynamics_layout.mass_traversal,
             packed_params,
             configuration,
             reference_abscissas,

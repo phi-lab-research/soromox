@@ -12,23 +12,28 @@ from soromox.execution.mechanics import layout
 from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics import kernels, workspace
-from tests.cases.mechanisms import bending_rod, filtered_flexor, serial_model
+from tests.cases.mechanisms import (
+    bending_rod,
+    filtered_flexor,
+    mixed_rod_tree,
+    serial_model,
+)
 
 _FORWARD = "forward_dynamics"
 _STAGES = (
-    kernels.evaluate_increments_kernel,
-    kernels.compose_motion_kernel,
-    kernels.project_sites_kernel,
-    kernels.assemble_terms_kernel,
-    kernels.solve_forward_dynamics_kernel,
+    kernels.evaluate_increments_cuda_kernel,
+    kernels.compose_motion_cuda_kernel,
+    kernels.project_sites_cuda_kernel,
+    kernels.assemble_terms_cuda_kernel,
+    kernels.solve_forward_dynamics_cuda_kernel,
 )
 
 
 def test_rod_eligibility() -> None:
     """Bind staged execution by motion and mass layout alone."""
     motion_traversal = layout.build_dynamics_layout(serial_model(), 1).motion_traversal
-    assert workspace._use_stages(8, motion_traversal)
-    assert not workspace._use_stages(0, motion_traversal)
+    assert workspace._use_cuda_projection(8, motion_traversal)
+    assert not workspace._use_cuda_projection(0, motion_traversal)
 
 
 @pytest.mark.parametrize("intervals", [1, 4])
@@ -44,7 +49,7 @@ def test_staged_solve(device: str, intervals: int, dtype: str) -> None:
     model = serial_model(intervals)
     run = model.prepare(backend="warp", device=device, num_worlds=7, dtype=dtype)
     work = api.allocate_workspace(run, _FORWARD)
-    stages = work.groups[model].dense_stages
+    stages = work.groups[model].cuda_dense_stages
     if not run.device.is_cuda:
         assert stages is None
         return
@@ -77,7 +82,7 @@ def test_staged_solve(device: str, intervals: int, dtype: str) -> None:
         selected = [c for c in launches.call_args_list if c.args[0] in _STAGES]
         assert tuple(c.args[0] for c in selected) == _STAGES
         assert all(c.kwargs["block_dim"] == 32 for c in selected)
-        assert work.groups[model].dense_stages is stages
+        assert work.groups[model].cuda_dense_stages is stages
         np.testing.assert_allclose(
             out.numpy(), reference.numpy(), rtol=1e-9, atol=1e-10
         )
@@ -116,7 +121,7 @@ def test_replay(device: str, joint: sm.JointSpec, solver: str) -> None:
     q = run.retract_configuration(run.state(params).q, velocity)
     state = run.state(params, q=q, v=velocity)
     work = api.allocate_workspace(run, _FORWARD)
-    assert (work.groups[model].dense_stages is not None) == (solver == "dense")
+    assert (work.groups[model].cuda_dense_stages is not None) == (solver == "dense")
     if solver == "recursive":
         with pytest.raises(ValueError, match="dense"):
             api.allocate_workspace(run, _FORWARD, fused=True)
@@ -227,7 +232,7 @@ def test_planar_forward_dynamics(device: str, rolling: bool) -> None:
     run = model.prepare(backend="warp", device=device, dtype="float64")
     params = run.parameters()
     work = api.allocate_workspace(run, "forward_dynamics")
-    assert (work.groups[model].dense_stages is not None) == run.device.is_cuda
+    assert (work.groups[model].cuda_dense_stages is not None) == run.device.is_cuda
     q = wp.full(
         (1, model.num_generalized_coordinates), 0.2, dtype=wp.float64, device=device
     )
@@ -248,3 +253,60 @@ def test_planar_forward_dynamics(device: str, rolling: bool) -> None:
     )
     with pytest.raises(NumericalError):
         run.forward_dynamics(invalid, state, workspace=work)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_rigid_aggregate_replay(device: str, solver: str) -> None:
+    """Refresh one world's rigid rod during graph replay, including recovery.
+
+    Args:
+        device: Warp device alias.
+        solver: Method used to solve the projected equations.
+    """
+    if device == "cpu":
+        pytest.skip("CUDA graph replay requires CUDA")
+    model = mixed_rod_tree()
+    spacer = model.spec.links[1]
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = (
+        run.parameters().at[spacer].set(length=run.import_arrays(np.array([0.05, 0.1])))
+    )
+    state = run.state(params)
+    work = api.allocate_workspace(run, _FORWARD)
+    out = api.allocate_output(run, _FORWARD)
+    status = run.status()
+
+    def evaluate() -> None:
+        """Reset diagnostics and write accelerations into the captured buffers."""
+        status.clear()
+        run.forward_dynamics(
+            params, state, workspace=work, out=out, status=status, errors="return"
+        )
+
+    evaluate()
+    initial = out.numpy().copy()
+    with wp.ScopedCapture(device=device) as capture:
+        evaluate()
+    for length in (0.12, -0.1, 0.07, 0.1):
+        params[spacer].length.assign(np.array([0.05, length]))
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(out.numpy()[0], initial[0])
+        if length < 0:
+            np.testing.assert_array_equal(
+                status.code.numpy(), [0, StatusCode.INVALID_INPUT]
+            )
+            continue
+        status.raise_if_failed()
+        terms = run.dynamics_terms(params, state)
+        expected = np.linalg.solve(
+            terms.inertia_matrix.numpy()[1], -terms.gravity_force.numpy()[1]
+        )
+        np.testing.assert_allclose(out.numpy()[1], expected, rtol=1e-10, atol=1e-10)
+        if length != 0.1:
+            assert not np.allclose(out.numpy()[1], initial[1])

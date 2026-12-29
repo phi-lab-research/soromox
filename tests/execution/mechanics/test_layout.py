@@ -12,6 +12,7 @@ from tests.cases.mechanisms import (
     bending_rod,
     compliant_arm,
     filtered_flexor,
+    mixed_rod_tree,
     serial_model,
 )
 from tests.execution.integration_cases import coupled_tree
@@ -130,3 +131,22 @@ def test_scalar_joint_offsets_and_coordinate_impedance() -> None:
     np.testing.assert_array_equal(impedance[:2], 0)
     np.testing.assert_array_equal(impedance[:, [1, 2, 5, 6]], 0)
     assert impedance[2, 4] == impedance[3, 3] != 0
+
+
+def test_mass_site_layout() -> None:
+    """Keep the rigid aggregate and attachment separate from material rows."""
+    model = mixed_rod_tree()
+    description = layout.build_dynamics_layout(model, 2)
+    sites = description.site_layout
+    ((first, stop),) = sites.rigid_site_ranges
+    attachment = len(description.mass_sites) - 1
+    assert 0 < first < stop - 1 < attachment - 1
+    assert description.mass_sites[attachment, layout.SHAPE] == layout.BODY
+    active = np.r_[0 : first + 1, stop : attachment + 1]
+    np.testing.assert_array_equal(sites.active_site_indices, active)
+    np.testing.assert_array_equal(
+        sites.material_site_indices, np.r_[0:first, stop:attachment]
+    )
+    np.testing.assert_array_equal(
+        description.mass_traversal.targets, description.motion_traversal.targets[active]
+    )

@@ -390,6 +390,10 @@ def test_implicit_workspace(device: str, coupled: bool) -> None:
             )
             np.testing.assert_allclose(implicit.step(params, state).v.numpy(), expected)
         assert sum(
-            call.args[3] is queries.solve_impedance_efforts_kernel
+            call.args[3] is queries.solve_impedance_efforts_cuda_kernel
             for call in launches.call_args_list
-        ) == (2 if coupled else 0)
+        ) == (2 if coupled and device != "cpu" else 0)
+        assert sum(
+            call.args[3] is queries.forward_dynamics_with_impedance_cpu_kernel
+            for call in launches.call_args_list
+        ) == (2 if coupled and device == "cpu" else 0)

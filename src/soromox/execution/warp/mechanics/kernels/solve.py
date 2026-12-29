@@ -12,7 +12,7 @@ _SINGULAR = wp.constant(int(StatusCode.SINGULAR))
 
 
 @wp.kernel
-def solve_forward_dynamics_kernel(
+def solve_forward_dynamics_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
