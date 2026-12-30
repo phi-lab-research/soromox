@@ -322,15 +322,17 @@ def _launch_cuda_tree_dynamics(
             device=device,
             block_dim=32,
         )
-    eliminate = (
-        tree_kernels.eliminate_projected_branches_cuda_kernel
-        if sites.ranges is not None
-        else tree_kernels.eliminate_branches_cuda_kernel
+    threads = recursive_stages.threads_per_group
+    eliminate = tree_kernels.ELIMINATION_KERNELS[threads]
+    # Each warp belongs to one branch. Pad only the last set of worlds.
+    groups = 32 // threads
+    launch_width = (
+        (num_worlds + groups - 1) // groups * 32 if threads > 1 else num_worlds
     )
     for first_branch, count in reversed(recursive_stages.blocks.levels):
         submit.launch(
             eliminate,
-            dim=(count, num_worlds),
+            dim=(count, launch_width),
             inputs=[
                 *motion,
                 group.dynamics_workspace,

@@ -308,3 +308,89 @@ def test_block_site_projection(device: str) -> None:
     sites.inertia_triangle.fill_(float("nan"))
     actual = run.forward_dynamics(params, state, workspace=work)
     np.testing.assert_array_equal(actual.numpy(), reference)
+
+
+@pytest.mark.parametrize(("order", "threads"), [(0, 4), (1, 16), (5, 32), (6, 32)])
+def test_branch_elimination(device: str, order: int, threads: int) -> None:
+    """Compare sibling blocks with dense dynamics across storage boundaries.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        order: Polynomial degree on both children of the three-coordinate trunk.
+        threads: Expected CUDA group size for the widest block.
+    """
+    trunk, left, right = (uniform_rod(name, 0.2) for name in ("trunk", "left", "right"))
+    branch = sm.GVS.legendre(order=order, quadrature=sm.GaussLegendre(points=order + 2))
+    model = (
+        sm.ModelSpec(trunk)
+        .attach(left, parent=trunk.tip)
+        .attach(right, parent=trunk.tip)
+        .build(
+            spatial_discretization={
+                trunk: sm.GVS.legendre(
+                    order=0, strain_components=("kappa_y", "kappa_z", "sigma_x")
+                ),
+                left: branch,
+                right: branch,
+            }
+        )
+    )
+    worlds = 9  # Exercise a partial last warp for both subgroup sizes.
+    recursive, dense = (
+        model.prepare(
+            backend="warp",
+            device=device,
+            dtype="float64",
+            num_worlds=worlds,
+            forward_dynamics_solver=solver,
+        )
+        for solver in ("recursive", "dense")
+    )
+    params = recursive.parameters()
+    reference_params = dense.parameters()
+    shape = (worlds, model.num_generalized_velocities)
+    rng = np.random.default_rng(53)
+    state = recursive.state(
+        params,
+        q=recursive.import_arrays(rng.normal(0, 0.001, shape)),
+        v=recursive.import_arrays(rng.normal(0, 0.03, shape)),
+    )
+    reference_state = dense.state(reference_params, q=state.q, v=state.v)
+    work = api.allocate_workspace(recursive, "forward_dynamics")
+    stages = work.groups[model].cuda_recursive_stages
+    if device != "cpu":
+        assert stages.threads_per_group == threads
+        sites = stages.projected_sites
+        if order == 6:
+            # The two 42-coordinate blocks run concurrently in separate scratch.
+            size = (42 + 7) * (42 + 8) // 2
+            assert sites.elimination_scratch.shape == (worlds, 2 * size)
+            np.testing.assert_array_equal(
+                sites.elimination_offsets.numpy(), [0, 0, size]
+            )
+            sites.elimination_scratch.fill_(float("nan"))
+        else:
+            assert sites.elimination_scratch is None
+
+    actual = recursive.forward_dynamics(params, state, workspace=work)
+    expected = dense.forward_dynamics(reference_params, reference_state)
+    np.testing.assert_allclose(actual.numpy(), expected.numpy(), rtol=1e-7, atol=1e-6)
+
+    method = LinearlyImplicitEuler()
+    solver = recursive.integrator(method, dt=1e-4)
+    reference = dense.integrator(method, dt=1e-4)
+    if device != "cpu":
+        status = recursive.status()
+        graph = solver.capture(
+            params, state, recursive.control(), steps=1, status=status
+        )
+    for _ in range(2):
+        reference_state = reference.step(reference_params, reference_state)
+        if device == "cpu":
+            state = solver.step(params, state)
+        else:
+            graph.launch()
+            status.raise_if_failed()
+        np.testing.assert_allclose(
+            state.v.numpy(), reference_state.v.numpy(), rtol=1e-7, atol=1e-9
+        )

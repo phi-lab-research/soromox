@@ -42,6 +42,7 @@ from .coordinate_impedance import (
     allocate_impedance_workspace,
 )
 from .kernels import CudaSiteContributions
+from .kernels.block_elimination import SHARED_BLOCK_CAPACITIES
 from .kinematics import Motion, MotionWorkspace
 from .recursive import (
     BlockSiteContributions,
@@ -212,6 +213,7 @@ class _CudaRecursiveStages:
         fixed_sites: Mass sites processed during initialization.
         valid: Increment validity per world.
         block_status_codes: Block diagnostics per world.
+        threads_per_group: Threads cooperating on one world and branch.
         projected_sites: Per-site scratch for the inward pass, empty for rigid trees.
     """
 
@@ -221,6 +223,7 @@ class _CudaRecursiveStages:
     fixed_sites: wp.array
     valid: wp.array
     block_status_codes: wp.array
+    threads_per_group: int
     projected_sites: BlockSiteContributions
 
 
@@ -242,8 +245,14 @@ def _allocate_cuda_block_sites(
     boundary_offsets = np.full((num_sites, 2), -1, dtype=np.int32)
     boundary_sites = boundary_columns = 0
     columns = entries = 0
+    elimination_offsets = []
+    scratch_size = 0
     for first, stop, parent, _, begin, end in block_schedule.blocks:
         width = int(stop - first)
+        elimination_offsets.append(scratch_size)
+        if width > SHARED_BLOCK_CAPACITIES[32]:
+            # Six spatial coordinates and one load precede the local block.
+            scratch_size += (width + 7) * (width + 8) // 2
         for node, site, _ in block_schedule.sources[begin:end]:
             if site >= 0:
                 ranges[site] = node, width, columns, entries
@@ -266,6 +275,13 @@ def _allocate_cuda_block_sites(
     sites.inertia_triangle = wp.empty(
         (entries, num_worlds), dtype=wp.float64, device=device
     )
+    if scratch_size:
+        sites.elimination_offsets = wp.array(
+            elimination_offsets, dtype=int, device=device
+        )
+        sites.elimination_scratch = wp.empty(
+            (num_worlds, scratch_size), dtype=wp.float64, device=device
+        )
     return sites
 
 
@@ -303,6 +319,16 @@ def _allocate_cuda_tree_stages(
     # Node zero is initialized separately. A fork at the identity needs no launch.
     if np.count_nonzero(parents == 0) > 1:
         motion = _CudaBranchSchedule(motion.nodes, motion.ranges, motion.levels[1:])
+    threads_per_group = 1
+    if active_sites is not None:
+        threads_per_group = next(
+            (
+                threads
+                for threads, capacity in SHARED_BLOCK_CAPACITIES.items()
+                if block_schedule.width <= capacity
+            ),
+            32,
+        )
     return _CudaRecursiveStages(
         motion,
         _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device),
@@ -310,6 +336,7 @@ def _allocate_cuda_tree_stages(
         wp.array(fixed_sites.astype(np.int32), dtype=int, device=device),
         wp.empty((len(parents) - 1, num_worlds), dtype=int, device=device),
         wp.empty((len(block_schedule.blocks), num_worlds), dtype=int, device=device),
+        threads_per_group,
         _allocate_cuda_block_sites(
             block_schedule, len(active_sites), num_worlds, device
         )

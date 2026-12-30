@@ -268,6 +268,8 @@ class BlockSiteContributions:
         effort: Wrench projected onto each local motion column.
         passive_force: Material compensation in strain column order.
         inertia_triangle: Packed lower triangle of the local inertia contribution.
+        elimination_offsets: Packed start per block when device scratch is needed.
+        elimination_scratch: Per-world triangles exceeding shared memory capacity.
     """
 
     ranges: wp.array[wp.vec4i]
@@ -278,6 +280,8 @@ class BlockSiteContributions:
     effort: wp.array2d[wp.float64]
     passive_force: wp.array2d[wp.float64]
     inertia_triangle: wp.array2d[wp.float64]
+    elimination_offsets: wp.array[int]
+    elimination_scratch: wp.array2d[wp.float64]
 
 
 @wp.struct
@@ -690,12 +694,10 @@ def eliminate_block(
     motion_workspace: MotionWorkspace,
     dynamics_workspace: DynamicsWorkspace,
     factors: RecursiveFactors,
-    projected_sites: BlockSiteContributions,
     world: int,
     block: int,
     gravity: wp.vec3d,
     result: wp.array2d[wp.float64],
-    use_projected_sites: bool = False,
 ) -> int:
     """Gather sources in order, factor one block and store its boundary load.
 
@@ -706,12 +708,10 @@ def eliminate_block(
         motion_workspace: World motion and local columns.
         dynamics_workspace: Mass properties, passive effort and armature.
         factors: Block schedule and factor storage.
-        projected_sites: Independent local projections, empty for fused assembly.
         world: Group row.
         block: Block index.
         gravity: World gravity.
         result: Reduced efforts in velocity order.
-        use_projected_sites: Consume previously projected CUDA contributions.
 
     Returns:
         Singular status for a failed pivot, otherwise zero.
@@ -755,31 +755,6 @@ def eliminate_block(
             site_inertia = factors.articulated_inertia[world, child]
             if not dynamics_workspace.inertia_only:
                 force = factors.boundary_vectors[world, child]
-        elif use_projected_sites:
-            sites = projected_sites
-            boundary = sites.boundary_offsets[site]
-            if parent >= 0:
-                inertia = _add_spatial_inertia(
-                    inertia, sites.inertia[boundary[0], world]
-                )
-                if not dynamics_workspace.inertia_only:
-                    boundary_wrench += sites.wrench[boundary[0], world]
-            site_range = sites.ranges[site]
-            for a in range(width):
-                j = first + a
-                column = site_range[2] + a
-                if parent >= 0:
-                    factors.inertia_coupling_columns[world, j] += sites.momentum[
-                        boundary[1] + a, world
-                    ]
-                if not dynamics_workspace.inertia_only:
-                    result[world, j] += sites.effort[column, world]
-                row = site_range[3] + a * (a + 1) // 2
-                for k in range(a + 1):
-                    factors.local_ldl_factors[world, j, k] += sites.inertia_triangle[
-                        row + k, world
-                    ]
-            continue
         else:
             if dynamics_workspace.rigid_group_sizes[site] < 0:
                 continue
@@ -962,7 +937,6 @@ def solve_recursive_dynamics(
             motion_workspace,
             dynamics_workspace,
             factors,
-            BlockSiteContributions(),
             world,
             b,
             gravity,
