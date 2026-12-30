@@ -10,7 +10,9 @@ import soromox as smx
 import soromox.model as sm
 from soromox.execution.arrays import State
 from soromox.execution.constraints import EquationBlock
-from soromox.execution.warp.constraints.blocks import independent_rows
+from soromox.execution.warp.constraints.independent_blocks import (
+    identify_independent_blocks,
+)
 from soromox.execution.warp.mechanics.frame_response import frame_response
 from tests.cases.mechanisms import (
     compliant_arm,
@@ -111,7 +113,8 @@ def test_shared_constraint_frames(device: str) -> None:
     params = runtime.parameters()
     state = runtime.state(params)
     with patch(
-        "soromox.execution.warp.constraints.frame_response", wraps=frame_response
+        "soromox.execution.warp.constraints.equations.frame_response",
+        wraps=frame_response,
     ) as evaluate:
         rows = runtime.constraint_equations(params, state).values
         assert evaluate.call_count == 2
@@ -723,9 +726,12 @@ def _pinned_branches(*, floating: bool = False, bridge: bool = False) -> sm.Mode
 def test_projection_partition() -> None:
     """Prove independence structurally and reject a shared base or tip bridge."""
     model = _pinned_branches()
-    assert independent_rows(model, model.spec.closures) == ((3, 4, 5), (0, 1, 2))
+    assert identify_independent_blocks(model, model.spec.closures) == (
+        (3, 4, 5),
+        (0, 1, 2),
+    )
     for model in (_pinned_branches(floating=True), _pinned_branches(bridge=True)):
-        assert not independent_rows(model, model.spec.closures)
+        assert not identify_independent_blocks(model, model.spec.closures)
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
@@ -755,7 +761,8 @@ def test_independent_projection(device: str, solver: str) -> None:
         v=runtime.import_arrays(rng.normal(0.0, 0.1, (5, 6))),
     )
     with patch(
-        "soromox.execution.warp.constraints.projection_blocks", return_value=None
+        "soromox.execution.warp.constraints.projection.projection_blocks",
+        return_value=None,
     ):
         reference = runtime.project_state(params, guess)
     result = runtime.project_state(params, guess)

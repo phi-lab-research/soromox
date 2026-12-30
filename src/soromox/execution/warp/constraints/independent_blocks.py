@@ -15,7 +15,9 @@ if TYPE_CHECKING:
     from ...runtime import ModelRuntime
 
 
-def independent_rows(model: Model, owners: tuple) -> tuple[tuple[int, ...], ...]:
+def identify_independent_blocks(
+    model: Model, owners: tuple
+) -> tuple[tuple[int, ...], ...]:
     """Group closure rows by the first moving ancestor of their endpoints.
 
     Depth first order makes each subtree's velocity interval contiguous.
@@ -107,7 +109,9 @@ def _pack_projection_kernel(
 
 
 @wp.kernel(enable_backward=False)
-def _merge_codes_kernel(codes: wp.array2d[int], result: wp.array[int]) -> None:
+def _merge_projection_status_kernel(
+    codes: wp.array2d[int], result: wp.array[int]
+) -> None:
     """Restore the first failed block in each world.
 
     Args:
@@ -183,7 +187,7 @@ class ProjectionBlocks:
         worlds = codes.size // count
         result = wp.empty(worlds, dtype=int, device=codes.device)
         submit.launch(
-            _merge_codes_kernel,
+            _merge_projection_status_kernel,
             worlds,
             inputs=[codes.reshape((worlds, count))],
             outputs=[result],
@@ -212,7 +216,7 @@ def projection_blocks(runtime: ModelRuntime, owners: tuple) -> ProjectionBlocks 
     model = runtime.models[0]
     key = (model, wp.get_stream(runtime.device) if runtime.device.is_cuda else None)
     if key not in local.projection_blocks:
-        rows = independent_rows(model, owners)
+        rows = identify_independent_blocks(model, owners)
         local.projection_blocks[key] = (
             ProjectionBlocks(wp.array(rows, dtype=int, device=runtime.device))
             if rows

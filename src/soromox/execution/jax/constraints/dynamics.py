@@ -1,0 +1,84 @@
+"""Constrained forward dynamics and reaction forces."""
+
+from contextvars import ContextVar
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+
+from ...arrays import Parameters, State
+from ...constraints import (
+    ConstraintResult,
+    ConstraintRows,
+    is_unilateral,
+    width,
+)
+from ...status import OPERATION_IDS, Status
+from ..status import make_status, merge_status
+from .active_set import _enforce
+from .equations import _product, evaluate_equations
+from .solver import _response
+
+recording_derivatives = ContextVar("recording_derivatives", default=False)
+
+
+@jax.default_matmul_precision("highest")
+def forward_dynamics(
+    params: Parameters,
+    state: State,
+    owners: tuple,
+    regularization: float,
+    **options: Any,
+) -> tuple[ConstraintResult, Status]:
+    """Reuse the load derivative of the selected free dynamics solve.
+
+    Args:
+        params: Physical fields.
+        state: Current state.
+        owners: Ordered declarations.
+        regularization: Diagonal compliance.
+        **options: Mechanical solve options.
+
+    Returns:
+        Constrained dynamics and per-world diagnostics.
+    """
+    block = evaluate_equations(params, state, owners)
+    jacobian = block.jacobian
+    free, response, status = _response(params, state, jacobian, **options)
+    residual = block.acceleration_bias + _product(jacobian, free)
+    delta, reaction, rank, check, dependent = _enforce(
+        owners,
+        block.position_error,
+        jacobian,
+        response,
+        residual,
+        regularization,
+        velocity=block.velocity_error,
+    )
+    if recording_derivatives.get() and is_unilateral(owners[-1]):
+        tol = 256 * jnp.finfo(jacobian.dtype).eps
+        unilateral = jnp.asarray(
+            [is_unilateral(x) for x in owners for _ in range(width(x))]
+        )
+        ambiguous = (
+            unilateral
+            & (block.position_error <= tol)
+            & (block.velocity_error <= tol)
+            & (reaction <= tol)
+            & (residual + _product(jacobian, delta) <= tol)
+        )
+        check = merge_status(
+            check,
+            make_status(
+                jnp.where(jnp.any(ambiguous, axis=1), 5, 0),
+                OPERATION_IDS["constraint_dynamics"],
+            ),
+        )
+    result = ConstraintResult(
+        free + delta,
+        ConstraintRows(owners, reaction),
+        _product(jacobian.swapaxes(1, 2), reaction),
+        rank,
+        dependent,
+    )
+    return result, merge_status(status, check)
