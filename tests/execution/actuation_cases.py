@@ -341,3 +341,33 @@ def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> N
                 host(run.transmission_coordinates(edited, run.state(edited)))[:, 0],
                 np.hypot(length, slope * distance),
             )
+
+    # A half turn would disconnect the prescribed exit from the chord.
+    inlet = link.frame(fraction=0.0, offset_yz=(0.003, 0))
+    outlet = link.frame(fraction=1.0, offset_yz=(0.003, 0))
+    helix = sm.Span(
+        inlet,
+        outlet,
+        routing=sm.routing.PrescribedPath.helical(radius=0.003, pitch=0.05),
+    )
+    chord = sm.Span(outlet, sm.world_frame.offset(sm.Transform(xyz=(0.3, 0.003, 0))))
+    drive = sm.ActuatorSpec(
+        "wound",
+        transmission=sm.Tendon(sm.Route((helix, chord))),
+        model=sm.DirectEffort(),
+    )
+    run = prepare(
+        rod.with_actuators(drive).build(
+            spatial_discretization=sm.GVS.legendre(
+                order=0, strain_components=("kappa_z",)
+            )
+        )
+    )
+    params = run.parameters().at[link].set(length=array([0.25, 0.225]))
+    state = run.state(params)
+    for query, args in (
+        (run.route_geometry, (helix,)),
+        (run.transmission_coordinates, ()),
+    ):
+        _, status = query(params, state, *args, errors="return")
+        np.testing.assert_array_equal(host(status.code), [0, 1])

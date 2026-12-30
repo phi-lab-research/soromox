@@ -56,6 +56,49 @@ def _fraction(frame: sm.Frame) -> float:
     raise UnsupportedQueryError("Linear tendon spans require scalar material fractions")
 
 
+def endpoint_period(span: sm.Span) -> float | None:
+    """Determine which link length edits keep the prescribed outlet fixed.
+
+    Args:
+        span: A directed prescribed span on one link.
+
+    Returns:
+        Link length per full turn for a fixed pitch, zero for a sloping
+        line which requires the original length, or None for a free length.
+    """
+    profile = span.routing.profile
+    pitch = getattr(profile, "pitch", None)
+    if pitch is not None:
+        return abs(pitch / (_fraction(span.end) - _fraction(span.start)))
+    if any(getattr(profile, "slope_yz", ())):
+        return 0.0
+    return None
+
+
+def endpoint_checks(model: sm.Model) -> tuple:
+    """Collect distinct outlet restrictions at binding time.
+
+    Args:
+        model: Mechanism with supported transmission routes.
+
+    Returns:
+        Link and period pairs in declaration order.
+    """
+    checks = {}
+    for drive in model.spec.actuators:
+        for target in drive.transmissions:
+            if isinstance(target, sm.JointTransmission):
+                continue
+            for span in target.route.elements:
+                if isinstance(span, sm.Span) and isinstance(
+                    span.routing, sm.routing.PrescribedPath
+                ):
+                    period = endpoint_period(span)
+                    if period is not None:
+                        checks[span.start.owner, period] = None
+    return tuple(checks)
+
+
 def span_layout(
     model: sm.Model, span: sm.Span, *, geometry: bool = False
 ) -> SpanLayout:

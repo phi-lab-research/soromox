@@ -7,7 +7,7 @@ from typing import Any
 from ...model import Model, Span, routing
 from ..arrays import Parameters, State
 from ..queries import ErrorPolicy, Query
-from .layout import SpanLayout, custom_spans, span_layout
+from .layout import SpanLayout, custom_spans, endpoint_period, span_layout
 
 
 @lru_cache(maxsize=64)
@@ -86,6 +86,12 @@ class RouteGeometry(Query):
             points = self.evaluate(
                 poses, params[layout.link].length, layout.nodes, samples
             )
+            period = endpoint_period(span)
+            if period is not None:
+                check = run._ops.projection.endpoint_status(
+                    run, params[layout.link].length, layout.link.length, period
+                )
+                status = run._ops.merge_status(status, check)
         if errors == "return":
             return points, status
         status.raise_if_failed()

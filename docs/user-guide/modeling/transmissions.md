@@ -63,7 +63,12 @@ wound = smx.Span(inlet, outlet, routing=helix)
 ```
 
 Specify `turns=4` in place of `pitch=0.05` to preserve the winding count
-when the length changes. For a custom profile, supply `CustomProfile.evaluate`
+when the length changes. With fixed pitch, length edits must add or remove
+whole turns so the outlet stays attached. A sloped linear profile requires
+the original span length. Geometry and actuation queries report invalid
+input in each affected world.
+
+For a custom profile, supply `CustomProfile.evaluate`
 as a function of span fraction and the declared parameter fields. It returns
 the offset and its derivative with respect to fraction in meters. Binding
 samples the function on the rod grid and splits integration at breakpoints.

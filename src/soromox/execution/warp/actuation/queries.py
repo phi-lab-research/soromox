@@ -459,6 +459,99 @@ def _scale_kernel(
         matrix[w, j, channel] *= type(coordinates[w, channel])(factor)
 
 
+@wp.kernel(enable_backward=False)
+def _validate_route_length_kernel(
+    length: wp.array[Any],
+    reference: wp.float64,
+    period: wp.float64,
+    tolerance: wp.float64,
+    world_ids: wp.array[int],
+    codes: wp.array[int],
+) -> None:
+    """Report a displaced prescribed outlet for each affected world.
+
+    Args:
+        length: Current lengths in local order.
+        reference: Link length at declaration.
+        period: Allowed increment or zero for sloped lines.
+        tolerance: Relative tolerance for the runtime precision.
+        world_ids: Optional local to global row map.
+        codes: Sticky status in global order.
+
+    Returns:
+        None. Record invalid input for disconnected spans.
+    """
+    w = wp.tid()
+    current = wp.float64(length[w % length.shape[0]])
+    delta = current - reference
+    if period > wp.float64(0.0):
+        delta -= wp.round(delta / period) * period
+    if not (
+        current > wp.float64(0.0)
+        and wp.abs(delta) <= tolerance * wp.max(current, reference)
+    ):
+        index = w
+        if world_ids:
+            index = world_ids[w]
+        codes[index] = 1
+
+
+def _validate_route_length(
+    length: wp.array,
+    reference: float,
+    period: float,
+    codes: wp.array,
+    world_ids: wp.array | None = None,
+) -> None:
+    """Check prescribed route continuity on the current stream.
+
+    Args:
+        length: Shared or per-world lengths.
+        reference: Original length in metres.
+        period: Length per turn or zero for a fixed length.
+        codes: Actuation status storage.
+        world_ids: Optional mapping for heterogeneous batches.
+
+    Returns:
+        None. Record disconnected outlets in codes.
+    """
+    tolerance = 1e-10 if length.dtype == wp.float64 else 8 * np.finfo(np.float32).eps
+    submit.launch(
+        _validate_route_length_kernel,
+        codes.size if world_ids is None else world_ids.size,
+        inputs=[
+            length,
+            wp.float64(reference),
+            wp.float64(period),
+            wp.float64(tolerance),
+            world_ids,
+            codes,
+        ],
+        device=length.device,
+    )
+
+
+def endpoint_status(
+    runtime: ModelRuntime, length: wp.array, reference: float, period: float
+) -> Status:
+    """Report incompatible material outlets for geometry queries.
+
+    Args:
+        runtime: Query runtime.
+        length: Shared or per-world link lengths.
+        reference: Original length.
+        period: Allowed length increment, zero for a fixed length.
+
+    Returns:
+        Per-world actuation status.
+    """
+    status = runtime.status()
+    codes = wp.zeros_like(status.code)
+    _validate_route_length(length, reference, period, codes)
+    status.record(codes, OPERATION_IDS["actuation"])
+    return status
+
+
 def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
     """Upload static channel and routing tables once for a model group.
 
@@ -481,6 +574,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
     zero_load = wp.zeros((1, num_dofs), dtype=dtype, device=device)
     if num_efforts:
         host = layout.actuation_layout(model)
+        checks = layout.endpoint_checks(model)
         plan = _ProjectionLayout()
         plan.channels = wp.array(host.channels, dtype=int, device=device)
         plan.limits = wp.array(host.limits, dtype=wp.float64, device=device)
@@ -582,6 +676,14 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             if stage is not None:
                 stage.projection[model] = terms
         if num_efforts:
+            for link, period in checks:
+                _validate_route_length(
+                    params._leaves[model, link, "length"],
+                    link.length,
+                    period,
+                    status_codes,
+                    world_ids,
+                )
             submit.zero(matrix)
             submit.zero(transmission_rates)
             fields = submit.fields(bind_params, params)

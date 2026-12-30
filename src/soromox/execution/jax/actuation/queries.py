@@ -124,6 +124,44 @@ def _project_tendons(
     return coordinates, matrix, jnp.all((length > 0) & (size > 0), axis=1)
 
 
+def _connected(length: Array, reference: float, period: float) -> Array:
+    """Check the length change modulo complete helix turns.
+
+    Args:
+        length: Current lengths in metres.
+        reference: Length at declaration.
+        period: Length per turn or zero for a sloped line.
+
+    Returns:
+        Boolean compatibility flags in input order.
+    """
+    delta = length - reference
+    if period:
+        delta -= jnp.round(delta / period) * period
+    tolerance = max(1e-10, 8 * jnp.finfo(length.dtype).eps)
+    return (length > 0) & (jnp.abs(delta) <= tolerance * jnp.maximum(length, reference))
+
+
+def endpoint_status(
+    runtime: ModelRuntime, length: Array, reference: float, period: float
+) -> Status:
+    """Report incompatible material outlets for geometry queries.
+
+    Args:
+        runtime: Query runtime.
+        length: Shared or per-world link lengths.
+        reference: Original length.
+        period: Allowed length increment, zero for a fixed length.
+
+    Returns:
+        Per-world actuation status.
+    """
+    invalid = jnp.broadcast_to(
+        ~_connected(length, reference, period), (runtime.num_worlds,)
+    )
+    return make_status(invalid, OPERATION_IDS["actuation"])
+
+
 def resolve(runtime: ModelRuntime) -> Callable:
     """Bind joint and tendon indices before tracing.
 
@@ -135,6 +173,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
     """
     model = runtime.models[0]
     plan = layout.actuation_layout(model)
+    checks = layout.endpoint_checks(model)
     joints = np.flatnonzero(plan.channels[:, layout.GEAR_INDEX] >= 0)
     joint_q = plan.channels[joints, layout.JOINT_Q]
     joint_v = plan.channels[joints, layout.JOINT_V]
@@ -167,6 +206,10 @@ def resolve(runtime: ModelRuntime) -> Callable:
             (*v.shape, 1 if compute_efforts else model.num_efforts), dtype=q.dtype
         )
         valid = jnp.ones(num_worlds, dtype=bool)
+        for link, period in checks:
+            valid &= _connected(
+                params._leaves[model, link, "length"], link.length, period
+            )
         actuator_state_dot = jnp.zeros_like(state.actuator_state)
         effort = jnp.zeros_like(coordinates)
         if compute_efforts and model.num_efforts:
