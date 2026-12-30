@@ -45,6 +45,8 @@ def forward_dynamics(
     block = evaluate_equations(params, state, owners)
     jacobian = block.jacobian
     initial_response = options.pop("initial_response", None)
+    if initial_response is not None and initial_response.inertia is not None:
+        options["physical_inertia"] = initial_response.inertia
     retain_physical = (
         initial_response is not None and options.get("implicit_integrator") is None
     )
@@ -57,7 +59,7 @@ def forward_dynamics(
     free, response, status = _response(
         params, state, jacobian, unilateral_gaps=gaps, **options
     )
-    if initial_response is not None:
+    if initial_response is not None and initial_response.inertia is None:
         initial_response.equations = block
         initial_response.response = response if retain_physical else None
     residual = block.acceleration_bias + _product(jacobian, free)

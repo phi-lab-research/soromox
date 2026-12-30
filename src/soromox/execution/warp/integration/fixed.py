@@ -7,11 +7,12 @@ from typing import Any
 import warp as wp
 
 from ...arrays import Control, Parameters, State
+from ...constraints import is_unilateral
 from ...integration import Continuation, Rollout
 from ...status import OPERATION_IDS
 from .. import commands as submit
 from .. import groups
-from ..mechanics.workspace import Workspace, allocate_step_workspace
+from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
 from ..status import WarpStatus
 
 
@@ -313,6 +314,30 @@ class _PreparedRollout:
         self.scratch = allocate_step_storage(
             integrator, state, self.status, self.validation_codes
         )
+        if (
+            run.has_constraints
+            and len(run.groups) == 1
+            and state.v.shape[1] > 1
+            and not any(map(is_unilateral, run.constraint_owners[run.models[0]]))
+        ):
+            model = run.models[0]
+            workspace = self.scratch.stages[0].workspace
+            group = workspace.groups[model]
+            if not group.coupled_blocks:
+                physical = runtime_workspace(run, "forward_dynamics").groups[model]
+                self.tables.projected_inertia = (
+                    physical.physical_inertia.bind_projection(None)
+                )
+                # Substitution must read the same accumulated columns as
+                # factorization. Bind the entire stage, including the row solves.
+                bound = replace(
+                    workspace,
+                    groups={
+                        model: group.bind_projection(self.tables.projected_inertia)
+                    },
+                )
+                for stage in self.scratch.stages:
+                    stage.workspace = bound
         self.states = (run.allocate_state(), run.allocate_state())
         self.steps = []
         # Only the first step consumes caller data. Later inputs have already

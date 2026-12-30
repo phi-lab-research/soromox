@@ -28,6 +28,7 @@ from tests.execution.constraint_cases import (
     check_constraints,
     check_floating_pin,
     check_four_bar,
+    check_projected_impedance,
     check_projection_budget,
     check_projection_momentum,
     check_repeated_activations,
@@ -899,3 +900,23 @@ def test_foreign_workspace(device: str) -> None:
             runtime.state(params),
             workspace=allocate_workspace(other, "forward_dynamics"),
         )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_projected_impedance(device: str, solver: str) -> None:
+    """Compare projected rollouts and fresh implicit steps after armature edits.
+
+    Args:
+        device: CPU or CUDA device.
+        solver: Mechanical factorization for the rollout.
+    """
+    check_projected_impedance(
+        lambda model: model.prepare(
+            backend="warp",
+            device=device,
+            num_worlds=2,
+            dtype="float64",
+            forward_dynamics_solver=solver,
+        ),
+        lambda value: value.numpy(),
+    )

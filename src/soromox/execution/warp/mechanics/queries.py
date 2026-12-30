@@ -404,7 +404,7 @@ def factor_inertia(
     Returns:
         None. Leave the physical factors in the shared mechanics buffers.
     """
-    group = group.physical_inertia
+    group = submit.current_tables().projected_inertia or group.physical_inertia
     launch_pack_operands(group, params, state, None)
     operation = OPERATION_IDS["forward_dynamics"]
     _launch_packed(group, operation, None, state.runtime, world_batch)

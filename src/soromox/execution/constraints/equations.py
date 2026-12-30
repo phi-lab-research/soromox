@@ -20,15 +20,17 @@ class EquationBlock(NamedTuple):
 
 @dataclass
 class InitialConstraintResponse:
-    """Reuse first stage kinematics and any physical response for event localization.
+    """Carry physical data at the accepted start of a step.
 
     Attributes:
+        inertia: Physical matrix or local kinetic blocks before factorization.
         equations: Kinematic rows at the accepted initial state.
         response: Inverse inertia applied to the transposed Jacobian, omitted for implicit stages.
     """
 
     equations: EquationBlock | None = None
     response: Any = None
+    inertia: Any = None
 
 
 @dataclass(frozen=True)

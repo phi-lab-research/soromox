@@ -13,6 +13,7 @@ from .assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
+    match_projection,
     point_dynamics,
     update_cached_params,
 )
@@ -122,6 +123,7 @@ def _prepare_recursive_dynamics(
     dynamics_workspace: DynamicsWorkspace,
     world: int,
     compute_bias_acceleration: bool,
+    reuse_poses_and_columns: bool = False,
 ) -> int:
     """Refresh motion, material properties and loads for one world.
 
@@ -133,6 +135,7 @@ def _prepare_recursive_dynamics(
         dynamics_workspace: Joint and mass site buffers.
         world: Group row.
         compute_bias_acceleration: Include convective acceleration.
+        reuse_poses_and_columns: Reuse the poses and accumulated columns of velocity projection.
 
     Returns:
         Input validity code before projection.
@@ -147,6 +150,7 @@ def _prepare_recursive_dynamics(
         num_dofs,
         True,
         compute_bias_acceleration,
+        reuse_poses_and_columns,
     )
     if (
         not initialize_armature_and_passive_terms(
@@ -793,10 +797,16 @@ def solve_recursive_dynamics(
         None. Factor each local inertia with reverse LDL elimination. A
         nonpositive pivot fails even when the applied load vanishes.
     """
-    for node in range(1, motion_workspace.steps.shape[0]):
-        start, stop = active_columns(motion_workspace, node)
-        for col_index in range(stop - start, motion_workspace.motion_columns.shape[2]):
-            motion_workspace.motion_columns[world, node, col_index] = Vec6d()
+    reuse = match_projection(
+        dynamics_workspace, packed_params, world, configuration_offset, num_dofs
+    )
+    if not reuse:
+        for node in range(1, motion_workspace.steps.shape[0]):
+            start, stop = active_columns(motion_workspace, node)
+            for col_index in range(
+                stop - start, motion_workspace.motion_columns.shape[2]
+            ):
+                motion_workspace.motion_columns[world, node, col_index] = Vec6d()
     code = _prepare_recursive_dynamics(
         packed_params,
         configuration_offset,
@@ -805,13 +815,15 @@ def solve_recursive_dynamics(
         dynamics_workspace,
         world,
         not dynamics_workspace.inertia_only,
+        reuse,
     )
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
     # Motion due to this cell only, accumulated to each sample.
-    for j in range(factors.column_prefixes.shape[0]):
-        accumulate_columns(motion_workspace, factors, world, j)
+    if not reuse:
+        for j in range(factors.column_prefixes.shape[0]):
+            accumulate_columns(motion_workspace, factors, world, j)
     count = factors.elimination_blocks.shape[0]
     for rev in range(count):
         if code != 0:

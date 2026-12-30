@@ -10,6 +10,7 @@ from ..assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
+    match_projection,
     update_cached_params,
 )
 from ..kinematics import (
@@ -130,8 +131,11 @@ def initialize_cuda_motion(
     motion_workspace.poses[world, 0] = root
     for j in range(motion_workspace.motion_columns.shape[2]):
         motion_workspace.motion_columns[world, 0, j] = Vec6d()
-    ok = initialize_armature_and_passive_terms(
+    match_projection(
         dynamics_workspace, packed_params, world, configuration_offset, num_dofs
+    )
+    ok = initialize_armature_and_passive_terms(
+        dynamics_workspace, packed_params, world, configuration_offset, num_dofs, True
     )
     for j in range(packed_params.shape[1]):
         if not wp.isfinite(packed_params[world, j]):

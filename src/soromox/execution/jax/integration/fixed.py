@@ -5,6 +5,7 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 
+from ...constraints import InitialConstraintResponse, is_unilateral
 from ...integration import Continuation, Rollout
 from ...queries import UnsupportedQueryError
 from ...status import OPERATION_IDS
@@ -74,11 +75,28 @@ def rollout(owner, params, state, control, count, ids, valid):
         history = save(history, state, 0)
 
     entry = state
+    inertia = None
     if count and owner.runtime.has_constraints:
-        entry, status = owner.project_trial_state(params, state, status)
+        rows = owner.runtime.constraint_owners[owner.runtime.models[0]]
+        # Only bilateral projection guarantees a physical solve at each
+        # accepted endpoint. No data survives a restart or crosses an event.
+        retain = (
+            count > 1 and state.v.shape[1] > 1 and not any(map(is_unilateral, rows))
+        )
+        initial = InitialConstraintResponse() if retain else None
+        entry, status = owner.project_trial_state(
+            params, state, status, retained=initial
+        )
+        if initial is not None:
+            inertia = initial.inertia
 
     def step(carry, index):
-        x, diagnostics, h = carry
+        x, diagnostics, h, physical = carry
+        retained = (
+            InitialConstraintResponse(inertia=physical)
+            if physical is not None
+            else None
+        )
         projected = None
         if owner.runtime.has_constraints:
             first, index = index
@@ -88,16 +106,29 @@ def rollout(owner, params, state, control, count, ids, valid):
                 lambda original, current: jnp.where(first, original, current), state, x
             )
         x, diagnostics = owner._advance(
-            params, x, control, diagnostics, projected=projected
+            params, x, control, diagnostics, projected=projected, retained=retained
         )
         h = jax.lax.cond(index >= 0, lambda: save(h, x, index), lambda: h)
-        return (x, diagnostics, h), None
+        if retained is not None:
+            # Failed rows keep their previous state and cannot commit trial inertia.
+            physical = jax.tree.map(
+                lambda new, old: jnp.where(
+                    (diagnostics.code == 0).reshape((-1,) + (1,) * (old.ndim - 1)),
+                    new,
+                    old,
+                ),
+                retained.inertia,
+                physical,
+            )
+        return (x, diagnostics, h, physical), None
 
     indices = jnp.asarray(slots[1:])
     schedule = (
         (jnp.arange(count) == 0, indices) if owner.runtime.has_constraints else indices
     )
-    (last, status, history), _ = jax.lax.scan(step, (entry, status, history), schedule)
+    (last, status, history, _), _ = jax.lax.scan(
+        step, (entry, status, history, inertia), schedule
+    )
     return Rollout(
         history.time[:, :, 0], history, Continuation(owner, last, status.code == 0)
     ), status

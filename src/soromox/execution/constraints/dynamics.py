@@ -9,7 +9,7 @@ from ...model import CoordinateConstraint, Model
 from ..arrays import Control, Parameters, State
 from ..queries import ErrorPolicy
 from ..status import Status
-from .equations import ConstraintRows
+from .equations import ConstraintRows, InitialConstraintResponse
 from .projection import projection_tolerance
 
 
@@ -79,23 +79,44 @@ class ConstrainedDynamics:
         Returns:
             Corrected state, with diagnostics in return mode.
         """
-        owners = self._constraints(params, state)
-        tolerance = projection_tolerance(self.dtype, max_iterations, tolerance)
         if errors not in ("raise", "return"):
             raise ValueError("Invalid error policy")
-        if all(isinstance(owner, CoordinateConstraint) for owner in owners):
-            max_iterations = 1
-        value, status = (
-            self._ops.constraints.project_state(
-                params, state, owners, max_iterations, tolerance
-            )
-            if owners
-            else (state, self.status())
-        )
+        value, status = self._project_state(params, state, max_iterations, tolerance)
         if errors == "return":
             return value, status
         status.raise_if_failed()
         return value
+
+    def _project_state(
+        self,
+        params: Parameters,
+        state: State,
+        max_iterations: int,
+        tolerance: float | None,
+        retained: InitialConstraintResponse | None = None,
+    ) -> tuple[State, Status]:
+        """Project one state, optionally retaining inertia for the next stage.
+
+        Args:
+            params: Physical fields held throughout the step.
+            state: Trial state.
+            max_iterations: Bound on position corrections.
+            tolerance: Absolute position tolerance or the runtime default.
+            retained: Destination for the accepted physical inertia in a functional rollout.
+
+        Returns:
+            Projected state and per-world diagnostics.
+        """
+        owners = self._constraints(params, state)
+        tolerance = projection_tolerance(self.dtype, max_iterations, tolerance)
+        if all(isinstance(owner, CoordinateConstraint) for owner in owners):
+            max_iterations = 1
+        if not owners:
+            return state, self.status()
+        options = {} if retained is None else {"retained": retained}
+        return self._ops.constraints.project_state(
+            params, state, owners, max_iterations, tolerance, **options
+        )
 
     def constraint_dynamics(
         self,

@@ -25,7 +25,7 @@ from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
-from .assembly import assemble
+from .assembly import DenseInertia, assemble
 from .dense import eval_forward_dynamics, solve_inertia
 from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
@@ -33,7 +33,7 @@ from .recursive import eval_recursive_dynamics
 from .strain import sample_strain
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
-_Result = Array | tuple[Array, Array] | mech.DynamicsTerms[Array]
+_Result = Array | tuple[Array, Array | DenseInertia] | mech.DynamicsTerms[Array]
 
 
 def _evaluate_world(
@@ -50,6 +50,8 @@ def _evaluate_world(
     impedance_decomposition: CoordinateImpedanceDecomposition | None,
     include_pose: bool = False,
     solve_additional_loads: Array | None = None,
+    physical_inertia: DenseInertia | Array | None = None,
+    retain_inertia: bool = False,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
@@ -67,6 +69,8 @@ def _evaluate_world(
         impedance_decomposition: Coupled coordinate loads, if present.
         include_pose: Retain the primal transform when computing a constraint Jacobian.
         solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
+        physical_inertia: Previously projected physical matrix or local kinetic blocks.
+        retain_inertia: Return inertia alongside the physical response.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -117,6 +121,8 @@ def _evaluate_world(
                 v,
                 name=query_name,
                 solve_additional_loads=solve_additional_loads,
+                physical_inertia=physical_inertia,
+                retain_inertia=retain_inertia,
                 generalized_input=generalized_operand,
                 reference_abscissas=reference_abscissas,
                 dt=dt,
@@ -132,6 +138,8 @@ def _evaluate_world(
             v,
             reference_abscissas,
             dt=dt,
+            physical_inertia=physical_inertia,
+            retain_inertia=retain_inertia,
         )
         if query_name == "static_residual":
             result = terms.gravity_force + terms.passive_force
@@ -142,8 +150,11 @@ def _evaluate_world(
         elif query_name == "inertia_response":
             valid &= jnp.isfinite(generalized_operand).all()
             result, singular = solve_inertia(
-                terms.inertia_matrix, generalized_operand.T
+                terms.matrix if retain_inertia else terms.inertia_matrix,
+                generalized_operand.T,
             )
+            if retain_inertia:
+                result = (result, terms)
             code = jnp.where(singular, int(StatusCode.SINGULAR), 0)
         elif query_name == "forward_dynamics":
             valid &= jnp.isfinite(generalized_operand).all()
@@ -203,6 +214,8 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         status: Status | None = None,
         include_pose: bool = False,
         solve_additional_loads: Array | None = None,
+        physical_inertia: DenseInertia | Array | None = None,
+        retain_inertia: bool = False,
         inertia_only: bool = False,
     ) -> tuple[_Result, Status]:
         """Validate operands and map the query across homogeneous worlds.
@@ -218,6 +231,8 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             status: Must be None on JAX.
             include_pose: Return the primal transform with the frame Jacobian.
             solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
+            physical_inertia: Previously projected physical matrix or local kinetic blocks.
+            retain_inertia: Return inertia alongside the physical response.
             inertia_only: Solve physical load rows without evaluating a free acceleration.
 
         Returns:
@@ -285,6 +300,13 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             else None
         )
 
+        # Coupled motions can require a different recursive partition in
+        # the implicit stage. Its pre-elimination blocks are incompatible.
+        if physical_inertia is not None and not (dt and implicit_schedule is not None):
+            values.extend(jax.tree.leaves(physical_inertia))
+        else:
+            physical_inertia = None
+
         def one(
             q: Array,
             v: Array,
@@ -308,6 +330,13 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 dynamics_layout,
                 frame_traversal,
             )
+            accepted = None
+            if isinstance(physical_inertia, DenseInertia):
+                accepted = DenseInertia(*leaves[-2:])
+                leaves = leaves[:-2]
+            elif physical_inertia is not None:
+                accepted = leaves[-1]
+                leaves = leaves[:-1]
             if varying_modes:
                 samples = leaves[-1]
                 leaves = leaves[:-1]
@@ -345,6 +374,8 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 impedance_decomposition,
                 include_pose,
                 solve_additional_loads,
+                accepted,
+                retain_inertia,
             )
 
         result, code = map_worlds(
