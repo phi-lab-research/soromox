@@ -332,7 +332,7 @@ caller buffers.
 
 ## Actuator forces and rates
 
-Use `DirectEffort` with a signed `AffineTransmission`, tendon, pushrod or
+Use `DirectEffort` with a signed `FixedRatioTransmission`, tendon, pushrod or
 constant area chamber. A chord joins two frame origins. Prescribed spans
 follow a linear, piecewise linear, helical or custom profile on a rod. A
 chamber uses volume as its coordinate and pressure as its effort. A positive

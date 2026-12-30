@@ -1,4 +1,4 @@
-"""Affine transmissions for joint motions and strain coefficients."""
+"""Fixed ratios for joint motions and strain coefficients."""
 
 from __future__ import annotations
 
@@ -10,23 +10,23 @@ from ...specs import Coordinate, JointSpec
 
 
 @dataclass(frozen=True, slots=True, eq=False, init=False)
-class AffineTransmission:
+class FixedRatioTransmission:
     """Map joint motions and strain coefficients to one angle or displacement.
 
-    The output is ``bias + sum(coefficient * coordinate)``. For a single
+    The output is ``offset + sum(coefficient * coordinate)``. For a single
     coordinate, ``gear`` is its signed coefficient.
 
     Use ``joint.coordinate()`` for a scalar joint, ``joint.coordinate(motion=...)``
     for a compound motion or ``link.strain_coordinate(component=...)`` for a
     strain coefficient.
-    Its rate and effort projection use the same coefficients without the bias.
+    The offset affects only position. Rate and effort use the signed ratios.
 
     Args:
         coordinate: Scalar selector for a single gear.
         gear: Signed ratio in output units per unit of the selected coordinate.
-        coordinates: Distinct selectors for an affine mapping, in coefficient order.
+        coordinates: Distinct selectors for a weighted sum, in coefficient order.
         coefficients: Signed output displacement per unit of each input.
-        bias: Constant offset in output units.
+        offset: Constant offset in output units.
         coordinate_unit: Output unit, rad or m. Required for strain or mixed units.
 
     Raises:
@@ -37,7 +37,7 @@ class AffineTransmission:
     """Ordered joint motion or strain coefficient selectors."""
     coefficients: tuple[float, ...]
     """Signed multipliers in output units per input unit."""
-    bias: float = 0.0
+    offset: float = 0.0
     """Constant coordinate offset [rad or m]."""
     coordinate_unit: Literal["rad", "m"]
     """Angle or displacement unit of the transmission output."""
@@ -49,10 +49,10 @@ class AffineTransmission:
         *,
         coordinates: tuple[Coordinate, ...] = (),
         coefficients: tuple[float, ...] = (),
-        bias: float = 0.0,
+        offset: float = 0.0,
         coordinate_unit: Literal["rad", "m"] | None = None,
     ) -> None:
-        """Normalize a single gear or an affine mapping to one coefficient row."""
+        """Normalize a single gear or a weighted sum to one coefficient row."""
         if coordinate is not None:
             if coordinates or coefficients or not gear:
                 raise ValueError("Gear requires one coordinate and a nonzero ratio")
@@ -83,7 +83,7 @@ class AffineTransmission:
             raise ValueError("Declare coordinate_unit as rad or m")
         object.__setattr__(self, "coordinates", coordinates)
         object.__setattr__(self, "coefficients", coefficients)
-        object.__setattr__(self, "bias", _finite(bias, "bias"))
+        object.__setattr__(self, "offset", _finite(offset, "offset"))
         object.__setattr__(self, "coordinate_unit", coordinate_unit)
 
     @property

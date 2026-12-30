@@ -47,20 +47,22 @@ pulley branches, cylinder wraps, spools and friction.
 
 ## Drive joint and strain coordinates
 
-Use `AffineTransmission(hinge.coordinate(), gear=-2.0)` for a single
-joint motion. An affine transmission can combine that motion with a
+Use `FixedRatioTransmission(hinge.coordinate(), gear=-2.0)` for a single
+joint motion. A fixed ratio for each input lets you combine the motion with a
 bending coefficient of the rod defined above.
 
 ```python
 hinge = smx.JointSpec.revolute("hinge", axis=(0, 0, 1))
-transmission = smx.AffineTransmission(
+transmission = smx.FixedRatioTransmission(
     coordinates=(hinge.coordinate(), rod.strain_coordinate(component="kappa_z")),
     coefficients=(1.0, -0.2),
+    offset=0.01,
     coordinate_unit="rad",
 )
 ```
 
-Each coefficient converts its input into the output unit. Specify
+The output starts at 0.01 rad when both inputs are zero. The offset changes
+only the position. Each coefficient converts its input into the output unit. Specify
 `coordinate_unit` for strain coefficients, whose units depend on the basis,
 and when mixing angles and distances. For a compound joint, select one
 motion with `wrist.coordinate(motion=hinge)`.

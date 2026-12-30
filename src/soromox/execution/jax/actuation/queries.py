@@ -290,14 +290,14 @@ def resolve(runtime: ModelRuntime) -> Callable:
             )
             valid &= valid_tendons
 
-        for channel, position, velocity, ratio in actuation_layout.affine:
+        for channel, position, velocity, ratio in actuation_layout.fixed_ratios:
             coordinates = coordinates.at[:, channel].add(q[:, position] * ratio)
             if compute_efforts:
                 matrix = matrix.at[:, velocity, 0].add(effort[:, channel] * ratio)
             else:
                 matrix = matrix.at[:, velocity, channel].add(ratio)
-        for channel, bias in actuation_layout.biases:
-            coordinates = coordinates.at[:, channel].add(bias)
+        for channel, offset in actuation_layout.coordinate_offsets:
+            coordinates = coordinates.at[:, channel].add(offset)
         for channel, start, end in actuation_layout.chords:
             first, last = (
                 runtime.forward_kinematics(params, state, f, errors="return")[0]

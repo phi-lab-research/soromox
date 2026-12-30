@@ -3,9 +3,9 @@
 The [transmission guide](../../user-guide/modeling/transmissions.md) shows how
 a tendon, a pushrod and a pressure chamber can follow the same route.
 
-## Gears and affine transmissions
+## Fixed ratios
 
-::: soromox.model.AffineTransmission
+::: soromox.model.FixedRatioTransmission
 
 ## Tendons and pushrods
 

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, cast, overload
 
 from .. import execution
 from .actuation.actuators import ActuatorSpec
-from .actuation.transmissions import AffineTransmission
+from .actuation.transmissions import FixedRatioTransmission
 from .constraints import CoordinateConstraint
 from .layout import JointLayout, LinkLayout, resolve_impedance_indices, resolve_layout
 from .parameter_refs import ModelParameters
@@ -103,7 +103,7 @@ class Model:
         # A strain selector is only resolvable after choosing the basis.
         for drive in spec.actuators:
             for target in drive.transmissions:
-                if isinstance(target, AffineTransmission):
+                if isinstance(target, FixedRatioTransmission):
                     for coordinate in target.coordinates:
                         self[coordinate]
         for constraint in spec.constraints:

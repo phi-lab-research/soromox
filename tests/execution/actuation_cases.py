@@ -21,7 +21,7 @@ def check_actuation(prepare: Callable, array: Callable, host: Callable) -> None:
     arm = compliant_arm()
     drive = sm.ActuatorSpec(
         "shoulder_motor",
-        transmission=sm.AffineTransmission(arm.joints[0].coordinate(), gear=-2.0),
+        transmission=sm.FixedRatioTransmission(arm.joints[0].coordinate(), gear=-2.0),
         model=sm.DirectEffort(),
     )
     run = prepare(arm.with_actuators(drive).build())
@@ -87,7 +87,7 @@ def mixed_actuators() -> sm.Model:
     hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1))
     motor = sm.ActuatorSpec(
         "motor",
-        transmission=sm.AffineTransmission(hinge.coordinate(), gear=-2.0),
+        transmission=sm.FixedRatioTransmission(hinge.coordinate(), gear=-2.0),
         model=sm.DirectEffort(),
         command_ranges=((-1.0, 1.0),),
     )
@@ -108,7 +108,7 @@ def mixed_actuators() -> sm.Model:
     brake = replace(
         motor,
         name="brake",
-        transmission=sm.AffineTransmission(hinge.coordinate(), gear=3.0),
+        transmission=sm.FixedRatioTransmission(hinge.coordinate(), gear=3.0),
         command_filter=sm.FirstOrderFilter(time_constant=0.5),
     )
     assist = replace(
@@ -203,15 +203,15 @@ def check_coordinate_transmissions(
     last = rod.strain_coordinate(component="kappa_z", cell=1, mode=1)
     bend = sm.ActuatorSpec(
         "bend",
-        transmission=sm.AffineTransmission(last, gear=-2.0, coordinate_unit="rad"),
+        transmission=sm.FixedRatioTransmission(last, gear=-2.0, coordinate_unit="rad"),
         model=sm.DirectEffort(),
     )
     coupled = sm.ActuatorSpec(
         "coupled",
-        transmission=sm.AffineTransmission(
+        transmission=sm.FixedRatioTransmission(
             coordinates=(last, hinge.coordinate(), first),
             coefficients=(0.5, -2.0, 1.5),
-            bias=0.1,
+            offset=0.1,
             coordinate_unit="m",
         ),
         model=sm.DirectEffort(),
@@ -253,7 +253,7 @@ def check_coordinate_transmissions(
 
 
 def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> None:
-    """Check virtual work for an affine gear and offset spatial chords.
+    """Check virtual work for a fixed gear ratio and offset spatial chords.
 
     Args:
         prepare: Bind the mechanism.
@@ -265,10 +265,10 @@ def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> N
         sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.3))), tree.links[-1].tip
     )
     targets = (
-        sm.AffineTransmission(
+        sm.FixedRatioTransmission(
             coordinates=tuple(j.coordinate() for j in tree.joints),
             coefficients=(2.0, -1.0),
-            bias=0.1,
+            offset=0.1,
         ),
         sm.Tendon(chord),
         sm.Pushrod(chord),

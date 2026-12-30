@@ -52,7 +52,7 @@ def eval_actuation(
             old = z[model[drive].actuator_state.start]
             rates.append((u - old) / params[model, drive, "time_constant"].item())
             u = old
-        if isinstance(target, sm.AffineTransmission):
+        if isinstance(target, sm.FixedRatioTransmission):
             for selector, coefficient in zip(
                 target.coordinates, target.coefficients, strict=True
             ):

@@ -361,7 +361,7 @@ def project_actuation_kernel(
 
 
 @wp.kernel
-def _affine_kernel(
+def _fixed_ratio_kernel(
     q: wp.array2d[Any],
     channel: int,
     position: int,
@@ -372,7 +372,7 @@ def _affine_kernel(
     matrix: wp.array3d[Any],
     coordinates: wp.array2d[Any],
 ) -> None:
-    """Accumulate one affine term for every world.
+    """Accumulate one fixed ratio or offset for every world.
 
     Args:
         q: Configuration.
@@ -759,9 +759,9 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                 outputs=[matrix, coordinates, effort, actuator_state_dot],
                 device=device,
             )
-            for channel, position, velocity, ratio in host.affine:
+            for channel, position, velocity, ratio in host.fixed_ratios:
                 submit.launch(
-                    _affine_kernel,
+                    _fixed_ratio_kernel,
                     num_worlds,
                     inputs=[
                         q,
@@ -776,16 +776,16 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                     ],
                     device=device,
                 )
-            for channel, bias in host.biases:
+            for channel, offset in host.coordinate_offsets:
                 submit.launch(
-                    _affine_kernel,
+                    _fixed_ratio_kernel,
                     num_worlds,
                     inputs=[
                         q,
                         channel,
                         -1,
                         -1,
-                        wp.float64(bias),
+                        wp.float64(offset),
                         compute_efforts,
                         effort,
                         matrix,

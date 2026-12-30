@@ -88,7 +88,7 @@ def span_outlet_checks(model: sm.Model) -> tuple:
     checks = {}
     for drive in model.spec.actuators:
         for target in drive.transmissions:
-            if isinstance(target, sm.AffineTransmission):
+            if isinstance(target, sm.FixedRatioTransmission):
                 continue
             for span in target.route.elements:
                 if isinstance(span, sm.Span) and isinstance(
@@ -278,9 +278,10 @@ class ActuationLayout:
     """Weight, distance fraction, two offsets, two slopes and direction."""
     basis: np.ndarray
     """Strain basis of shape (nodes, maximum cell width, 6)."""
-    affine: tuple[tuple[int, int, int, float], ...]
+    fixed_ratios: tuple[tuple[int, int, int, float], ...]
     """Channel, position column, velocity column and signed ratio."""
-    biases: tuple[tuple[int, float], ...]
+    coordinate_offsets: tuple[tuple[int, float], ...]
+    """Channel and constant displacement in output units."""
     chords: tuple[tuple[int, sm.Frame, sm.Frame], ...]
     scales: tuple[tuple[int, tuple | None, float], ...]
     custom_profiles: tuple[tuple[slice, tuple], ...]
@@ -313,7 +314,7 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
     num_nodes = 0
     profiles = []
     custom = custom_spans(model)
-    affine, biases, chords, scales = [], [], [], []
+    fixed_ratios, coordinate_offsets, chords, scales = [], [], [], []
     outputs = ((d, t) for d in model.spec.actuators for t in d.transmissions)
     for channel, (drive, target) in enumerate(outputs):
         is_tendon = isinstance(target, sm.ThreadlikeTransmission)
@@ -325,9 +326,9 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
         if drive.command_filter:
             channels[channel, FILTER_INDEX] = model[drive].actuator_state.start
             filters.append((model, drive, "time_constant"))
-        if isinstance(target, sm.AffineTransmission):
-            if target.bias:
-                biases.append((channel, target.bias))
+        if isinstance(target, sm.FixedRatioTransmission):
+            if target.offset:
+                coordinate_offsets.append((channel, target.offset))
             for selector, coefficient in zip(
                 target.coordinates, target.coefficients, strict=True
             ):
@@ -340,7 +341,7 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
                     )
                     gears.append((model, drive, "gear"))
                 else:
-                    affine.append(
+                    fixed_ratios.append(
                         (channel, coordinate.q.start, coordinate.v.start, coefficient)
                     )
             continue
@@ -409,8 +410,8 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
         np.concatenate(node_indices) if node_indices else np.empty((0, 6), np.int32),
         np.concatenate(nodes) if nodes else np.empty((0, 8)),
         basis,
-        tuple(affine),
-        tuple(biases),
+        tuple(fixed_ratios),
+        tuple(coordinate_offsets),
         tuple(chords),
         tuple(scales),
         tuple(profiles),
@@ -442,7 +443,7 @@ def unsupported(model: sm.Model, name: str = "state_derivative") -> str | None:
         if not measuring and not isinstance(drive.model, sm.DirectEffort):
             return f"{drive.name} requires an unsupported actuator model"
         for target in drive.transmissions:
-            if isinstance(target, sm.AffineTransmission):
+            if isinstance(target, sm.FixedRatioTransmission):
                 continue
             if not isinstance(target.route, sm.Route) or target.route.has_friction:
                 return f"{drive.name} requires an unsupported transmission"

@@ -67,7 +67,7 @@ def test_winch_guide_and_optional_bend_friction() -> None:
         smx.Chamber(route, area=2e-5)
     motor = smx.ActuatorSpec(
         "winch",
-        transmission=smx.AffineTransmission(shaft.coordinate(), gear=5.0),
+        transmission=smx.FixedRatioTransmission(shaft.coordinate(), gear=5.0),
         model=smx.DirectEffort(),
     )
     cable = smx.ElasticTendon(smx.Tendon(route), rest_length=0.62, stiffness=500.0)

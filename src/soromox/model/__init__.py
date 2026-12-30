@@ -8,8 +8,8 @@ from .actuation.actuators import ActuatorSpec
 from .actuation.filters import FirstOrderFilter
 from .actuation.passive import CoordinateImpedance, ElasticTendon
 from .actuation.transmissions import (
-    AffineTransmission,
     Chamber,
+    FixedRatioTransmission,
     Pushrod,
     Tendon,
     ThreadlikeTransmission,
@@ -62,7 +62,7 @@ __all__ = [
     "CoordinateConstraint",
     "CoordinateImpedance",
     "CoordinateSelection",
-    "AffineTransmission",
+    "FixedRatioTransmission",
     "CoordinateView",
     "CrossSection",
     "CrossSectionProfile",
