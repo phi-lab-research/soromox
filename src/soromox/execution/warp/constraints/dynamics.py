@@ -21,7 +21,7 @@ from ...queries import UnsupportedQueryError
 from ...status import OPERATION_IDS
 from .. import commands as submit
 from .. import groups
-from ..mechanics.workspace import Workspace
+from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
 from ..operands import gather
 from ..status import WarpStatus
 from .active_set import freeze_constraint_reactions_kernel
@@ -144,8 +144,20 @@ def _solve_dynamics(
         if state.runtime._cpu_pool is not None and not any(map(is_unilateral, owners))
         else None
     )
-    block = evaluate_equations(params, state, owners, world_batch=world_batch)
     initial_response = options.pop("initial_response", None)
+    runtime = state.runtime
+    if options.get("workspace") is None:
+        method = options.get("implicit_integrator")
+        options["workspace"] = (
+            allocate_step_workspace(method)
+            if method
+            else runtime_workspace(runtime, "forward_dynamics")
+        )
+    free, status = runtime.query("forward_dynamics").evaluate(params, state, **options)
+    group = options["workspace"].groups[runtime.models[0]]
+    block = evaluate_equations(
+        params, state, owners, world_batch=world_batch, dynamics_group=group
+    )
     retain_physical = (
         initial_response is not None and options.get("implicit_integrator") is None
     )
@@ -154,13 +166,14 @@ def _solve_dynamics(
         if not retain_physical and is_unilateral(owners[0])
         else None
     )
-    free, response, status = _response(
+    response = _response(
         params,
         state,
         block.jacobian,
         unilateral_gaps=gaps,
         world_batch=world_batch,
-        **options,
+        status=status,
+        dynamics_group=group,
     )
     if initial_response is not None:
         initial_response.equations = block

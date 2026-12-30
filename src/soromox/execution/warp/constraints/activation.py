@@ -522,9 +522,7 @@ def resolve_constraint_activations(
             device=runtime.device,
         )
         with submit.prepare(submit.current_tables()) as commands:
-            _, response, status = _response(
-                params, initial_state, jacobian, status=status, inertia_only=True
-            )
+            response = _response(params, initial_state, jacobian, status=status)
         submit.execute_if(required, commands)
     codes = wp.empty(worlds, dtype=int, device=runtime.device)
     activation_counts = wp.empty_like(codes)

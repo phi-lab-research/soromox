@@ -443,6 +443,31 @@ class Builder:
                     )
         return self.fixed(node, frame.local_transform)
 
+    def closure_nodes(self) -> dict[sm.Frame, int]:
+        """Extend the mass traversal with compatible moving closure frames.
+
+        Returns:
+            Pose indices for shared evaluation. World anchors have constant
+            poses and omitted moving frames use the independent evaluator.
+        """
+        nodes = {}
+        for closure in self.model.spec.closures:
+            for frame in (closure.first, closure.second):
+                if frame.owner is None or frame in nodes:
+                    continue
+                # Varying endpoints disable shared polynomial samples across
+                # the entire traversal. Keep those paths independent.
+                if isinstance(frame.coordinate, tuple) and len(frame.coordinate) > 1:
+                    continue
+                if frame.binding == sm.FrameBinding.ABSCISSA:
+                    link = self.model.link_layouts[self.model[frame.owner].index]
+                    # Clipping at a distance can introduce a new entrance to
+                    # a later cell and change the recursive elimination blocks.
+                    if link.spatial_discretization.cells > 1:
+                        continue
+                nodes[frame] = self.frame(frame)
+        return nodes
+
     def backbone(
         self, parent: int, index: int, endpoint: Any, is_absolute_abscissa: bool
     ) -> int:

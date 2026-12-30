@@ -11,6 +11,7 @@ import soromox.model as sm
 from soromox.execution.arrays import State
 from soromox.execution.constraints import EquationBlock
 from soromox.execution.warp import commands
+from soromox.execution.warp.constraints.dynamics import _solve_dynamics
 from soromox.execution.warp.constraints.independent_blocks import (
     identify_independent_blocks,
 )
@@ -132,6 +133,86 @@ def test_shared_constraint_frames(device: str) -> None:
         np.testing.assert_array_equal(
             moved.jacobian.numpy()[:, start : start + 3], moved.jacobian.numpy()[:, :3]
         )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_closure_motion_from_dynamics(device: str, solver: str) -> None:
+    """Compare all shared closure rows to independent paths on a moving fork.
+
+    Args:
+        device: Warp device alias.
+        solver: Storage format of the composed columns.
+    """
+    tree = mixed_rod_tree()
+    trunk, spacer, branch = tree.spec.links
+    plate = tree.spec.inertias[0].frame
+    offset = branch.frame(s=0.07, offset_yz=(0.002, -0.001))
+    spec = tree.spec.constrain("bridge", spacer.tip, offset, kind="weld")
+    spec = spec.constrain("plate", plate, offset, kind="point")
+    model = spec.build(
+        spatial_discretization={
+            item.link: item.spatial_discretization for item in tree.link_layouts
+        }
+    )
+    runtime = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=5,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = runtime.parameters()
+    rng = np.random.default_rng(182)
+    shape = (5, model.num_generalized_velocities)
+    state = runtime.state(params, q=runtime.import_arrays(rng.normal(size=shape)))
+    for length in (0.24, 0.23):
+        params[trunk].length.fill_(length)
+        state.v.assign(rng.normal(size=shape))
+        reference = runtime.constraint_equations(params, state).values
+        # Every moving frame must use the free solve, including the shared
+        # offset and the frame already present as an attached inertia.
+        with patch(
+            "soromox.execution.warp.mechanics.frame_response.launch_pack_operands",
+            side_effect=AssertionError("unexpected separate motion evaluation"),
+        ):
+            # Nine equations for three velocities require compliance.
+            _, status, rows, _ = _solve_dynamics(params, state, spec.closures, 1.0)
+        status.raise_if_failed()
+        for actual, expected in zip(rows, reference, strict=True):
+            np.testing.assert_allclose(
+                actual.numpy(), expected.numpy(), rtol=1e-10, atol=1e-11
+            )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_shared_motion_failure_recovery(device: str, solver: str) -> None:
+    """Keep invalid base orientations local to one world and one evaluation.
+
+    Args:
+        device: Warp device alias.
+        solver: Forward dynamics algorithm.
+    """
+    model = floating_pin()
+    runtime = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        forward_dynamics_solver=solver,
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    expected = runtime.forward_dynamics(params, state).numpy().copy()
+    initial = state.q.numpy().copy()
+    invalid = initial.copy()
+    invalid[1, :4] = 0
+    state.q.assign(invalid)
+    acceleration, status = runtime.forward_dynamics(params, state, errors="return")
+    np.testing.assert_array_equal(status.code.numpy(), [0, 1])
+    np.testing.assert_allclose(acceleration.numpy()[0], expected[0])
+    state.q.assign(initial)
+    np.testing.assert_allclose(
+        runtime.forward_dynamics(params, state).numpy(), expected
+    )
 
 
 def test_cpu_constraint_batch() -> None:

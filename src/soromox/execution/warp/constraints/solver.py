@@ -10,7 +10,7 @@ from .. import commands as submit
 from ..math.linear_algebra import factor_ldl_entry, solve_ldl
 from ..mechanics.inertia_solve import EffectiveInertiaFactors
 from ..mechanics.queries import factor_inertia
-from ..mechanics.workspace import allocate_step_workspace, runtime_workspace
+from ..mechanics.workspace import _MechanicsBuffers, runtime_workspace
 from ..status import WarpStatus
 from .active_set import _select_pivot
 
@@ -380,10 +380,10 @@ def _response(
     jacobian: wp.array,
     *,
     unilateral_gaps: wp.array | None = None,
-    inertia_only: bool = False,
+    status: WarpStatus,
+    dynamics_group: _MechanicsBuffers | None = None,
     world_batch: submit.WorldBatch | None = None,
-    **options: Any,
-) -> tuple[wp.array | None, wp.array, WarpStatus]:
+) -> wp.array:
     """Apply the selected inertia inverse to all transposed rows.
 
     Args:
@@ -391,29 +391,17 @@ def _response(
         state: State at the evaluation point.
         jacobian: Constraint Jacobian.
         unilateral_gaps: Signed gaps for a purely unilateral instantaneous solve.
-        inertia_only: Factor physical inertia for velocity projection or impulses.
+        status: Diagnostics for the current evaluation.
+        dynamics_group: Retained free solve, absent for physical inertia projection.
         world_batch: Optional ordered kernel launches for the same worlds.
-        **options: Optional load, implicit method and solve storage.
 
     Returns:
-        Optional free acceleration, response columns and diagnostics.
+        Response columns in constraint order.
     """
     runtime = state.runtime
-    model = next(iter(runtime.groups))
-    if options.get("workspace") is None:
-        method = options.get("implicit_integrator")
-        options["workspace"] = (
-            allocate_step_workspace(method)
-            if method
-            else runtime_workspace(runtime, "forward_dynamics")
-        )
-    if inertia_only:
-        free, status = None, options["status"]
-    else:
-        free, status = runtime.query("forward_dynamics").evaluate(
-            params, state, **options
-        )
-    group = options["workspace"].groups[model]
+    group = dynamics_group
+    if group is None:
+        group = runtime_workspace(runtime, "forward_dynamics").groups[runtime.models[0]]
     response = wp.empty_like(jacobian)
 
     def solve_rows() -> None:
@@ -422,7 +410,7 @@ def _response(
         Returns:
             None. Write the inverse inertia products into response.
         """
-        if inertia_only:
+        if dynamics_group is None:
             factor_inertia(group, params, state, status, world_batch)
         factors = EffectiveInertiaFactors.from_workspace(group, copy=False)
         factors.solve_generalized_loads(
@@ -453,4 +441,4 @@ def _response(
         with submit.prepare(tables) as commands:
             solve_rows()
         submit.execute_if(required, commands)
-    return free, response, status
+    return response

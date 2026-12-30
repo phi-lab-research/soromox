@@ -107,6 +107,7 @@ class DynamicsLayout:
         elastic_energy_offset: Constant contribution to elastic energy in joules.
         site_layout: Active projection rows and distributed inertia ranges.
         supports_planar_inertia: Whether the whole mechanism admits planar inertia projection.
+        closure_nodes: Moving closure frames mapped to traversal nodes.
         planar_link_offsets: Packed offsets of links with a local xy restriction.
     """
 
@@ -124,6 +125,8 @@ class DynamicsLayout:
     """Physical rows contributing to motion and material forces."""
     supports_planar_inertia: bool
     """Use the planar inertia formula for an isolated fixed planar rod."""
+    closure_nodes: dict[sm.Frame, int]
+    """Frame targets outside the mass site table."""
     planar_link_offsets: tuple[int, ...]
     """Start of each planar link block for reference strain validation."""
 
@@ -148,6 +151,7 @@ def build_dynamics_layout(
     *,
     reduce_rigid: bool = True,
     sample_polynomials: bool = False,
+    include_closures: bool = False,
     frame_rows: tuple[int, ...] | None = None,
 ) -> DynamicsLayout:
     """Map physical masses and springs to motion nodes and velocity slices.
@@ -157,6 +161,7 @@ def build_dynamics_layout(
         num_worlds: Number of instances in the group.
         reduce_rigid: Collapse fixed shape inertia on the owning base.
         sample_polynomials: Cache shared modes at fixed fractional sites.
+        include_closures: Share motion with closure equations for this evaluation.
         frame_rows: Original rows of world-dependent physical mounts.
 
     Returns:
@@ -249,6 +254,7 @@ def build_dynamics_layout(
         builder.add_field(owner, "mass")
         builder.add_field(owner, "com", 3)
         builder.add_field(owner, "inertia_com", 9)
+    closure_nodes = builder.closure_nodes() if include_closures else {}
     return DynamicsLayout(
         builder.finish(targets, sample_polynomials=sample_polynomials),
         np.asarray(mass_sites, float),
@@ -269,6 +275,7 @@ def build_dynamics_layout(
             and model.spec.root_joint.parent_xform == sm.Transform()
             and model.spec.root_joint.child_xform == sm.Transform()
         ),
+        closure_nodes,
         tuple(builder.offsets[x] for x in model.spec.links if x.strain_plane == "xy"),
     )
 

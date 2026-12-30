@@ -337,6 +337,7 @@ class _MechanicsBuffers:
         cuda_recursive_stages: Optional CUDA schedules for recursive forward dynamics.
         impedance_workspace: Reduced impedance factors for coupled recursive steps.
         dof_indices: Model columns for a compact frame query, otherwise None.
+        closure_frames: Pose nodes and optional recursive column sources by frame.
         cuda_frame_valid: Per-increment validity for a single deformable frame path.
         coupled_blocks: Whether implicit impedance changes the recursive partition.
         bound_commands: Cached execution on stable internal arrays.
@@ -370,6 +371,10 @@ class _MechanicsBuffers:
     """Impedance directions and per-world reduced solve scratch."""
     dof_indices: wp.array | None
     """Velocity column map for frame gathering and Jacobian scatter."""
+    closure_frames: dict[sm.Frame, tuple[int, wp.array | None]] = field(
+        default_factory=dict
+    )
+    """Pose node and optional (node, slot) map for each closure Jacobian."""
     cuda_frame_valid: wp.array | None = None
     """Flags for parallel frame evaluation on CUDA, indexed by increment and world."""
     coupled_blocks: bool = False
@@ -521,7 +526,11 @@ def _describe(
         if target is not None:
             raise TypeError("Unexpected frame for a dynamics query")
         description = offsets.build_dynamics_layout(
-            model, num_worlds, frame_rows=frame_rows, sample_polynomials=True
+            model,
+            num_worlds,
+            frame_rows=frame_rows,
+            sample_polynomials=True,
+            include_closures=name == "forward_dynamics",
         )
         motion_traversal = description.motion_traversal
     shape = mech.output_shape(
@@ -689,6 +698,44 @@ def allocate_step_workspace(integrator: FixedStepIntegrator) -> Workspace:
             integrator.runtime, "forward_dynamics", implicit_integrator=integrator
         )
     return runtime_workspace(integrator.runtime, "forward_dynamics")
+
+
+def _closure_frames(
+    description: offsets.DynamicsLayout,
+    schedule: BlockSchedule | None,
+    device: Any,
+) -> dict[sm.Frame, tuple[int, wp.array | None]]:
+    """Locate each frame's already composed pose and velocity columns.
+
+    Args:
+        description: Motion nodes and closure targets for this group.
+        schedule: Recursive factorization, or None for full Jacobians.
+        device: Device owning the motion buffers.
+
+    Returns:
+        Frame nodes and optional maps from model columns to compact storage.
+    """
+    if not description.closure_nodes or schedule is None:
+        return {
+            frame: (node, None) for frame, node in description.closure_nodes.items()
+        }
+    motion = description.motion_traversal
+    ranges = motion.velocity_ranges()
+    shifts = {node: shift for node, _, shift, _ in schedule.prefixes}
+    result = {}
+    for frame, target in description.closure_nodes.items():
+        columns = np.full((len(motion.strain_basis.components), 2), -1, np.int32)
+        node = target
+        # The last increment of a block contains the prefix sum of its
+        # columns. Earlier increments must not contribute a second time.
+        while node:
+            start, stop = ranges[node]
+            for index in range(start, stop):
+                if columns[index, 0] < 0:
+                    columns[index] = node, index - start + shifts.get(node, 0)
+            node = int(motion.steps[node, traversal.PARENT])
+        result[frame] = target, wp.array(columns, dtype=int, device=device)
+    return result
 
 
 def _allocate_workspace(
@@ -992,6 +1039,11 @@ def _allocate_workspace(
             None
             if motion_traversal.dof_indices is None
             else wp.array(motion_traversal.dof_indices, dtype=wp.int32, device=device),
+            closure_frames=_closure_frames(
+                description, block_schedule if recursive_forward else None, device
+            )
+            if name == "forward_dynamics"
+            else {},
             cuda_frame_valid=cuda_frame_valid,
             coupled_blocks=bool(
                 recursive_forward
