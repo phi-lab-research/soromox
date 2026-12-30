@@ -26,15 +26,17 @@ inertia matrix. A failed fixed step preserves the last accepted state in
 that world.
 
 Scalar joint limits act as stops. For `CoordinateConstraint` and
-`TransmissionConstraint`, set `relation="equal"` to hold a value,
+`TransmissionCoordinateConstraint`, set `relation="equal"` to hold a value,
 `relation="lower"` for a minimum or `relation="upper"` for a maximum.
 For a tendon with maximum length 0.2 m, use
-`TransmissionConstraint("cable", drive, target=-0.2, relation="lower")`.
+`TransmissionCoordinateConstraint("cable", drive, target=-0.2, relation="lower")`.
 The tendon coordinate is negative length. A slack cable exerts zero reaction.
-Use `ContactConstraint` for a frictionless point against a supplied plane.
-Set `normal_speed` in m/s to translate the plane along its normal.
 
-Within a step, the solver estimates contact times by interpolating relative
+Each transmission constraint compares one channel with a constant target.
+The channel can vary nonlinearly with configuration, as tendon length
+does when a rod bends.
+
+Within a step, the solver estimates impact times by interpolating relative
 velocities. It solves simultaneous impacts together. Each impulse changes
 the remaining motion and can cause or prevent another impact. The solver
 recomputes the sustained reactions after each event and
@@ -188,7 +190,7 @@ inputs intact until the recording closes.
 
 JAX and Warp differentiate the arrival times and impulses in a step.
 If two stops exchange order, even the final velocity can jump. At a tie,
-grazing contact or ambiguous release, `linearize` can report
+grazing impact or ambiguous release, `linearize` can report
 `INVALID_DERIVATIVE`. To inspect the two sides, choose a direction that
 separates the events. Here `dq` is a native array shaped like `state.q`.
 

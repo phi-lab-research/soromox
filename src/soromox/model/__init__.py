@@ -28,9 +28,8 @@ from .actuation.transmissions.routing.route import (
 )
 from .constraints import (
     Closure,
-    ContactConstraint,
     CoordinateConstraint,
-    TransmissionConstraint,
+    TransmissionCoordinateConstraint,
 )
 from .cross_sections import (
     CrossSection,
@@ -65,8 +64,7 @@ __all__ = [
     "Connection",
     "Coordinate",
     "CoordinateConstraint",
-    "ContactConstraint",
-    "TransmissionConstraint",
+    "TransmissionCoordinateConstraint",
     "CoordinateImpedance",
     "CoordinateSelection",
     "FixedRatioTransmission",

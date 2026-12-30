@@ -4,7 +4,7 @@ from collections.abc import Callable
 
 import numpy as np
 
-from ....model import ContactConstraint, CoordinateConstraint, TransmissionConstraint
+from ....model import CoordinateConstraint, TransmissionCoordinateConstraint
 from ...constraints import is_unilateral, width
 from ...runtime import ModelRuntime
 from ..actuation.expressions import transmission_coordinate
@@ -26,7 +26,6 @@ def constrained_acceleration(
     params: dict,
     q: np.ndarray,
     v: np.ndarray,
-    time: np.ndarray,
     free: np.ndarray,
     response: Callable[[np.ndarray], np.ndarray],
 ) -> np.ndarray:
@@ -38,18 +37,23 @@ def constrained_acceleration(
         params: Symbolic physical inputs.
         q: Configuration.
         v: Tangent velocity.
-        time: Current clock for moving planes.
         free: Unconstrained acceleration.
         response: Apply the inverse inertia to a load.
 
     Returns:
         Constrained acceleration at constant rank.
     """
-    gap, jac, drift = _constraint_kinematics(runtime, graph, params, q, v, time)
-    bias = graph.jvp(q, jac, tangent=configuration_rate(q, v)) @ v
-    columns = np.stack([response(row) for row in jac], axis=1)
+    gap, jacobian = _constraint_kinematics(runtime, graph, params, q, v)
+    bias = graph.jvp(q, jacobian, tangent=configuration_rate(q, v)) @ v
+    columns = np.stack([response(row) for row in jacobian], axis=1)
     return free + _correction(
-        runtime, graph, jac, columns, jac @ free + bias, gap, speed=jac @ v + drift
+        runtime,
+        graph,
+        jacobian,
+        columns,
+        jacobian @ free + bias,
+        gap,
+        speed=jacobian @ v,
     )
 
 
@@ -59,8 +63,7 @@ def _constraint_kinematics(
     params: dict,
     q: np.ndarray,
     v: np.ndarray,
-    time: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray]:
     """Record signed gaps and tangent rows at a trial state.
 
     Args:
@@ -69,10 +72,9 @@ def _constraint_kinematics(
         params: Physical fields.
         q: Trial configuration.
         v: Tangent velocity.
-        time: Current clock.
 
     Returns:
-        Signed errors, velocity Jacobian and prescribed drift.
+        Signed errors and velocity Jacobian.
     """
     model = runtime.models[0]
     gaps = []
@@ -82,22 +84,11 @@ def _constraint_kinematics(
         gaps.extend(second[:3, 3] - first[:3, 3])
         if closure.kind == "weld":
             gaps.extend(so3.log(first[:3, :3].T @ second[:3, :3]))
-    drift = [0.0] * len(gaps)
     for entry in runtime.constraint_owners[model]:
         if not hasattr(entry, "relation"):
             continue
         sign = -1 if entry.relation == "upper" else 1
-        drift.append(
-            -entry.normal_speed if isinstance(entry, ContactConstraint) else 0.0
-        )
-        if isinstance(entry, ContactConstraint):
-            point = attachment_pose(runtime, graph, params, q, entry.frame)[:3, 3]
-            gaps.append(
-                np.asarray(entry.normal) @ point
-                - entry.offset
-                - entry.normal_speed * time[0]
-            )
-        elif isinstance(entry, TransmissionConstraint):
+        if isinstance(entry, TransmissionCoordinateConstraint):
             gaps.append(
                 transmission_coordinate(
                     runtime, graph, params, q, entry.actuator, entry.channel
@@ -108,23 +99,23 @@ def _constraint_kinematics(
             gaps.append(q[model[entry.coordinate].q.start] - entry.target)
         gaps[-1] *= sign
     position = np.array(gaps, object)
-    jac = np.stack(
+    jacobian = np.stack(
         [
             graph.jvp(q, position, tangent=configuration_rate(q, unit))
             for unit in np.eye(len(v))
         ],
         axis=1,
     )
-    return position, jac, np.asarray(drift)
+    return position, jacobian
 
 
 def project_trial(
     runtime: ModelRuntime,
     graph: ExpressionGraph,
     params: dict,
-    current: tuple[np.ndarray, ...],
+    trial_state: tuple[np.ndarray, ...],
     response: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray],
-    initial: tuple[np.ndarray, ...] | None = None,
+    initial_state: tuple[np.ndarray, ...] | None = None,
     *,
     max_iterations: int,
     tolerance: float | None,
@@ -136,9 +127,9 @@ def project_trial(
         runtime: Runtime of the model group.
         graph: Shared scalar expressions.
         params: Physical fields.
-        current: Time, configuration, velocity and actuator state.
+        trial_state: Time, configuration, velocity and actuator state.
         response: Apply the inertia inverse at a corrected pose.
-        initial: Interval start when projecting a final proposal.
+        initial_state: Interval start when projecting a final proposal.
         max_iterations: Position correction budget.
         tolerance: Optional absolute position tolerance.
         num_impacts: Most distinct impact times observed in any world.
@@ -146,18 +137,20 @@ def project_trial(
     Returns:
         Feasible symbolic state.
     """
-    time, q, v, z = current
+    time, q, v, z = trial_state
     owners = runtime.constraint_owners[runtime.models[0]]
     if len(v) == 1 and all(isinstance(x, CoordinateConstraint) for x in owners):
-        return _interval(
+        return _project_interval(
             graph,
             owners,
-            current,
-            initial,
+            trial_state,
+            initial_state,
             1e-11 if runtime.dtype == "float64" else 3e-5,
         )
-    if initial is not None and is_unilateral(owners[-1]):
-        q, v = _impact(runtime, graph, params, current, initial, response, num_impacts)
+    if initial_state is not None and is_unilateral(owners[-1]):
+        q, v = _resolve_impacts(
+            runtime, graph, params, trial_state, initial_state, response, num_impacts
+        )
     threshold = tolerance or (1e-11 if runtime.dtype == "float64" else 3e-5)
     bilateral = sum(width(x) for x in owners if not is_unilateral(x))
     for index in range(
@@ -165,12 +158,12 @@ def project_trial(
         if all(isinstance(row, CoordinateConstraint) for row in owners)
         else max_iterations
     ):
-        gap, jac, _ = _constraint_kinematics(runtime, graph, params, q, v, time)
+        gap, jacobian = _constraint_kinematics(runtime, graph, params, q, v)
         delta = _correction(
             runtime,
             graph,
-            jac,
-            jac.T,
+            jacobian,
+            jacobian.T,
             gap,
             gap,
             position=True,
@@ -185,21 +178,23 @@ def project_trial(
                     closed *= 1.0 - step(value - threshold)
             delta = delta * (1.0 - closed)
         q = retract_configuration(q, delta, 1.0)
-    gap, jac, drift = _constraint_kinematics(runtime, graph, params, q, v, time)
+    gap, jacobian = _constraint_kinematics(runtime, graph, params, q, v)
     columns = (
-        jac.T if len(v) == 1 else np.stack([response(q, v, row) for row in jac], axis=1)
+        jacobian.T
+        if len(v) == 1
+        else np.stack([response(q, v, row) for row in jacobian], axis=1)
     )
     return (
         time,
         q,
-        v + _correction(runtime, graph, jac, columns, jac @ v + drift, gap),
+        v + _correction(runtime, graph, jacobian, columns, jacobian @ v, gap),
         z,
     )
 
 
 def _multipliers(
     runtime: ModelRuntime,
-    jac: np.ndarray,
+    jacobian: np.ndarray,
     columns: np.ndarray,
     residual: np.ndarray,
     *,
@@ -209,7 +204,7 @@ def _multipliers(
 
     Args:
         runtime: Runtime defining the rank tolerance.
-        jac: Tangent rows.
+        jacobian: Tangent rows.
         columns: Responses to transposed rows.
         residual: Uncorrected errors.
         position: Fit redundant linearized position rows before back substitution.
@@ -217,7 +212,7 @@ def _multipliers(
     Returns:
         Multipliers with dependent rows set to zero.
     """
-    system = jac @ columns
+    system = jacobian @ columns
     tolerance = 1.0e-11 if runtime.dtype == "float64" else 3.0e-5
     threshold = system.diagonal().copy() * tolerance
     rhs = -residual
@@ -249,7 +244,7 @@ def _multipliers(
 def _correction(
     runtime: ModelRuntime,
     graph: ExpressionGraph,
-    jac: np.ndarray,
+    jacobian: np.ndarray,
     columns: np.ndarray,
     residual: np.ndarray,
     gap: np.ndarray,
@@ -263,7 +258,7 @@ def _correction(
     Args:
         runtime: Local runtime.
         graph: Recording for switch diagnostics.
-        jac: Tangent rows.
+        jacobian: Tangent rows.
         columns: Inertia response or the transpose of the position Jacobian.
         residual: Uncorrected errors.
         gap: Signed gaps or impact eligibility.
@@ -277,7 +272,7 @@ def _correction(
     owners = runtime.constraint_owners[runtime.models[0]]
     if not is_unilateral(owners[-1]):
         return columns @ _multipliers(
-            runtime, jac, columns, residual, position=position
+            runtime, jacobian, columns, residual, position=position
         )
     tol = 1e-11 if runtime.dtype == "float64" else 3e-5
     bilateral = sum(width(x) for x in owners if not is_unilateral(x))
@@ -290,13 +285,13 @@ def _correction(
     for iteration in range(2 * (count - bilateral) + 2):
         reaction = _multipliers(
             runtime,
-            jac * active[:, None],
+            jacobian * active[:, None],
             columns * active,
             residual * active,
             position=position,
         )
         delta = columns @ reaction
-        slack = residual + jac @ delta
+        slack = residual + jacobian @ delta
         if iteration == 2 * (count - bilateral) + 1:
             break
         largest = (
@@ -335,7 +330,7 @@ def _grazing(
         tolerance: Relative tolerance for cancellation at a double root.
 
     Returns:
-        One if the closing speed vanishes at contact, zero otherwise.
+        One if the closing speed vanishes at impact, zero otherwise.
     """
     disc = speed * speed - 2.0 * change * gap
     threshold = tolerance * speed * speed
@@ -375,11 +370,11 @@ def _arrival(
     return valid * closing * (1.0 - step(time - dt)), time
 
 
-def _interval(
+def _project_interval(
     graph: ExpressionGraph,
     owners: tuple,
-    current: tuple[np.ndarray, ...],
-    initial: tuple[np.ndarray, ...] | None,
+    trial_state: tuple[np.ndarray, ...],
+    initial_state: tuple[np.ndarray, ...] | None,
     tol: float,
 ) -> tuple[np.ndarray, ...]:
     """Differentiate the scalar interval projection and interior release.
@@ -387,25 +382,32 @@ def _interval(
     Args:
         graph: Scalar recording.
         owners: Coordinate targets and bounds.
-        current: Trial state.
-        initial: Initial state for an endpoint proposal.
+        trial_state: Trial state.
+        initial_state: Initial state for an endpoint proposal.
         tol: Relative tolerance for singular roots.
 
     Returns:
         Projected symbolic trial state.
     """
-    time, q, v, z = current
-    lower = max((x.target for x in owners if x.relation != "upper"), default=-np.inf)
-    upper = min((x.target for x in owners if x.relation != "lower"), default=np.inf)
+    time, q, v, z = trial_state
+    lower_coordinate_limit = max(
+        (x.target for x in owners if x.relation != "upper"), default=-np.inf
+    )
+    upper_coordinate_limit = min(
+        (x.target for x in owners if x.relation != "lower"), default=np.inf
+    )
     position, rate = q[0], v[0]
-    for sign, bound in ((1.0, lower), (-1.0, upper)):
+    for sign, bound in ((1.0, lower_coordinate_limit), (-1.0, upper_coordinate_limit)):
         if not np.isfinite(bound):
             continue
-        if initial is not None and lower < upper:
-            dt = time[0] - initial[0][0]
-            speed = sign * initial[2][0]
+        if (
+            initial_state is not None
+            and lower_coordinate_limit < upper_coordinate_limit
+        ):
+            dt = time[0] - initial_state[0][0]
+            speed = sign * initial_state[2][0]
             change = (sign * v[0] - speed) / dt
-            gap = sign * (initial[1][0] - bound)
+            gap = sign * (initial_state[1][0] - bound)
             graph.invalid_derivative += _grazing(gap, speed, change, dt, tol)
             hit, arrival = _arrival(gap, speed, change, dt)
             hit *= step(-speed)
@@ -420,12 +422,12 @@ def _interval(
     return time, np.array([position], object), np.array([rate], object), z
 
 
-def _impact(
+def _resolve_impacts(
     runtime: ModelRuntime,
     graph: ExpressionGraph,
     params: dict,
-    current: tuple[np.ndarray, ...],
-    initial: tuple[np.ndarray, ...],
+    trial_state: tuple[np.ndarray, ...],
+    initial_state: tuple[np.ndarray, ...],
     response: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray],
     num_impacts: int,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -435,32 +437,32 @@ def _impact(
         runtime: Homogeneous runtime.
         graph: Operation recording.
         params: Mechanical parameters.
-        current: Proposed endpoint.
-        initial: Projected start state.
+        trial_state: Proposed endpoint.
+        initial_state: Projected start state.
         response: Apply the inverse initial inertia.
         num_impacts: Maximum number of simultaneous groups in the batch.
 
     Returns:
         Corrected endpoint coordinates and velocities.
     """
-    t0, q0, v0, _ = initial
-    time, q, v, _ = current
+    t0, q0, v0, _ = initial_state
+    time, q, v, _ = trial_state
     dt = time[0] - t0[0]
     owners = runtime.constraint_owners[runtime.models[0]]
     bilateral = sum(width(x) for x in owners if not is_unilateral(x))
     tol = 1.0e-11 if runtime.dtype == "float64" else 3.0e-5
-    gap, jac, drift = _constraint_kinematics(runtime, graph, params, q0, v0, t0)
-    _, end_jac, _ = _constraint_kinematics(runtime, graph, params, q, v, time)
-    start = jac @ v0 + drift
-    end = end_jac @ v + drift
-    columns = np.stack([response(q0, v0, row) for row in jac], axis=1)
+    gap, jacobian = _constraint_kinematics(runtime, graph, params, q0, v0)
+    _, end_jacobian = _constraint_kinematics(runtime, graph, params, q, v)
+    start = jacobian @ v0
+    end = end_jacobian @ v
+    columns = np.stack([response(q0, v0, row) for row in jacobian], axis=1)
     free_acceleration = (end - start) / dt
     change = free_acceleration
     previous = np.zeros(len(v), object)
     remaining = dt
     displacement = (v0 + v) * (0.5 * dt)
     impacted = 0.0
-    # Inspect the final free interval for a grazing contact as well.
+    # Inspect the final free interval for a grazing impact as well.
     for event in range(num_impacts + 1):
         first = remaining
         hit = 0.0
@@ -498,17 +500,17 @@ def _impact(
             mask[i] = 1.0 - eligible
             residual[i] = eligible * speed[i]
         graph.invalid_derivative += step(simultaneous - 1.0)
-        jump = _correction(runtime, graph, jac, columns, residual, mask)
-        start = speed + jac @ jump
+        jump = _correction(runtime, graph, jacobian, columns, residual, mask)
+        start = speed + jacobian @ jump
         for i in range(bilateral, len(gap)):
             resting = (1.0 - mask[i]) * (1.0 - step(start[i] - tol)) * step(remaining)
             mask[i] = 1.0 - resting
             residual[i] = resting * free_acceleration[i]
-        sustained = _correction(runtime, graph, jac, columns, residual, mask)
+        sustained = _correction(runtime, graph, jacobian, columns, residual, mask)
         increment = (sustained - previous) * remaining
         displacement += (jump + 0.5 * increment) * remaining
         v = v + jump + increment
-        change = free_acceleration + jac @ sustained
+        change = free_acceleration + jacobian @ sustained
         previous = sustained
     corrected = retract_configuration(q0, displacement, 1.0)
     return q + (corrected - q) * impacted, v

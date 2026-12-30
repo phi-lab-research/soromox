@@ -1,7 +1,7 @@
-"""Frame closures, coordinate constraints and frictionless contacts."""
+"""Frame closures and constraints on generalized and transmission coordinates."""
 
 from dataclasses import dataclass, field
-from math import hypot, isfinite
+from math import isfinite
 from typing import Literal
 
 from .actuation.actuators import ActuatorSpec
@@ -71,13 +71,16 @@ class CoordinateConstraint:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class TransmissionConstraint:
-    """Prescribe or bound a signed transmission displacement.
+class TransmissionCoordinateConstraint:
+    """Prescribe or bound one transmission coordinate against a constant target.
+
+    The residual is affine in the selected channel value. The value itself
+    can depend nonlinearly on configuration, as with a routed tendon.
 
     Args:
         name: Unique label.
         actuator: Owner of the transmission.
-        target: Signed displacement or volume. A tendon uses negative length.
+        target: Constant in the channel’s units. A tendon uses negative length.
         channel: Local index in the actuator's effort order.
         relation: Equality, lower bound or upper bound.
     """
@@ -101,38 +104,4 @@ class TransmissionConstraint:
             raise ValueError("Invalid effort channel")
 
 
-@dataclass(frozen=True, slots=True, eq=False)
-class ContactConstraint:
-    """Supply frictionless contact between a material point and a world plane.
-
-    Args:
-        name: Unique label.
-        frame: Point on the mechanism.
-        normal: World direction toward free space, normalized on construction.
-        offset: Signed distance from the world origin at time zero in metres.
-        normal_speed: Constant speed along the normalized normal in m/s.
-    """
-
-    name: str
-    frame: Frame
-    normal: tuple[float, float, float]
-    offset: float = 0.0
-    normal_speed: float = 0.0
-    relation = "lower"
-
-    def __post_init__(self) -> None:
-        """Validate the attachment and normalize the plane normal."""
-        self.frame._validate_attachment()
-        magnitude = hypot(*self.normal)
-        if (
-            len(self.normal) != 3
-            or magnitude == 0
-            or not isfinite(magnitude)
-            or not isfinite(self.offset)
-            or not isfinite(self.normal_speed)
-        ):
-            raise ValueError("Expected a finite plane and nonzero normal")
-        object.__setattr__(self, "normal", tuple(x / magnitude for x in self.normal))
-
-
-Constraint = CoordinateConstraint | TransmissionConstraint | ContactConstraint
+Constraint = CoordinateConstraint | TransmissionCoordinateConstraint

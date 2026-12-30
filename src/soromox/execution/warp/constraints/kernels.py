@@ -18,7 +18,7 @@ def coordinate_kernel(
     target: wp.float64,
     row: int,
     gap: wp.array2d[wp.float64],
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
 ) -> None:
     """Write one scalar row for each world.
 
@@ -31,14 +31,14 @@ def coordinate_kernel(
         target: Prescribed position.
         row: Equation offset.
         gap: Position errors.
-        jac: Tangent columns.
+        jacobian: Tangent columns.
 
     Returns:
         None. Write device outputs in place.
     """
     w = first_world + wp.tid()
     gap[w, row] = wp.float64(sign) * (wp.float64(q[w, position]) - target)
-    jac[w, row, velocity] = wp.float64(sign)
+    jacobian[w, row, velocity] = wp.float64(sign)
 
 
 @wp.kernel(enable_backward=False)
@@ -56,7 +56,7 @@ def closure_kernel(
     weld: bool,
     row: int,
     gap: wp.array2d[wp.float64],
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
 ) -> None:
     """Assemble world translation and first frame rotation equations.
 
@@ -74,7 +74,7 @@ def closure_kernel(
         weld: Include rotation rows.
         row: Equation offset.
         gap: Position errors.
-        jac: Tangent columns.
+        jacobian: Tangent columns.
 
     Returns:
         None. Write device outputs in place.
@@ -85,8 +85,8 @@ def closure_kernel(
     for i in range(3):
         bias[w, row + i] = bb[w, i + 3] - ba[w, i + 3]
         gap[w, row + i] = wp.float64(second[w, i, 3]) - wp.float64(first[w, i, 3])
-        for k in range(jac.shape[2]):
-            jac[w, row + i, k] = wp.float64(right[w, 3 + i, k]) - wp.float64(
+        for k in range(jacobian.shape[2]):
+            jacobian[w, row + i, k] = wp.float64(right[w, 3 + i, k]) - wp.float64(
                 left[w, 3 + i, k]
             )
         for j in range(3):
@@ -135,7 +135,7 @@ def closure_kernel(
         for i in range(3):
             gap[w, row + 3 + i] = vector[i]
             bias[w, row + 3 + i] = rotation_bias[i]
-        for k in range(jac.shape[2]):
+        for k in range(jacobian.shape[2]):
             omega = wp.vec3d()
             for i in range(3):
                 omega[i] = wp.float64(right[w, i, k]) - wp.float64(left[w, i, k])
@@ -145,21 +145,21 @@ def closure_kernel(
                 omega - wp.float64(0.5) * cross + coefficient * wp.cross(vector, cross)
             )
             for i in range(3):
-                jac[w, row + 3 + i, k] = column[i]
+                jacobian[w, row + 3 + i, k] = column[i]
 
 
 @wp.kernel(enable_backward=False)
 def rates_kernel(
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
     v: wp.array2d[Any],
     rate: wp.array2d[wp.float64],
 ) -> None:
     """Apply tangent rows to the velocity.
 
     Args:
-        jac: Tangent rows.
+        jacobian: Tangent rows.
         v: Velocity.
-        rate: Prescribed gap rates updated with mechanical motion.
+        rate: Output gap rates.
 
     Returns:
         None. Write device outputs in place.
@@ -167,14 +167,14 @@ def rates_kernel(
     w, i = wp.tid()
     u = wp.float64(0.0)
     for j in range(v.shape[1]):
-        u += jac[w, i, j] * wp.float64(v[w, j])
-    rate[w, i] += u
+        u += jacobian[w, i, j] * wp.float64(v[w, j])
+    rate[w, i] = u
 
 
 @wp.func
 def _factor_response(
     w: int,
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
     response: wp.array3d[wp.float64],
     active: wp.array2d[int],
     regularization: wp.float64,
@@ -185,7 +185,7 @@ def _factor_response(
 
     Args:
         w: World index.
-        jac: Physical tangent rows.
+        jacobian: Physical tangent rows.
         response: Mechanical response columns.
         active: Binding rows for each world.
         regularization: Diagonal compliance.
@@ -197,12 +197,12 @@ def _factor_response(
     """
     rank = int(0)
     zero = wp.float64(0.0)
-    n = jac.shape[2]
-    for i in range(jac.shape[1]):
+    n = jacobian.shape[2]
+    for i in range(jacobian.shape[1]):
         for j in range(i + 1):
             value = wp.float64(0.0)
             for k in range(n):
-                value += jac[w, i, k] * response[w, j, k]
+                value += jacobian[w, i, k] * response[w, j, k]
             if active[w, i] == 0 or active[w, j] == 0:
                 value = wp.float64(0.0)
             initial = value
@@ -275,7 +275,7 @@ def _fit_position_rows(
 @wp.func
 def _solve_world(
     w: int,
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
     response: wp.array3d[wp.float64],
     free: wp.array2d[Any],
     error: wp.array2d[wp.float64],
@@ -299,7 +299,7 @@ def _solve_world(
 
     Args:
         w: World index.
-        jac: Constraint Jacobian.
+        jacobian: Constraint Jacobian.
         response: Transposed response columns.
         free: Free acceleration or velocity.
         error: Acceleration bias or position residual.
@@ -322,8 +322,8 @@ def _solve_world(
     Returns:
         None. Write device outputs in place.
     """
-    count = jac.shape[1]
-    n = jac.shape[2]
+    count = jacobian.shape[1]
+    n = jacobian.shape[2]
     zero = wp.float64(0.0)
     for i in range(count):
         active[w, i] = int(i < bilateral)
@@ -346,15 +346,15 @@ def _solve_world(
         rank[w] = 0
         codes[w] = 0
         for i in range(count):
-            residual = error[w, i]
+            residual = wp.float64(0.0) if mode == 2 else error[w, i]
             if mode != 1:
                 for k in range(n):
-                    residual += jac[w, i, k] * wp.float64(free[w, k])
+                    residual += jacobian[w, i, k] * wp.float64(free[w, k])
             if active[w, i] == 0:
                 residual = wp.float64(0.0)
             reaction[w, i] = -residual
         rank[w] = _factor_response(
-            w, jac, response, active, regularization, tolerance, system
+            w, jacobian, response, active, regularization, tolerance, system
         )
         if mode == 1 and rank[w] < count:
             _fit_position_rows(w, system, reaction)
@@ -379,14 +379,14 @@ def _solve_world(
             if eligible:
                 violation = -reaction[w, i]
                 if active[w, i] == 0:
-                    violation = -error[w, i]
+                    violation = wp.float64(0.0) if mode == 2 else -error[w, i]
                     for k in range(n):
                         component = wp.float64(0.0)
                         if mode != 1:
                             component += wp.float64(free[w, k])
                         for j in range(count):
                             component += response[w, j, k] * reaction[w, j]
-                        violation -= jac[w, i, k] * component
+                        violation -= jacobian[w, i, k] * component
                 if violation > largest:
                     largest = violation
                     pivot = i
@@ -397,7 +397,9 @@ def _solve_world(
     if regularization > zero:
         # Compliance can make duplicate rows invertible. Report the rank
         # of the physical equations using the now disposable factor storage.
-        rank[w] = _factor_response(w, jac, response, active, zero, tolerance, system)
+        rank[w] = _factor_response(
+            w, jacobian, response, active, zero, tolerance, system
+        )
     rows = int(0)
     for i in range(count):
         rows += active[w, i]
@@ -409,12 +411,13 @@ def _solve_world(
         applied = wp.float64(0.0)
         for i in range(count):
             corrected += response[w, i, k] * reaction[w, i]
-            applied += jac[w, i, k] * reaction[w, i]
+            applied += jacobian[w, i, k] * reaction[w, i]
         out[w, k] = type(free[w, k])(corrected)
         force[w, k] = applied
     for i in range(count):
         check = regularization * reaction[w, i]
-        check += error[w, i]
+        if mode != 2:
+            check += error[w, i]
         if mode == 2 and (
             not wp.isfinite(position[w, i])
             or position[w, i] < -position_tolerance
@@ -425,7 +428,7 @@ def _solve_world(
             continue
         scale = wp.float64(1.0) + wp.abs(check)
         for k in range(n):
-            entry = jac[w, i, k] * wp.float64(out[w, k])
+            entry = jacobian[w, i, k] * wp.float64(out[w, k])
             scale += wp.abs(entry)
             check += entry
         if not wp.isfinite(check) or wp.abs(check) > tolerance * scale:
@@ -435,7 +438,7 @@ def _solve_world(
 @wp.kernel(enable_backward=False)
 def solve_kernel(
     first_world: int,
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
     response: wp.array3d[wp.float64],
     free: wp.array2d[Any],
     error: wp.array2d[wp.float64],
@@ -459,7 +462,7 @@ def solve_kernel(
 
     Args:
         first_world: First row assigned to this launch.
-        jac: Constraint Jacobian.
+        jacobian: Constraint Jacobian.
         response: Transposed response columns.
         free: Free acceleration or velocity.
         error: Acceleration bias or position residual.
@@ -484,7 +487,7 @@ def solve_kernel(
     """
     _solve_world(
         first_world + wp.tid(),
-        jac,
+        jacobian,
         response,
         free,
         error,
@@ -518,7 +521,7 @@ def transmission_kernel(
     sign: int,
     row: int,
     gap: wp.array2d[wp.float64],
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
 ) -> None:
     """Insert one transmission coordinate in signed gap convention.
 
@@ -533,7 +536,7 @@ def transmission_kernel(
         sign: Orientation of the bound.
         row: Equation index.
         gap: Position errors.
-        jac: Tangent columns.
+        jacobian: Tangent columns.
 
     Returns:
         None. Write the selected row.
@@ -543,54 +546,7 @@ def transmission_kernel(
         bias[w, row] = wp.float64(sign) * acceleration_bias[w, index]
     gap[w, row] = wp.float64(sign) * (wp.float64(values[w, index]) - target)
     for j in range(matrix.shape[1]):
-        jac[w, row, j] = wp.float64(sign) * wp.float64(matrix[w, j, index])
-
-
-@wp.kernel(enable_backward=False)
-def contact_kernel(
-    first_world: int,
-    pose: wp.array3d[Any],
-    columns: wp.array3d[Any],
-    acceleration: wp.array2d[wp.float64],
-    bias: wp.array2d[wp.float64],
-    normal: wp.vec3d,
-    offset: wp.float64,
-    time: wp.array2d[Any],
-    normal_speed: wp.float64,
-    drift: wp.array2d[wp.float64],
-    row: int,
-    gap: wp.array2d[wp.float64],
-    jac: wp.array3d[wp.float64],
-) -> None:
-    """Project the point velocity onto a supplied plane normal.
-
-    Args:
-        first_world: First row assigned to this launch.
-        pose: Point frame pose.
-        columns: Frame Jacobian.
-        acceleration: Point frame convective acceleration.
-        bias: Acceleration bias per constraint.
-        normal: Outward world normal.
-        offset: Plane offset at time zero.
-        time: Current time of each world.
-        normal_speed: Speed along the plane normal.
-        drift: Prescribed contribution to the gap rate.
-        row: Equation index.
-        gap: Signed distances.
-        jac: Normal velocity columns.
-
-    Returns:
-        None. Write the contact equation.
-    """
-    w = first_world + wp.tid()
-    distance = -offset - normal_speed * wp.float64(time[w, 0])
-    drift[w, row] = -normal_speed
-    for i in range(3):
-        bias[w, row] += normal[i] * acceleration[w, i + 3]
-        distance += normal[i] * wp.float64(pose[w, i, 3])
-        for j in range(jac.shape[2]):
-            jac[w, row, j] += normal[i] * wp.float64(columns[w, 3 + i, j])
-    gap[w, row] = distance
+        jacobian[w, row, j] = wp.float64(sign) * wp.float64(matrix[w, j, index])
 
 
 @wp.kernel
@@ -624,8 +580,8 @@ def project_interval_kernel(
     q0: wp.array2d[Any],
     v0: wp.array2d[Any],
     time0: wp.array2d[Any],
-    lower: wp.float64,
-    upper: wp.float64,
+    lower_coordinate_limit: wp.float64,
+    upper_coordinate_limit: wp.float64,
     out_q: wp.array2d[Any],
     out_v: wp.array2d[Any],
     codes: wp.array[int],
@@ -639,8 +595,8 @@ def project_interval_kernel(
         q0: Accepted configuration.
         v0: Accepted velocity.
         time0: Start time, equal to trial time for a stage.
-        lower: Minimum admissible coordinate.
-        upper: Maximum admissible coordinate.
+        lower_coordinate_limit: Minimum admissible coordinate.
+        upper_coordinate_limit: Maximum admissible coordinate.
         out_q: Projected configuration.
         out_v: Projected velocity.
         codes: Per world diagnostics.
@@ -654,9 +610,17 @@ def project_interval_kernel(
     start = wp.float64(q0[w, 0])
     rate = wp.float64(v0[w, 0])
     dt = wp.float64(time[w, 0] - time0[w, 0])
-    if dt > wp.float64(0.0) and rate != wp.float64(0.0) and lower < upper:
+    if (
+        dt > wp.float64(0.0)
+        and rate != wp.float64(0.0)
+        and lower_coordinate_limit < upper_coordinate_limit
+    ):
         sign = wp.where(rate > wp.float64(0.0), wp.float64(1.0), wp.float64(-1.0))
-        gap = wp.where(rate > wp.float64(0.0), upper - start, start - lower)
+        gap = wp.where(
+            rate > wp.float64(0.0),
+            upper_coordinate_limit - start,
+            start - lower_coordinate_limit,
+        )
         acceleration = sign * (rate - velocity) / dt
         if wp.isfinite(gap):
             discriminant = rate * rate - wp.float64(2.0) * acceleration * gap
@@ -669,14 +633,20 @@ def project_interval_kernel(
                     position = (
                         start + sign * gap + wp.float64(0.5) * velocity * (dt - arrival)
                     )
-    if (position <= lower and velocity < wp.float64(0.0)) or (
-        position >= upper and velocity > wp.float64(0.0)
+    if (position <= lower_coordinate_limit and velocity < wp.float64(0.0)) or (
+        position >= upper_coordinate_limit and velocity > wp.float64(0.0)
     ):
         velocity = wp.float64(0.0)
-    out_q[w, 0] = type(q[w, 0])(wp.clamp(position, lower, upper))
+    out_q[w, 0] = type(q[w, 0])(
+        wp.clamp(position, lower_coordinate_limit, upper_coordinate_limit)
+    )
     out_v[w, 0] = type(v[w, 0])(velocity)
     codes[w] = wp.where(
-        lower <= upper and wp.isfinite(q[w, 0]) and wp.isfinite(v[w, 0]), 0, 3
+        lower_coordinate_limit <= upper_coordinate_limit
+        and wp.isfinite(q[w, 0])
+        and wp.isfinite(v[w, 0]),
+        0,
+        3,
     )
 
 
@@ -689,7 +659,7 @@ def freeze_reactions_kernel(
     reaction: wp.array2d[wp.float64],
     bilateral: int,
     tolerance: wp.float64,
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
     response: wp.array3d[wp.float64],
     codes: wp.array[int],
 ) -> None:
@@ -703,7 +673,7 @@ def freeze_reactions_kernel(
         reaction: Primal multipliers.
         bilateral: Number of permanent rows.
         tolerance: Active set tolerance.
-        jac: Private tangent matrix.
+        jacobian: Private tangent matrix.
         response: Private inverse inertia responses.
         codes: Derivative diagnostics.
 
@@ -716,12 +686,12 @@ def freeze_reactions_kernel(
         if reaction[w, i] <= tolerance:
             if gap[w, i] <= tolerance and speed[w, i] <= tolerance:
                 slack = bias[w, i]
-                for j in range(jac.shape[2]):
-                    slack += jac[w, i, j] * wp.float64(acceleration[w, j])
+                for j in range(jacobian.shape[2]):
+                    slack += jacobian[w, i, j] * wp.float64(acceleration[w, j])
                 if slack <= tolerance:
                     codes[w] = 5
-            for j in range(jac.shape[2]):
-                jac[w, i, j] = wp.float64(0.0)
+            for j in range(jacobian.shape[2]):
+                jacobian[w, i, j] = wp.float64(0.0)
                 response[w, i, j] = wp.float64(0.0)
 
 
@@ -764,7 +734,7 @@ def resolve_impacts_kernel(
     end_speed: wp.array2d[wp.float64],
     free_acceleration: wp.array2d[wp.float64],
     sustained_acceleration: wp.array2d[wp.float64],
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
     response: wp.array3d[wp.float64],
     bilateral: int,
     tolerance: wp.float64,
@@ -795,7 +765,7 @@ def resolve_impacts_kernel(
         end_speed: Endpoint speeds converted to relative accelerations.
         free_acceleration: Interpolated row accelerations before new events.
         sustained_acceleration: Previous reaction contribution in generalized coordinates.
-        jac: Initial constraint directions.
+        jacobian: Initial constraint directions.
         response: Inverse inertia applied to each row.
         bilateral: Number of permanent rows.
         tolerance: Gap tolerance for coincident events.
@@ -822,7 +792,7 @@ def resolve_impacts_kernel(
     half = wp.float64(0.5)
     dt = wp.float64(time1[w, 0] - time0[w, 0])
     rows = gap.shape[1]
-    dofs = jac.shape[2]
+    dofs = jacobian.shape[2]
     impact_counts[w] = 0
     codes[w] = 0
     for k in range(dofs):
@@ -861,7 +831,7 @@ def resolve_impacts_kernel(
                     incident[w, i] = speed[w, i]
         _solve_world(
             w,
-            jac,
+            jacobian,
             response,
             zero_load,
             incident,
@@ -897,7 +867,7 @@ def resolve_impacts_kernel(
         impact_counts[w] += 1
         for i in range(bilateral, rows):
             for k in range(dofs):
-                speed[w, i] += jac[w, i, k] * wp.float64(jump[w, k])
+                speed[w, i] += jacobian[w, i, k] * wp.float64(jump[w, k])
         if remaining <= zero:
             break
         # Keep only binding stops after the impulse. Reuse the response and
@@ -911,7 +881,7 @@ def resolve_impacts_kernel(
                 mask[w, i] = wp.float64(1.0)
         _solve_world(
             w,
-            jac,
+            jacobian,
             response,
             zero_load,
             incident,
@@ -943,21 +913,21 @@ def resolve_impacts_kernel(
         for i in range(bilateral, rows):
             end_speed[w, i] = free_acceleration[w, i]
             for k in range(dofs):
-                end_speed[w, i] += jac[w, i, k] * sustained_acceleration[w, k]
+                end_speed[w, i] += jacobian[w, i, k] * sustained_acceleration[w, k]
 
 
 @wp.kernel
 def impact_base_kernel(
-    initial: wp.array2d[Any],
-    trial: wp.array2d[Any],
+    initial_q: wp.array2d[Any],
+    trial_q: wp.array2d[Any],
     impact_counts: wp.array[int],
     base: wp.array2d[Any],
 ) -> None:
     """Select the configuration for tangent retraction.
 
     Args:
-        initial: Accepted configuration.
-        trial: Proposed configuration for worlds without impacts.
+        initial_q: Accepted configuration.
+        trial_q: Proposed configuration for worlds without impacts.
         impact_counts: Number of distinct impact times per world.
         base: Retraction origins.
 
@@ -965,4 +935,4 @@ def impact_base_kernel(
         None. Write the starting pose for each world.
     """
     w, j = wp.tid()
-    base[w, j] = wp.where(impact_counts[w] != 0, initial[w, j], trial[w, j])
+    base[w, j] = wp.where(impact_counts[w] != 0, initial_q[w, j], trial_q[w, j])

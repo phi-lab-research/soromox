@@ -232,8 +232,10 @@ def check_constrained_steps(prepare: Callable, array: Callable, host: Callable) 
                 )
 
     for condition in (
-        sm.ContactConstraint("plane", spec.root.tip, (0.0, -1.0, 0.0)),
-        sm.TransmissionConstraint("stop", spec.actuators[0], 0.0, relation="upper"),
+        stop,
+        sm.TransmissionCoordinateConstraint(
+            "stop", spec.actuators[0], 0.0, relation="upper"
+        ),
     ):
         runtime = prepare(spec.with_constraints(condition).build())
         params = runtime.parameters()
@@ -245,32 +247,13 @@ def check_constrained_steps(prepare: Callable, array: Callable, host: Callable) 
         np.testing.assert_allclose(
             host(result.reactions[condition]), [[1.0], [0.0]], atol=1e-10
         )
-
-    moving = sm.ContactConstraint(
-        "moving", spec.root.tip, (0.0, 1.0, 0.0), normal_speed=0.3
-    )
-    runtime = prepare(spec.with_constraints(moving).build())
-    params = runtime.parameters()
-    initial = runtime.state(params, time=array([[0.0], [0.1]]))
-    rows = runtime.constraint_equations(params, initial)[moving]
-    np.testing.assert_allclose(
-        host(rows.position_error), [[0.0], [-0.03]], atol=1.0e-12
-    )
-    np.testing.assert_allclose(host(rows.velocity_error), -0.3, atol=1.0e-12)
-    projected = runtime.project_state(params, initial)
-    np.testing.assert_allclose(
-        host(projected.q), np.arcsin([[0.0], [0.03]]), atol=1.0e-11
-    )
-    np.testing.assert_allclose(
-        host(projected.v), 0.3 / np.cos(host(projected.q)), atol=1.0e-11
-    )
-    relative = runtime.constraint_equations(params, projected)[moving]
-    np.testing.assert_allclose(host(relative.velocity_error), 0.0, atol=1.0e-11)
-    np.testing.assert_allclose(
-        host(relative.acceleration_bias),
-        -np.sin(host(projected.q)) * host(projected.v) ** 2,
-        atol=1.0e-11,
-    )
+        # The first world violates the upper bound. The other moves freely.
+        trial_state = runtime.state(
+            params, q=array([[0.03], [-0.03]]), v=array([[0.3], [-0.3]])
+        )
+        projected = runtime.project_state(params, trial_state)
+        np.testing.assert_allclose(host(projected.q), [[0.0], [-0.03]], atol=1e-11)
+        np.testing.assert_allclose(host(projected.v), [[0.0], [-0.3]], atol=1e-11)
 
 
 def check_four_bar(prepare: Callable, array: Callable, host: Callable) -> None:
@@ -370,7 +353,7 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
     )
     state = runtime.state(params, v=runtime.import_arrays(velocity))
     rows = runtime.constraint_equations(params, state).values
-    jac = host(rows.jacobian)
+    jacobian = host(rows.jacobian)
     displaced = []
     for interval in (1e-5, -1e-5):
         q = runtime.retract_configuration(
@@ -389,7 +372,7 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
         for name in ("coriolis_force", "gravity_force", "passive_force")
     )
     for w in range(2):
-        matrix = np.block([[mass[w], -jac[w].T], [jac[w], np.zeros((3, 3))]])
+        matrix = np.block([[mass[w], -jacobian[w].T], [jacobian[w], np.zeros((3, 3))]])
         reference = np.linalg.solve(matrix, np.r_[force[w], -bias[w]])
         np.testing.assert_allclose(
             host(result.acceleration)[w], reference[:-3], rtol=1e-7, atol=3e-7

@@ -171,14 +171,14 @@ class _ProjectedSample(NamedTuple):
         project: Mechanical projection with impact handling.
         operands: Physical parameters and held commands.
         start: Time of the accepted interval start.
-        initial: Consistent state at that time.
+        initial_state: Consistent state at that time.
     """
 
     interpolate: Callable
     project: Callable
     operands: tuple
     start: _Time
-    initial: _State
+    initial_state: _State
 
     def evaluate(self, time: _Time) -> _State:
         """Replay impacts up to the requested time.
@@ -190,7 +190,7 @@ class _ProjectedSample(NamedTuple):
             Projected sample including the motion since each impact.
         """
         return self.project(
-            time, self.interpolate(time), self.operands, self.start, self.initial
+            time, self.interpolate(time), self.operands, self.start, self.initial_state
         )
 
 
@@ -210,7 +210,13 @@ class _ProjectedSolver(dfx.AbstractWrappedSolver):
         return self.solver.term_structure
 
     def interpolation_cls(
-        self, *, t0: _Time, t1: _Time, dense: dict, initial: _State, operands: tuple
+        self,
+        *,
+        t0: _Time,
+        t1: _Time,
+        dense: dict,
+        initial_state: _State,
+        operands: tuple,
     ) -> _ProjectedSample:
         """Wrap the native interpolant with the same event handling as a step.
 
@@ -218,14 +224,16 @@ class _ProjectedSolver(dfx.AbstractWrappedSolver):
             t0: Start time of the accepted interval.
             t1: End time of the interval.
             dense: Native interpolation data.
-            initial: Projected state at the start of the interval.
+            initial_state: Projected state at the start of the interval.
             operands: Physical parameters and controls.
 
         Returns:
             A local evaluator for requested save times.
         """
         native = self.solver.interpolation_cls(t0=t0, t1=t1, **dense)
-        return _ProjectedSample(native.evaluate, self.project, operands, t0, initial)
+        return _ProjectedSample(
+            native.evaluate, self.project, operands, t0, initial_state
+        )
 
     def order(self, terms: Any) -> int | None:
         """Delegate the order used by the adaptive controller.
@@ -304,7 +312,7 @@ class _ProjectedSolver(dfx.AbstractWrappedSolver):
         return (
             projected,
             error,
-            {"dense": dense, "initial": y0, "operands": args},
+            {"dense": dense, "initial_state": y0, "operands": args},
             history,
             result,
         )
@@ -540,13 +548,17 @@ class DiffraxIntegrator(ConstrainedIntegrator):
             Returns:
                 Consistent mechanical fields and unchanged actuator memory.
             """
-            trial = make_state(self.single, t[None], jax.tree.map(lambda a: a[None], y))
-            initial = (
+            trial_state = make_state(
+                self.single, t[None], jax.tree.map(lambda a: a[None], y)
+            )
+            initial_state = (
                 make_state(self.single, t0[None], jax.tree.map(lambda a: a[None], y0))
                 if y0 is not None
                 else None
             )
-            corrected, check = self.project_trial(args[0], trial, initial=initial)
+            corrected, check = self.project_trial(
+                args[0], trial_state, initial_state=initial_state
+            )
             return tuple(
                 jnp.where(check.code[0] == 0, a[0], jnp.nan)
                 for a in (corrected.q, corrected.v, corrected.actuator_state)

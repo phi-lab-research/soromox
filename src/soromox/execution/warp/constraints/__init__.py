@@ -8,9 +8,8 @@ import warp as wp
 
 from ....model import (
     Closure,
-    ContactConstraint,
     Model,
-    TransmissionConstraint,
+    TransmissionCoordinateConstraint,
 )
 from ...arrays import Parameters, State
 from ...constraints import (
@@ -32,7 +31,6 @@ from ..operands import gather
 from ..status import WarpStatus
 from .kernels import (
     closure_kernel,
-    contact_kernel,
     coordinate_kernel,
     freeze_reactions_kernel,
     impact_base_kernel,
@@ -57,7 +55,7 @@ observe_impacts: ContextVar[Callable[[wp.array], None] | None] = ContextVar(
 
 def _constraint_kinematics(
     params: Parameters, state: State, owners: tuple, *, with_bias: bool = False
-) -> tuple[wp.array, wp.array, wp.array, wp.array]:
+) -> tuple[wp.array, wp.array, wp.array]:
     """Stack frame and scalar coordinate rows on the runtime device.
 
     Args:
@@ -67,33 +65,25 @@ def _constraint_kinematics(
         with_bias: Request transmission acceleration for dynamics or row extraction.
 
     Returns:
-        Position residuals, tangent columns, convective acceleration and prescribed gap rates.
+        Position residuals, tangent columns and convective acceleration.
     """
     runtime = state.runtime
     model = next(iter(runtime.groups))
     count = sum(map(width, owners))
     gap = wp.empty((runtime.num_worlds, count), dtype=wp.float64, device=runtime.device)
-    jac = wp.empty(
+    jacobian = wp.empty(
         (*gap.shape, model.num_generalized_velocities),
         dtype=wp.float64,
         device=runtime.device,
     )
     bias = wp.empty_like(gap)
     submit.zero(bias)
-    drift = wp.empty_like(gap)
-    submit.zero(drift)
-    submit.zero(jac)
+    submit.zero(jacobian)
     transmissions = None
     row = 0
     frames = {}
     for entry in owners:
-        for frame in (
-            (entry.first, entry.second)
-            if isinstance(entry, Closure)
-            else (entry.frame,)
-            if isinstance(entry, ContactConstraint)
-            else ()
-        ):
+        for frame in (entry.first, entry.second) if isinstance(entry, Closure) else ():
             if frame not in frames:
                 frames[frame] = frame_response(
                     params, state, frame, compute_bias=with_bias
@@ -118,31 +108,10 @@ def _constraint_kinematics(
                     entry.kind == "weld",
                     row,
                     gap,
-                    jac,
+                    jacobian,
                 ],
             )
-        elif isinstance(entry, ContactConstraint):
-            pose, columns, _, acceleration = frames[entry.frame]
-            submit.launch_worlds(
-                runtime,
-                contact_kernel,
-                runtime.num_worlds,
-                inputs=[
-                    pose,
-                    columns,
-                    acceleration,
-                    bias,
-                    wp.vec3d(*entry.normal),
-                    wp.float64(entry.offset),
-                    state.time,
-                    wp.float64(entry.normal_speed),
-                    drift,
-                    row,
-                    gap,
-                    jac,
-                ],
-            )
-        elif isinstance(entry, TransmissionConstraint):
+        elif isinstance(entry, TransmissionCoordinateConstraint):
             if transmissions is None:
                 acceleration_bias = None
                 if with_bias:
@@ -175,7 +144,7 @@ def _constraint_kinematics(
                     -1 if entry.relation == "upper" else 1,
                     row,
                     gap,
-                    jac,
+                    jacobian,
                 ],
             )
         else:
@@ -192,11 +161,11 @@ def _constraint_kinematics(
                     wp.float64(entry.target),
                     row,
                     gap,
-                    jac,
+                    jacobian,
                 ],
             )
         row += width(entry)
-    return gap, jac, bias, drift
+    return gap, jacobian, bias
 
 
 def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
@@ -210,24 +179,22 @@ def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
     Returns:
         All physical equations in declaration order.
     """
-    gap, jac, bias, drift = _constraint_kinematics(
-        params, state, owners, with_bias=True
-    )
-    rate = drift
+    gap, jacobian, bias = _constraint_kinematics(params, state, owners, with_bias=True)
+    rate = wp.empty_like(gap)
     if gap.size:
         submit.launch(
             rates_kernel,
             gap.shape,
-            inputs=[jac, state.v, rate],
+            inputs=[jacobian, state.v, rate],
             device=state.runtime.device,
         )
-    return EquationBlock(gap, rate, jac, bias)
+    return EquationBlock(gap, rate, jacobian, bias)
 
 
 def _solve(
     runtime: "ModelRuntime",
     owners: tuple,
-    jac: wp.array,
+    jacobian: wp.array,
     response: wp.array,
     free: wp.array,
     error: wp.array,
@@ -245,7 +212,7 @@ def _solve(
     Args:
         runtime: Owner of the CPU worker pool.
         owners: Ordered declarations.
-        jac: Tangent rows.
+        jacobian: Tangent rows.
         response: Transposed response columns.
         free: Input acceleration or velocity.
         error: Acceleration bias or position errors.
@@ -279,7 +246,7 @@ def _solve(
         solve_kernel,
         worlds,
         inputs=[
-            jac,
+            jacobian,
             response,
             free,
             error,
@@ -310,14 +277,14 @@ def _solve(
 
 
 def _response(
-    params: Parameters, state: State, jac: wp.array, **options: Any
+    params: Parameters, state: State, jacobian: wp.array, **options: Any
 ) -> tuple[wp.array, wp.array, WarpStatus]:
     """Apply the selected inertia inverse to all transposed rows.
 
     Args:
         params: Physical fields.
         state: State at the evaluation point.
-        jac: Constraint Jacobian.
+        jacobian: Constraint Jacobian.
         **options: Optional load, implicit method and solve storage.
 
     Returns:
@@ -336,9 +303,9 @@ def _response(
     factors = EffectiveInertiaFactors.from_workspace(
         options["workspace"].groups[model], copy=False
     )
-    response = wp.empty_like(jac)
+    response = wp.empty_like(jacobian)
     factors.solve_generalized_loads(
-        jac, response, max_concurrent_loads=runtime.max_concurrent_loads
+        jacobian, response, max_concurrent_loads=runtime.max_concurrent_loads
     )
     return free, response, status
 
@@ -458,7 +425,7 @@ def project(
     # Reuse exactly the same frame buffers before and inside the graph loop.
     tables = submit.current_tables()
     with submit.prepare(tables) as evaluate:
-        gap, jac, _, drift = _constraint_kinematics(params, state, owners)
+        gap, jacobian, _ = _constraint_kinematics(params, state, owners)
         submit.zero(running)
         bilateral = sum(width(x) for x in owners if not is_unilateral(x))
         submit.launch(
@@ -481,8 +448,8 @@ def project(
         delta = _solve(
             runtime,
             owners,
-            jac,
-            jac,
+            jacobian,
+            jacobian,
             state.v,
             gap,
             gap,
@@ -499,16 +466,16 @@ def project(
             device=runtime.device,
         )
     submit.repeat_while(running, correct + evaluate, max_iterations)
-    response = jac
+    response = jacobian
     if state.v.shape[1] > 1:
-        _, response, status = _response(params, state, jac, status=status)
+        _, response, status = _response(params, state, jacobian, status=status)
     velocity = _solve(
         runtime,
         owners,
-        jac,
+        jacobian,
         response,
         state.v,
-        drift,
+        gap,
         gap,
         2,
         0.0,
@@ -664,7 +631,7 @@ def force_response(
     result, status, block, response = _solve_dynamics(
         params, state, owners, 0.0, generalized_input=load, workspace=workspace
     )
-    gap, jac = block.position_error, block.jacobian
+    gap, jacobian = block.position_error, block.jacobian
     if any(is_unilateral(row) for row in owners):
         codes = wp.empty_like(status.code)
         submit.launch(
@@ -678,7 +645,7 @@ def force_response(
                 result.reactions.values,
                 sum(width(x) for x in owners if not is_unilateral(x)),
                 wp.float64(1.0e-11 if runtime.dtype == "float64" else 3.0e-5),
-                jac,
+                jacobian,
                 response,
                 codes,
             ],
@@ -700,7 +667,7 @@ def force_response(
         return _solve(
             state.runtime,
             owners,
-            jac,
+            jacobian,
             response,
             free,
             zeros,
@@ -715,77 +682,82 @@ def force_response(
 
 
 def project_interval(
-    trial: State, initial: State | None, lower: float, upper: float
+    trial_state: State,
+    initial_state: State | None,
+    lower_coordinate_limit: float,
+    upper_coordinate_limit: float,
 ) -> tuple[State, WarpStatus]:
     """Resolve a scalar stop without assembling repeated constraint rows.
 
     Args:
-        trial: Trial state.
-        initial: Accepted start for an endpoint, otherwise None.
-        lower: Lower bound.
-        upper: Upper bound.
+        trial_state: Trial state.
+        initial_state: Accepted start for an endpoint, otherwise None.
+        lower_coordinate_limit: Lower bound.
+        upper_coordinate_limit: Upper bound.
 
     Returns:
         Corrected configuration and velocity with per world diagnostics.
     """
-    start = trial if initial is None else initial
-    q = wp.empty_like(trial.q)
-    v = wp.empty_like(trial.v)
-    status = trial.runtime.status()
+    start = trial_state if initial_state is None else initial_state
+    q = wp.empty_like(trial_state.q)
+    v = wp.empty_like(trial_state.v)
+    status = trial_state.runtime.status()
     submit.zero(status.code)
     codes = wp.empty_like(status.code)
     submit.launch(
         project_interval_kernel,
         q.shape[0],
         inputs=[
-            trial.q,
-            trial.v,
-            trial.time,
+            trial_state.q,
+            trial_state.v,
+            trial_state.time,
             start.q,
             start.v,
             start.time,
-            wp.float64(lower),
-            wp.float64(upper),
+            wp.float64(lower_coordinate_limit),
+            wp.float64(upper_coordinate_limit),
         ],
         outputs=[q, v, codes],
         device=q.device,
     )
     status.record(codes, OPERATION_IDS["constraint_dynamics"])
-    return shifted(trial, q, v), status
+    return shifted(trial_state, q, v), status
 
 
-def resolve_impact(
-    params: Parameters, initial: State, trial: State
+def resolve_impacts(
+    params: Parameters, initial_state: State, trial_state: State
 ) -> tuple[State, WarpStatus]:
     """Resolve successive impacts using one initial inertia response.
 
     Args:
         params: Mechanical inputs.
-        initial: Accepted state at the interval start.
-        trial: Proposed endpoint before geometric correction.
+        initial_state: Accepted state at the interval start.
+        trial_state: Proposed endpoint before geometric correction.
 
     Returns:
         Retracted endpoint and sticky per-world diagnostics.
     """
-    runtime = initial.runtime
+    runtime = initial_state.runtime
     if len(runtime.groups) > 1:
         status = runtime.status()
         fields = {}
-        for group in _local_groups(initial):
-            corrected, check = resolve_impact(
-                group.pack(params), group.pack(initial), group.pack(trial)
+        for group in _local_groups(initial_state):
+            corrected, check = resolve_impacts(
+                group.pack(params), group.pack(initial_state), group.pack(trial_state)
             )
             groups.transfer_status(check, status, gather=False)
             fields.update(corrected._leaves)
         return State(runtime, fields), status
     owners = runtime.constraint_owners[runtime.models[0]]
     if not owners or not is_unilateral(owners[-1]):
-        return trial, runtime.status()
-    gap, jac, _, speed = _constraint_kinematics(params, initial, owners)
-    _, last, _, end_speed = _constraint_kinematics(params, trial, owners)
+        return trial_state, runtime.status()
+    gap, jacobian, _ = _constraint_kinematics(params, initial_state, owners)
+    speed = wp.empty_like(gap)
+    _, last, _ = _constraint_kinematics(params, trial_state, owners)
+    end_speed = wp.empty_like(gap)
     for matrix, velocity, rates in (
-        (jac, initial.v, speed),
-        (last, trial.v, end_speed),
+        (jacobian, initial_state.v, speed),
+        (last, trial_state.v, end_speed),
     ):
         submit.launch(
             rates_kernel,
@@ -793,11 +765,11 @@ def resolve_impact(
             inputs=[matrix, velocity, rates],
             device=runtime.device,
         )
-    _, response, status = _response(params, initial, jac)
+    _, response, status = _response(params, initial_state, jacobian)
     worlds, rows = gap.shape
     codes = wp.empty(worlds, dtype=int, device=runtime.device)
     impact_counts = wp.empty_like(codes)
-    delta = wp.empty_like(trial.v)
+    delta = wp.empty_like(trial_state.v)
     velocity = wp.empty_like(delta)
     zero = wp.empty_like(delta)
     submit.zero(zero)
@@ -805,19 +777,19 @@ def resolve_impact(
         resolve_impacts_kernel,
         worlds,
         inputs=[
-            initial.time,
-            trial.time,
-            initial.v,
-            trial.v,
+            initial_state.time,
+            trial_state.time,
+            initial_state.v,
+            trial_state.v,
             gap,
             speed,
             end_speed,
             wp.empty_like(gap),
             wp.empty(delta.shape, dtype=wp.float64, device=runtime.device),
-            jac,
+            jacobian,
             response,
             sum(width(row) for row in owners if not is_unilateral(row)),
-            wp.float64(1e-11 if trial.v.dtype == wp.float64 else 3e-5),
+            wp.float64(1e-11 if trial_state.v.dtype == wp.float64 else 3e-5),
             wp.empty((worlds, rows, rows), dtype=wp.float64, device=runtime.device),
             wp.empty(gap.shape, dtype=int, device=runtime.device),
             wp.empty_like(gap),
@@ -838,12 +810,12 @@ def resolve_impact(
     if (observe := observe_impacts.get()) is not None:
         observe(impact_counts)
     status.record(codes, OPERATION_IDS["constraint_dynamics"])
-    base = wp.empty_like(trial.q)
+    base = wp.empty_like(trial_state.q)
     submit.launch(
         impact_base_kernel,
         base.shape,
-        inputs=[initial.q, trial.q, impact_counts, base],
+        inputs=[initial_state.q, trial_state.q, impact_counts, base],
         device=runtime.device,
     )
     q = runtime.retract_configuration(base, delta)
-    return shifted(trial, q, velocity), status
+    return shifted(trial_state, q, velocity), status

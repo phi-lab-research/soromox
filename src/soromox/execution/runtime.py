@@ -13,7 +13,7 @@ import numpy as np
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
-from .constraints import ConstrainedDynamics, declarations
+from .constraints import ConstrainedDynamics, collect_constraint_owners
 from .constraints import projection_tolerance as resolve_projection_tolerance
 from .derivatives import DifferentiableQuery
 from .integration import IntegrationMethod, Integrator
@@ -81,7 +81,9 @@ class ModelRuntime(ConstrainedDynamics):
         self.max_concurrent_loads = max_concurrent_loads
         self._forward_dynamics_solver = forward_dynamics_solver
         self.dtype = dtype
-        self.constraint_owners = {model: declarations(model) for model in self.groups}
+        self.constraint_owners = {
+            model: collect_constraint_owners(model) for model in self.groups
+        }
         self.has_constraints = any(self.constraint_owners.values())
         self.backend = backend
         self._ops = backends.load_backend(backend)

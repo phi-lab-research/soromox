@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
-from ....model import Closure, ContactConstraint, TransmissionConstraint
+from ....model import Closure, TransmissionCoordinateConstraint
 from ...arrays import Parameters, State
 from ...constraints import (
     ConstraintResult,
@@ -79,20 +79,9 @@ def _constraint_kinematics(
                     .reshape((runtime.num_worlds, omega.shape[2], 9))
                     .swapaxes(1, 2)
                 )
-        elif isinstance(entry, ContactConstraint):
-            pose = runtime.forward_kinematics(
-                params, state, entry.frame, errors="return"
-            )[0]
-            jac = runtime.jacobian(params, state, entry.frame, errors="return")[0]
-            normal = jnp.asarray(entry.normal, dtype=state.q.dtype)
-            gaps.append(
-                (pose[:, :3, 3] @ normal - entry.offset)[:, None]
-                - entry.normal_speed * state.time
-            )
-            rows.append((normal @ jac[:, 3:])[:, None, :])
         else:
             sign = -1 if entry.relation == "upper" else 1
-            if isinstance(entry, TransmissionConstraint):
+            if isinstance(entry, TransmissionCoordinateConstraint):
                 if transmissions is None:
                     transmissions = runtime.query("actuation_matrix").evaluate(
                         params, state, None, None, compute_efforts=False
@@ -118,26 +107,6 @@ def _constraint_kinematics(
     if not gaps:
         return state.q[:, :0], state.v[:, None, :][:, :0]
     return jnp.concatenate(gaps, 1), jnp.concatenate(rows, 1)
-
-
-def _relative_velocity(owners: tuple, jac: Array, v: Array) -> Array:
-    """Include prescribed normal motion in the velocity residual.
-
-    Args:
-        owners: Ordered constraints.
-        jac: Tangent rows.
-        v: Generalized velocities.
-
-    Returns:
-        Signed gap rates.
-    """
-    speed = _product(jac, v)
-    row = 0
-    for entry in owners:
-        if isinstance(entry, ContactConstraint) and entry.normal_speed:
-            speed = speed.at[:, row].add(-entry.normal_speed)
-        row += width(entry)
-    return speed
 
 
 # Reduced precision in frame products is amplified by the inverse inertia
@@ -166,11 +135,11 @@ def equations(params: Parameters, state: State, owners: tuple) -> EquationBlock:
         """
         return _constraint_kinematics(params, shifted(state, q, state.v), owners)
 
-    (gap, jac), (_, rate) = jax.jvp(
+    (gap, jacobian), (_, rate) = jax.jvp(
         along, (state.q,), (state.runtime.configuration_derivative(state.q, state.v),)
     )
     return EquationBlock(
-        gap, _relative_velocity(owners, jac, state.v), jac, _product(rate, state.v)
+        gap, _product(jacobian, state.v), jacobian, _product(rate, state.v)
     )
 
 
@@ -209,7 +178,7 @@ def _product(matrix: Array, vector: Array) -> Array:
 
 
 def _solve(
-    jac: Array,
+    jacobian: Array,
     response: Array,
     residual: Array,
     regularization: float,
@@ -219,7 +188,7 @@ def _solve(
     """Equilibrate and solve in constraint space.
 
     Args:
-        jac: Tangent Jacobian.
+        jacobian: Tangent Jacobian.
         response: Mechanical response to transposed rows.
         residual: Uncorrected error.
         regularization: Diagonal compliance.
@@ -228,8 +197,8 @@ def _solve(
     Returns:
         Correction, multipliers, numerical rank and original row diagnostics.
     """
-    matrix = jac @ response
-    if jac.shape[1] == 1:
+    matrix = jacobian @ response
+    if jacobian.shape[1] == 1:
         diagonal = matrix[:, 0, 0]
         denominator = diagonal + regularization
         valid = denominator > 0
@@ -239,7 +208,7 @@ def _solve(
         )
         correction = _product(response, multipliers)
         consistent = (
-            (valid | (jnp.abs(residual[:, 0]) <= 256 * jnp.finfo(jac.dtype).eps))
+            (valid | (jnp.abs(residual[:, 0]) <= 256 * jnp.finfo(jacobian.dtype).eps))
             & jnp.isfinite(denominator)
             & jnp.isfinite(residual[:, 0])
         )
@@ -259,9 +228,9 @@ def _solve(
     # In single precision forming the Gram matrix can lose independent
     # millimetre scale rows. In double precision reuse the symmetric solve
     # to avoid a rectangular SVD for every Newton iteration.
-    direct_fit = position and jac.dtype == jnp.float32
+    direct_fit = position and jacobian.dtype == jnp.float32
     if direct_fit:
-        correction, multipliers = least_squares_with_multipliers(jac, -residual)
+        correction, multipliers = least_squares_with_multipliers(jacobian, -residual)
     elif position:
         multipliers = -_product(
             jnp.linalg.pinv(matrix, rtol=tol, hermitian=True), residual
@@ -269,7 +238,9 @@ def _solve(
     elif regularization:
         # Rank describes the physical rows. Equilibrate the regularized
         # system separately so a vanishing physical row cannot dominate it.
-        system = matrix + regularization * jnp.eye(jac.shape[1], dtype=jac.dtype)
+        system = matrix + regularization * jnp.eye(
+            jacobian.shape[1], dtype=jacobian.dtype
+        )
         scale = jax.lax.rsqrt(jnp.diagonal(system, axis1=1, axis2=2))
         system = scale[:, :, None] * system * scale[:, None, :]
         multipliers = (
@@ -281,7 +252,7 @@ def _solve(
         )
     if not direct_fit:
         correction = _product(response, multipliers)
-    error = residual + _product(jac, correction) + regularization * multipliers
+    error = residual + _product(jacobian, correction) + regularization * multipliers
     ok = jnp.all(jnp.abs(error) <= 100 * tol * (1 + jnp.abs(residual)), axis=1)
     return (
         correction,
@@ -294,7 +265,7 @@ def _solve(
 def _enforce(
     owners: tuple,
     gap: Array,
-    jac: Array,
+    jacobian: Array,
     response: Array,
     residual: Array,
     regularization: float,
@@ -308,7 +279,7 @@ def _enforce(
     Args:
         owners: Ordered declarations.
         gap: Signed gaps, positive in free space.
-        jac: Tangent rows.
+        jacobian: Tangent rows.
         response: Columns of the inverse mechanical response.
         residual: Free error at the requested derivative level.
         regularization: Diagonal compliance.
@@ -320,8 +291,8 @@ def _enforce(
         Correction, multipliers, physical rank, diagnostics and dependent row count.
     """
     if not is_unilateral(owners[-1]):
-        solved = _solve(jac, response, residual, regularization, position=position)
-        return (*solved, jac.shape[1] - solved[2])
+        solved = _solve(jacobian, response, residual, regularization, position=position)
+        return (*solved, jacobian.shape[1] - solved[2])
     unilateral = jnp.asarray(
         [is_unilateral(x) for x in owners for _ in range(width(x))]
     )
@@ -342,7 +313,7 @@ def _enforce(
             Masked response solution.
         """
         return _solve(
-            jac * active[:, :, None],
+            jacobian * active[:, :, None],
             response * active[:, None, :],
             residual * active,
             regularization,
@@ -360,12 +331,12 @@ def _enforce(
             Next selection.
         """
         delta, force, _, _ = solve(active)
-        error = residual + _product(jac, delta)
+        error = residual + _product(jacobian, delta)
         violation = jnp.where(active, -force, -error)
         violation = jnp.where(eligible, violation, -jnp.inf)
         index = jnp.argmax(violation, axis=1)
         return active ^ (
-            (jnp.arange(jac.shape[1]) == index[:, None]) & (violation > tolerance)
+            (jnp.arange(jacobian.shape[1]) == index[:, None]) & (violation > tolerance)
         )
 
     if gap.shape[1] == 1:
@@ -375,7 +346,7 @@ def _enforce(
     initial = jnp.broadcast_to(~unilateral, gap.shape)
     active = jax.lax.fori_loop(0, 2 * gap.shape[1] + 1, update, initial)
     delta, force, rank, status = solve(active)
-    slack = residual + _product(jac, delta) + regularization * force
+    slack = residual + _product(jacobian, delta) + regularization * force
     invalid = jnp.any(
         eligible
         & ((force < -tolerance) | (slack < -tolerance * (1 + jnp.abs(residual)))),
@@ -394,14 +365,14 @@ def _enforce(
 
 
 def _response(
-    params: Parameters, state: State, jac: Array, **options: Any
+    params: Parameters, state: State, jacobian: Array, **options: Any
 ) -> tuple[Array, Array, Status]:
     """Apply the selected inertia inverse to transposed rows.
 
     Args:
         params: Physical fields.
         state: State at the evaluation point.
-        jac: Constraint Jacobian.
+        jacobian: Constraint Jacobian.
         **options: Optional load, implicit method and solve storage.
 
     Returns:
@@ -420,7 +391,7 @@ def _response(
         load,
         has_aux=True,
     )
-    response = solve_generalized_loads(solve, jac)
+    response = solve_generalized_loads(solve, jacobian)
     return free, response, status
 
 
@@ -445,20 +416,20 @@ def dynamics(
         Constrained dynamics and per-world diagnostics.
     """
     block = equations(params, state, owners)
-    jac = block.jacobian
-    free, response, status = _response(params, state, jac, **options)
-    residual = block.acceleration_bias + _product(jac, free)
+    jacobian = block.jacobian
+    free, response, status = _response(params, state, jacobian, **options)
+    residual = block.acceleration_bias + _product(jacobian, free)
     delta, reaction, rank, check, dependent = _enforce(
         owners,
         block.position_error,
-        jac,
+        jacobian,
         response,
         residual,
         regularization,
         velocity=block.velocity_error,
     )
     if recording_derivatives.get() and is_unilateral(owners[-1]):
-        tol = 256 * jnp.finfo(jac.dtype).eps
+        tol = 256 * jnp.finfo(jacobian.dtype).eps
         unilateral = jnp.asarray(
             [is_unilateral(x) for x in owners for _ in range(width(x))]
         )
@@ -467,7 +438,7 @@ def dynamics(
             & (block.position_error <= tol)
             & (block.velocity_error <= tol)
             & (reaction <= tol)
-            & (residual + _product(jac, delta) <= tol)
+            & (residual + _product(jacobian, delta) <= tol)
         )
         check = merge_status(
             check,
@@ -479,7 +450,7 @@ def dynamics(
     result = ConstraintResult(
         free + delta,
         ConstraintRows(owners, reaction),
-        _product(jac.swapaxes(1, 2), reaction),
+        _product(jacobian.swapaxes(1, 2), reaction),
         rank,
         dependent,
     )
@@ -533,12 +504,12 @@ def project(
         Returns:
             Updated configuration and its linearization.
         """
-        q, gap, jac = carry
+        q, gap, jacobian = carry
         delta = _enforce(
             owners,
             gap,
-            jac,
-            jac.swapaxes(1, 2),
+            jacobian,
+            jacobian.swapaxes(1, 2),
             gap,
             0.0,
             position=True,
@@ -569,16 +540,18 @@ def project(
 
     initial = (state.q, *_constraint_kinematics(params, state, owners))
     # A static upper bound keeps the scan transposable for reverse products.
-    q, gap, jac = (
+    q, gap, jacobian = (
         correct(initial)
         if max_iterations == 1
         else jax.lax.fori_loop(0, max_iterations, advance, initial)
     )
-    response = jac.swapaxes(1, 2)
+    response = jacobian.swapaxes(1, 2)
     if state.v.shape[1] > 1:
-        _, response, inertia_status = _response(params, shifted(state, q, state.v), jac)
+        _, response, inertia_status = _response(
+            params, shifted(state, q, state.v), jacobian
+        )
     dv, _, _, check, _ = _enforce(
-        owners, gap, jac, response, _relative_velocity(owners, jac, state.v), 0.0
+        owners, gap, jacobian, response, _product(jacobian, state.v), 0.0
     )
     if state.v.shape[1] > 1:
         check = merge_status(inertia_status, check)
@@ -589,29 +562,36 @@ def project(
 
 
 def project_interval(
-    trial: State, initial: State | None, lower: float, upper: float
+    trial_state: State,
+    initial_state: State | None,
+    lower_coordinate_limit: float,
+    upper_coordinate_limit: float,
 ) -> tuple[State, Status]:
     """Project one scalar degree of freedom and locate an inelastic stop.
 
     Args:
-        trial: Trial state, including filter state.
-        initial: Accepted start for an endpoint, otherwise None.
-        lower: Lower stop, possibly negative infinity.
-        upper: Upper stop, possibly positive infinity.
+        trial_state: Trial state, including filter state.
+        initial_state: Accepted start for an endpoint, otherwise None.
+        lower_coordinate_limit: Lower stop, possibly negative infinity.
+        upper_coordinate_limit: Upper stop, possibly positive infinity.
 
     Returns:
         Admissible state and feasibility diagnostics.
     """
-    q, v = trial.q, trial.v
+    q, v = trial_state.q, trial_state.v
     ambiguous = jnp.zeros_like(q, dtype=bool)
-    if initial is not None and lower < upper:
+    if initial_state is not None and lower_coordinate_limit < upper_coordinate_limit:
         # Interpolate normal velocity and solve the resulting quadratic gap.
         # After impact, retain separating acceleration for the remaining time.
-        dt = trial.time - initial.time
-        speed = jnp.abs(initial.v)
-        sign = jnp.sign(initial.v)
-        gap = jnp.where(sign > 0, upper - initial.q, initial.q - lower)
-        acceleration = sign * (initial.v - v) / jnp.where(dt > 0, dt, 1.0)
+        dt = trial_state.time - initial_state.time
+        speed = jnp.abs(initial_state.v)
+        sign = jnp.sign(initial_state.v)
+        gap = jnp.where(
+            sign > 0,
+            upper_coordinate_limit - initial_state.q,
+            initial_state.q - lower_coordinate_limit,
+        )
+        acceleration = sign * (initial_state.v - v) / jnp.where(dt > 0, dt, 1.0)
         finite = jnp.isfinite(gap)
         gap = jnp.where(finite, gap, 0.0)
         discriminant = speed**2 - 2 * acceleration * gap
@@ -628,46 +608,59 @@ def project_interval(
             )
             ambiguous = grazing | (hit & (dt - arrival <= tolerance * dt))
         rebound = jnp.maximum(acceleration, 0) * (dt - arrival)
-        q = jnp.where(hit, initial.q + sign * (gap - 0.5 * rebound * (dt - arrival)), q)
+        q = jnp.where(
+            hit, initial_state.q + sign * (gap - 0.5 * rebound * (dt - arrival)), q
+        )
         v = jnp.where(hit, -sign * rebound, v)
-    v = jnp.where(((q <= lower) & (v < 0)) | ((q >= upper) & (v > 0)), 0.0, v)
-    valid = jnp.isfinite(trial.q) & jnp.isfinite(trial.v) & (lower <= upper)
-    return shifted(trial, jnp.clip(q, lower, upper), v), make_status(
+    v = jnp.where(
+        ((q <= lower_coordinate_limit) & (v < 0))
+        | ((q >= upper_coordinate_limit) & (v > 0)),
+        0.0,
+        v,
+    )
+    valid = (
+        jnp.isfinite(trial_state.q)
+        & jnp.isfinite(trial_state.v)
+        & (lower_coordinate_limit <= upper_coordinate_limit)
+    )
+    return shifted(
+        trial_state, jnp.clip(q, lower_coordinate_limit, upper_coordinate_limit), v
+    ), make_status(
         jnp.where(valid[:, 0], jnp.where(ambiguous[:, 0], 5, 0), 3),
         OPERATION_IDS["constraint_dynamics"],
     )
 
 
-def resolve_impact(
-    params: Parameters, initial: State, trial: State
+def resolve_impacts(
+    params: Parameters, initial_state: State, trial_state: State
 ) -> tuple[State, Status]:
     """Resolve successive groups of simultaneous impacts in a proposed interval.
 
     Args:
         params: Mechanical inputs.
-        initial: Consistent state at the interval start.
-        trial: Proposed endpoint before projection.
+        initial_state: Consistent state at the interval start.
+        trial_state: Proposed endpoint before projection.
 
     Returns:
         Trial with the impulse and its remaining displacement, and diagnostics.
     """
-    runtime = initial.runtime
+    runtime = initial_state.runtime
     owners = runtime.constraint_owners[runtime.models[0]]
-    gap, jac = _constraint_kinematics(params, initial, owners)
-    _, end_jac = _constraint_kinematics(params, trial, owners)
-    start = _relative_velocity(owners, jac, initial.v)
-    end = _relative_velocity(owners, end_jac, trial.v)
-    dt = trial.time - initial.time
+    gap, jacobian = _constraint_kinematics(params, initial_state, owners)
+    _, end_jacobian = _constraint_kinematics(params, trial_state, owners)
+    start = _product(jacobian, initial_state.v)
+    end = _product(end_jacobian, trial_state.v)
+    dt = trial_state.time - initial_state.time
     change = (end - start) / jnp.where(dt > 0, dt, 1)
     tolerance = 256 * jnp.finfo(gap.dtype).eps
-    _, response, status = _response(params, initial, jac)
+    _, response, status = _response(params, initial_state, jacobian)
     diagnose = recording_derivatives.get()
 
     unilateral = jnp.asarray(
         [is_unilateral(x) for x in owners for _ in range(width(x))]
     )
 
-    def march(
+    def accumulate_impulses(
         gap: Array, start: Array, change: Array, matrix: Array, dt: Array
     ) -> tuple:
         """Accumulate impulses and their displacement contributions in row order.
@@ -815,18 +808,22 @@ def resolve_impact(
         return motion, impulses, impacted, codes
 
     motion, impulses, impacted, codes = integrate_impacts(
-        march,
+        accumulate_impulses,
         gap,
         start,
         change,
-        jac @ response,
+        jacobian @ response,
         jnp.broadcast_to(dt, (gap.shape[0], 1)),
     )
-    velocity = trial.v + _product(response, impulses)
+    velocity = trial_state.v + _product(response, impulses)
     status = merge_status(
         status, make_status(codes, OPERATION_IDS["constraint_dynamics"])
     )
     hit = impacted != 0
-    displacement = 0.5 * dt * (initial.v + trial.v) + _product(response, motion)
-    corrected = runtime.retract_configuration(initial.q, displacement)
-    return shifted(trial, jnp.where(hit, corrected, trial.q), velocity), status
+    displacement = 0.5 * dt * (initial_state.v + trial_state.v) + _product(
+        response, motion
+    )
+    corrected = runtime.retract_configuration(initial_state.q, displacement)
+    return shifted(
+        trial_state, jnp.where(hit, corrected, trial_state.q), velocity
+    ), status

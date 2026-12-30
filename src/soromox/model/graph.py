@@ -14,9 +14,8 @@ from .actuation.validation import validate_loads
 from .constraints import (
     Closure,
     Constraint,
-    ContactConstraint,
     CoordinateConstraint,
-    TransmissionConstraint,
+    TransmissionCoordinateConstraint,
 )
 from .frames import Frame, FrameBinding, Vector3
 from .model import Model
@@ -161,10 +160,8 @@ class ModelSpec:
         if len(set(names)) != len(names) or not all(names):
             raise ValueError("Constraint names must be nonempty and unique")
         for row in self.constraints:
-            if isinstance(row, ContactConstraint) and row.frame.owner not in owners:
-                raise ValueError("Contact frame is outside the mechanism")
             if (
-                isinstance(row, TransmissionConstraint)
+                isinstance(row, TransmissionCoordinateConstraint)
                 and row.actuator not in self.actuators
             ):
                 raise ValueError("Transmission is outside the mechanism")

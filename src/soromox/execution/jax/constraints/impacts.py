@@ -7,18 +7,20 @@ import jax.numpy as jnp
 from jax import Array
 
 
-def integrate_impacts(march: Callable[..., tuple], *inputs: Array) -> tuple:
+def integrate_impacts(
+    accumulate_impulses: Callable[..., tuple], *inputs: Array
+) -> tuple:
     """Differentiate accumulated impulses without storing a fixed event tape.
 
     Args:
-        march: Dynamic loop returning integrated and total impulses, flags and codes.
+        accumulate_impulses: Dynamic loop returning integrated and total impulses, flags and codes.
         *inputs: Row gaps, relative motion, response matrix and step durations.
             Each input has one leading entry per world.
 
     Returns:
         Integrated and total impulses and the two diagnostic fields.
     """
-    integrate = jax.custom_jvp(march)
+    integrate = jax.custom_jvp(accumulate_impulses)
 
     @integrate.defjvp
     def differentiate(primals: tuple, tangents: tuple) -> tuple:
@@ -41,7 +43,9 @@ def integrate_impacts(march: Callable[..., tuple], *inputs: Array) -> tuple:
             Returns:
                 Differentiable outputs and the full primal result.
             """
-            result = march(*(x + dx for x, dx in zip(primals, offsets, strict=True)))
+            result = accumulate_impulses(
+                *(x + dx for x, dx in zip(primals, offsets, strict=True))
+            )
             return result[:2], result
 
         # Forward differentiation supports a dynamic while loop. Sharing seeds

@@ -247,7 +247,9 @@ def test_projected_step_products(device: str, method: smx.IntegrationMethod) -> 
         method: Fixed step method.
     """
     tree = rotor().spec
-    lock = sm.TransmissionConstraint("lock", tree.actuators[0], 0.0, relation="equal")
+    lock = sm.TransmissionCoordinateConstraint(
+        "lock", tree.actuators[0], 0.0, relation="equal"
+    )
     runtime = (
         tree.with_constraints(lock)
         .build()
@@ -425,8 +427,8 @@ def test_transmission_bias(device: str) -> None:
         "wound", transmission=sm.Tendon(winding), model=sm.DirectEffort()
     )
     spec = spec.with_actuators(cable, tendon).with_constraints(
-        sm.TransmissionConstraint("extension", cable, 0.0, relation="equal"),
-        sm.TransmissionConstraint("winding", tendon, 0.0, relation="upper"),
+        sm.TransmissionCoordinateConstraint("extension", cable, 0.0, relation="equal"),
+        sm.TransmissionCoordinateConstraint("winding", tendon, 0.0, relation="upper"),
     )
     model = spec.build(
         spatial_discretization=sm.GVS.legendre(

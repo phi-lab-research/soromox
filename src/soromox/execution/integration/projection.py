@@ -23,49 +23,52 @@ class ConstrainedIntegrator:
     def project_trial(
         self,
         params: Parameters,
-        trial: State,
+        trial_state: State,
         status: Status | None = None,
         *,
-        initial: State | None = None,
+        initial_state: State | None = None,
     ) -> tuple[State, Status | None]:
         """Project mechanical fields and retain earlier diagnostics.
 
         Args:
             params: Physical parameters at the current stage.
-            trial: Candidate state, including stage time and actuator memory.
+            trial_state: Candidate state, including stage time and actuator memory.
             status: Previous failures in this step.
-            initial: Accepted start for impact localization at an endpoint.
+            initial_state: Accepted start for impact localization at an endpoint.
 
         Returns:
             Corrected state and sticky diagnostics.
         """
-        runtime = trial.runtime
+        runtime = trial_state.runtime
         if not runtime.has_constraints:
-            return trial, status
+            return trial_state, status
         owners = runtime.constraint_owners[runtime.models[0]]
         if (
             len(runtime.groups) == 1
             and runtime.models[0].num_generalized_velocities == 1
             and all(isinstance(owner, CoordinateConstraint) for owner in owners)
         ):
-            lower = max(
+            lower_coordinate_limit = max(
                 (x.target for x in owners if x.relation != "upper"),
                 default=-float("inf"),
             )
-            upper = min(
+            upper_coordinate_limit = min(
                 (x.target for x in owners if x.relation != "lower"),
                 default=float("inf"),
             )
             value, check = runtime._ops.constraints.project_interval(
-                trial, initial, lower, upper
+                trial_state,
+                initial_state,
+                lower_coordinate_limit,
+                upper_coordinate_limit,
             )
-        elif initial is not None and any(
+        elif initial_state is not None and any(
             is_unilateral(row)
             for rows in runtime.constraint_owners.values()
             for row in rows
         ):
-            impact, impulse_status = runtime._ops.constraints.resolve_impact(
-                params, initial, trial
+            impact, impulse_status = runtime._ops.constraints.resolve_impacts(
+                params, initial_state, trial_state
             )
             value, projected = runtime.project_state(
                 params,
@@ -78,7 +81,7 @@ class ConstrainedIntegrator:
         else:
             value, check = runtime.project_state(
                 params,
-                trial,
+                trial_state,
                 max_iterations=self.projection_max_iterations,
                 tolerance=self.projection_tolerance,
                 errors="return",

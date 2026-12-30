@@ -148,7 +148,7 @@ def shifted(state: State, q: Any, v: Any) -> State:
     )
 
 
-def declarations(model: Model) -> tuple:
+def collect_constraint_owners(model: Model) -> tuple:
     """Resolve bilateral rows first and include declared joint stops.
 
     Args:

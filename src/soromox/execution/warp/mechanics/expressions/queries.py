@@ -111,7 +111,7 @@ def eval_query(
         ]
 
     def rhs(
-        q: np.ndarray, v: np.ndarray, z: np.ndarray, clock: np.ndarray
+        q: np.ndarray, v: np.ndarray, z: np.ndarray
     ) -> tuple[np.ndarray | Scalar, ...]:
         """Build the requested mechanical outputs at a trial state.
 
@@ -119,7 +119,6 @@ def eval_query(
             q: Generalized configuration.
             v: Generalized velocity.
             z: Continuous actuator memory.
-            clock: Trial clock for moving constraints.
 
         Returns:
             Requested scalar or array terms in query order or, for a coupled rate,
@@ -202,9 +201,7 @@ def eval_query(
                         )
                     return linear_algebra.record_linear_solve(mass, row)
 
-                a = constrained_acceleration(
-                    runtime, graph, params, q, v, clock, a, response
-                )
+                a = constrained_acceleration(runtime, graph, params, q, v, a, response)
             return (
                 (a,)
                 if name == "forward_dynamics"
@@ -247,7 +244,7 @@ def eval_query(
         raise UnsupportedQueryError(f"Unknown Warp mechanical query: {name}")
 
     if name != "step":
-        return rhs(q, v, z, time)
+        return rhs(q, v, z)
     if integrator is None:
         raise ValueError("A step requires a fixed step integrator")
 
@@ -280,13 +277,13 @@ def eval_query(
         )[0]
         return linear_algebra.record_linear_solve(inertia, row)
 
-    initial = (time, q, v, z)
+    initial_state = (time, q, v, z)
     if runtime.has_constraints:
-        initial = project_trial(
+        initial_state = project_trial(
             runtime,
             graph,
             params,
-            initial,
+            initial_state,
             inertia_response,
             max_iterations=integrator.projection_max_iterations,
             tolerance=integrator.projection_tolerance,
@@ -302,7 +299,7 @@ def eval_query(
         Returns:
             Configuration, velocity and actuator rates.
         """
-        if runtime.has_constraints and current is not initial:
+        if runtime.has_constraints and current is not initial_state:
             current = project_trial(
                 runtime,
                 graph,
@@ -312,10 +309,10 @@ def eval_query(
                 max_iterations=integrator.projection_max_iterations,
                 tolerance=integrator.projection_tolerance,
             )
-        return rhs(*current[1:], current[0])
+        return rhs(*current[1:])
 
     candidate = integrator.operator.propose(
-        initial,
+        initial_state,
         integrator.dt,
         rates=rates,
         updates=integration,
@@ -328,7 +325,7 @@ def eval_query(
             params,
             candidate,
             inertia_response,
-            initial,
+            initial_state,
             max_iterations=integrator.projection_max_iterations,
             tolerance=integrator.projection_tolerance,
             num_impacts=num_impacts,

@@ -197,9 +197,11 @@ def test_transmission_constraint_relation() -> None:
     """Distinguish a fixed tendon length from either displacement bound."""
     tendon = filtered_flexor().actuators[0]
     with pytest.raises(TypeError, match="relation"):
-        smx.TransmissionConstraint("length", tendon, -0.2)
+        smx.TransmissionCoordinateConstraint("length", tendon, -0.2)
     for relation in ("equal", "lower", "upper"):
-        row = smx.TransmissionConstraint("length", tendon, -0.2, relation=relation)
+        row = smx.TransmissionCoordinateConstraint(
+            "length", tendon, -0.2, relation=relation
+        )
         assert row.relation == relation
 
 
