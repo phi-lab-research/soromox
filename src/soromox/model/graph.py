@@ -176,7 +176,7 @@ class ModelSpec:
                 )
 
         if self.actuators or self.passive_elements:
-            validate_loads(self, owners, joint_handles)
+            validate_loads(self, owners)
 
     @property
     def links(self) -> tuple[LinkSpec, ...]:

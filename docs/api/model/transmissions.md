@@ -3,9 +3,9 @@
 The [transmission guide](../../user-guide/modeling/transmissions.md) shows how
 a tendon, a pushrod and a pressure chamber can follow the same route.
 
-## Joint drives
+## Coordinate drives
 
-::: soromox.model.JointTransmission
+::: soromox.model.CoordinateTransmission
 
 
 ## Tendons and pushrods

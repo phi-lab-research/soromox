@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""Project prescribed tendon and geared joint efforts in native Warp arrays."""
+"""Project routed and geared coordinate efforts in native Warp arrays."""
 
 from collections.abc import Callable
 from typing import Any
@@ -191,7 +191,7 @@ def evaluate_actuation_kernel(
         has_control: Read commands when supplied.
         compute_efforts: Apply command bounds, filters and effort bounds.
         actuation_matrix: Signed force projection.
-        transmission_coordinates: Geared joint positions or tendon shortening.
+        transmission_coordinates: Geared coordinates or routed displacements.
         effort: Limited effort channels.
         actuator_state_dot: Continuous filter derivatives.
     """
@@ -237,8 +237,8 @@ def evaluate_actuation_kernel(
         gear = gears[local_world_id % gears.shape[0]]
         if gear == type(gear)(0.0):
             gear = type(gear)(wp.nan)
-        q_index = plan.channels[channel_index, layout.JOINT_Q]
-        v_index = plan.channels[channel_index, layout.JOINT_V]
+        q_index = plan.channels[channel_index, layout.COORDINATE_Q]
+        v_index = plan.channels[channel_index, layout.COORDINATE_V]
         actuation_matrix[local_world_id, v_index, column] += (
             type(gear)(multiplier) * gear
         )

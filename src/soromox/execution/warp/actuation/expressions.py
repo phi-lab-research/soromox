@@ -19,7 +19,7 @@ def eval_actuation(
     z: np.ndarray,
     control: dict[tuple, np.ndarray] | None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Project joint efforts and tendon tensions into generalized forces.
+    """Project coordinate efforts and tendon tensions into generalized forces.
 
     Args:
         graph: Graph used to differentiate tendon shortening.
@@ -52,16 +52,16 @@ def eval_actuation(
             old = z[model[drive].actuator_state.start]
             rates.append((u - old) / params[model, drive, "time_constant"].item())
             u = old
-        if isinstance(target, sm.JointTransmission):
-            for joint, coefficient in zip(
-                target.joints, target.coefficients, strict=True
+        if isinstance(target, sm.CoordinateTransmission):
+            for selector, coefficient in zip(
+                target.coordinates, target.coefficients, strict=True
             ):
                 ratio = (
                     params[model, drive, "gear"].item()
-                    if len(target.joints) == 1
+                    if len(target.coordinates) == 1
                     else coefficient
                 )
-                force[model._scalar_joint_layouts[joint].v.start] += u * ratio
+                force[model[selector].v.start] += u * ratio
         else:
             coordinate = 0.0
             previous = None

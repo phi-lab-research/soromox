@@ -1,4 +1,4 @@
-"""Batched virtual work for prescribed tendons and geared joints."""
+"""Batched virtual work for prescribed tendons and geared coordinates."""
 
 from collections.abc import Callable
 
@@ -43,7 +43,7 @@ def _project_tendons(
         plan: Static channel and quadrature indices.
         params: Editable material properties.
         q: Generalized coordinates.
-        coordinates: Signed displacements including joint contributions.
+        coordinates: Signed displacements including geared coordinates.
         matrix: Effort projection or one accumulated force column.
         loads: Scaled efforts for direct force projection, otherwise None.
 
@@ -163,7 +163,7 @@ def endpoint_status(
 
 
 def resolve(runtime: ModelRuntime) -> Callable:
-    """Bind joint and tendon indices before tracing.
+    """Bind coordinate and tendon indices before tracing.
 
     Args:
         runtime: Homogeneous JAX runtime.
@@ -174,9 +174,9 @@ def resolve(runtime: ModelRuntime) -> Callable:
     model = runtime.models[0]
     plan = layout.actuation_layout(model)
     checks = layout.endpoint_checks(model)
-    joints = np.flatnonzero(plan.channels[:, layout.GEAR_INDEX] >= 0)
-    joint_q = plan.channels[joints, layout.JOINT_Q]
-    joint_v = plan.channels[joints, layout.JOINT_V]
+    geared_channels = np.flatnonzero(plan.channels[:, layout.GEAR_INDEX] >= 0)
+    position_indices = plan.channels[geared_channels, layout.COORDINATE_Q]
+    velocity_indices = plan.channels[geared_channels, layout.COORDINATE_V]
     filtered = np.flatnonzero(plan.channels[:, layout.FILTER_INDEX] >= 0)
 
     def evaluate(
@@ -241,13 +241,17 @@ def resolve(runtime: ModelRuntime) -> Callable:
             factors[channel] = factor
             if loads is not None:
                 loads = loads.at[:, channel].multiply(factor)
-        if joints.size:
+        if geared_channels.size:
             gear = _columns(params, plan.gear_keys)
-            coordinates = coordinates.at[:, joints].set(q[:, joint_q] * gear)
+            coordinates = coordinates.at[:, geared_channels].set(
+                q[:, position_indices] * gear
+            )
             if compute_efforts:
-                matrix = matrix.at[:, joint_v, 0].add(gear * effort[:, joints])
+                matrix = matrix.at[:, velocity_indices, 0].add(
+                    gear * effort[:, geared_channels]
+                )
             else:
-                matrix = matrix.at[:, joint_v, joints].set(gear)
+                matrix = matrix.at[:, velocity_indices, geared_channels].set(gear)
             valid &= jnp.all(gear != 0, axis=1)
         if plan.length_keys:
             coordinates, matrix, valid_tendons = _project_tendons(

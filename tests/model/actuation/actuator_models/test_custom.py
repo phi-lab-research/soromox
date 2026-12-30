@@ -38,8 +38,11 @@ def test_shared_state_and_channel_order() -> None:
         replace(actuator_model, parameters=actuator_model.parameters * 2)
     commands.reverse()
     targets = [
-        smx.JointTransmission.affine(joints=[elbow, shoulder], coefficients=[1, -2]),
-        smx.JointTransmission(slider, gear=-2),
+        smx.CoordinateTransmission.affine(
+            coordinates=[elbow.coordinate(), shoulder.coordinate()],
+            coefficients=[1, -2],
+        ),
+        smx.CoordinateTransmission(slider.coordinate(), gear=-2),
     ]
     drive = smx.ActuatorSpec(
         "drive",
@@ -49,7 +52,10 @@ def test_shared_state_and_channel_order() -> None:
         effort_ranges=((-3, 3), (-5, 5)),
     )
     targets.reverse()
-    assert drive.transmissions[0].joints == (elbow, shoulder)
+    assert drive.transmissions[0].coordinates == (
+        elbow.coordinate(),
+        shoulder.coordinate(),
+    )
     assert drive.command_units == ("V", "V", "1")
     assert drive.effort_units == ("Nm", "N")
     assert (drive.num_control_inputs, drive.num_actuator_states, drive.num_efforts) == (
@@ -67,7 +73,9 @@ def test_shared_state_and_channel_order() -> None:
         == 7
     )
     motor = smx.ActuatorSpec(
-        "motor", transmission=smx.JointTransmission(shoulder), model=smx.DirectEffort()
+        "motor",
+        transmission=smx.CoordinateTransmission(shoulder.coordinate()),
+        model=smx.DirectEffort(),
     )
     spec = arm.with_actuators(drive, motor)
     model = spec.build(spatial_discretization=smx.GVS.rigid())

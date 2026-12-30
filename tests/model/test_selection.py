@@ -220,7 +220,9 @@ def test_command_and_memory_maps() -> None:
     spec = spec.attach(arm.root, parent=spec.root.tip, joint=shoulder)
     spec = spec.attach(arm.links[1], parent=arm.root.tip, joint=elbow)
     motor = smx.ActuatorSpec(
-        "motor", transmission=smx.JointTransmission(shoulder), model=smx.DirectEffort()
+        "motor",
+        transmission=smx.CoordinateTransmission(shoulder.coordinate()),
+        model=smx.DirectEffort(),
     )
     actuator_model = smx.CustomActuatorModel(
         name="driver",
@@ -234,7 +236,7 @@ def test_command_and_memory_maps() -> None:
     )
     driver = smx.ActuatorSpec(
         "driver",
-        transmission=smx.JointTransmission(elbow),
+        transmission=smx.CoordinateTransmission(elbow.coordinate()),
         model=actuator_model,
         command_filter=smx.FirstOrderFilter(0.01),
     )

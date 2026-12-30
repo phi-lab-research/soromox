@@ -1,10 +1,7 @@
 # Transmissions
 
-A transmission defines the coordinate on which an effort acts. Use
-`JointTransmission` for a geared joint, `JointTransmission.affine` for a weighted sum of
-joint coordinates, or a route through the mechanism for axial force or
-pressure. The [actuator model](actuation.md) determines how much effort the
-drive supplies.
+A transmission defines the coordinate on which an effort acts. The
+[actuator model](actuation.md) determines how much effort the drive supplies.
 
 ## Reuse a route for different drives
 
@@ -47,6 +44,26 @@ The chamber accounts for area once, in its volume coordinate. Supply
 a single span or a serial `Route` of spans and guides for a chamber or
 pushrod. These support lossless routing. Tensile drives also support
 pulley branches, cylinder wraps, spools and friction.
+
+## Drive joint and strain coordinates
+
+Use `CoordinateTransmission(hinge.coordinate(), gear=-2.0)` for a single
+joint motion. An affine transmission can combine that motion with a
+bending coefficient of the rod defined above.
+
+```python
+hinge = smx.JointSpec.revolute("hinge", axis=(0, 0, 1))
+transmission = smx.CoordinateTransmission.affine(
+    coordinates=(hinge.coordinate(), rod.strain_coordinate(component="kappa_z")),
+    coefficients=(1.0, -0.2),
+    coordinate_unit="rad",
+)
+```
+
+Each coefficient converts its input into the output unit. Specify
+`coordinate_unit` for strain coefficients, whose units depend on the basis,
+and when mixing angles and distances. For a compound joint, select one
+motion with `wrist.coordinate(motion=hinge)`.
 
 ## Choose a routing model
 

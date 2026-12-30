@@ -87,7 +87,7 @@ def endpoint_checks(model: sm.Model) -> tuple:
     checks = {}
     for drive in model.spec.actuators:
         for target in drive.transmissions:
-            if isinstance(target, sm.JointTransmission):
+            if isinstance(target, sm.CoordinateTransmission):
                 continue
             for span in target.route.elements:
                 if isinstance(span, sm.Span) and isinstance(
@@ -251,7 +251,7 @@ def profile_samples(
 
 
 # Integer columns in effort order. A negative index denotes an absent field.
-JOINT_Q, JOINT_V, GEAR_INDEX, FILTER_INDEX, NODE_START, NODE_STOP = range(6)
+COORDINATE_Q, COORDINATE_V, GEAR_INDEX, FILTER_INDEX, NODE_START, NODE_STOP = range(6)
 # Integer columns in quadrature order.
 CHANNEL, LINK_INDEX, Q_START, V_START, NUM_MODES, NORMALIZE = range(6)
 
@@ -266,7 +266,7 @@ class ActuationLayout:
     """
 
     channels: np.ndarray
-    """Joint, filter and quadrature indices in effort order."""
+    """Coordinate, filter and quadrature indices in effort order."""
     projection_channels: np.ndarray
     """First channel with the same geometric projection for each effort."""
     limits: np.ndarray
@@ -324,18 +324,24 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
         if drive.command_filter:
             channels[channel, FILTER_INDEX] = model[drive].actuator_state.start
             filters.append((model, drive, "time_constant"))
-        if isinstance(target, sm.JointTransmission):
+        if isinstance(target, sm.CoordinateTransmission):
             if target.bias:
                 biases.append((channel, target.bias))
-            for member, coefficient in zip(
-                target.joints, target.coefficients, strict=True
+            for selector, coefficient in zip(
+                target.coordinates, target.coefficients, strict=True
             ):
-                joint = model._scalar_joint_layouts[member]
-                if len(target.joints) == 1 and len(drive.transmissions) == 1:
-                    channels[channel, :3] = (joint.q.start, joint.v.start, len(gears))
+                coordinate = model[selector]
+                if len(target.coordinates) == 1 and len(drive.transmissions) == 1:
+                    channels[channel, :3] = (
+                        coordinate.q.start,
+                        coordinate.v.start,
+                        len(gears),
+                    )
                     gears.append((model, drive, "gear"))
                 else:
-                    affine.append((channel, joint.q.start, joint.v.start, coefficient))
+                    affine.append(
+                        (channel, coordinate.q.start, coordinate.v.start, coefficient)
+                    )
             continue
         if not isinstance(target, sm.Tendon):
             area = (
@@ -433,7 +439,7 @@ def unsupported(model: sm.Model, name: str = "state_derivative") -> str | None:
         if not measuring and not isinstance(drive.model, sm.DirectEffort):
             return f"{drive.name} requires an unsupported actuator model"
         for target in drive.transmissions:
-            if isinstance(target, sm.JointTransmission):
+            if isinstance(target, sm.CoordinateTransmission):
                 continue
             if not isinstance(target.route, sm.Route) or target.route.has_friction:
                 return f"{drive.name} requires an unsupported transmission"

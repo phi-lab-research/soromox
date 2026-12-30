@@ -90,7 +90,12 @@ actuator_model = smx.CustomActuatorModel(
     measurements=("rate",),
 )
 pair = smx.ActuatorSpec(
-    "pair", transmission=(smx.JointTransmission(shoulder), smx.JointTransmission(elbow)), model=actuator_model,
+    "pair",
+    transmission=(
+        smx.CoordinateTransmission(shoulder.coordinate()),
+        smx.CoordinateTransmission(elbow.coordinate()),
+    ),
+    model=actuator_model,
 )
 coupled = arm.with_actuators(pair).build(spatial_discretization=smx.GVS.rigid())
 assert (pair.num_control_inputs, pair.num_actuator_states, pair.num_efforts) == (3, 4, 2)

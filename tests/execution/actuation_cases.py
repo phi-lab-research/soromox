@@ -7,7 +7,7 @@ import numpy as np
 
 from soromox import ModelRuntime
 from soromox import model as sm
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import compliant_arm, filtered_flexor, uniform_rod
 
 
 def check_actuation(prepare: Callable, array: Callable, host: Callable) -> None:
@@ -21,7 +21,7 @@ def check_actuation(prepare: Callable, array: Callable, host: Callable) -> None:
     arm = compliant_arm()
     drive = sm.ActuatorSpec(
         "shoulder_motor",
-        transmission=sm.JointTransmission(arm.joints[0], gear=-2.0),
+        transmission=sm.CoordinateTransmission(arm.joints[0].coordinate(), gear=-2.0),
         model=sm.DirectEffort(),
     )
     run = prepare(arm.with_actuators(drive).build())
@@ -87,7 +87,7 @@ def mixed_actuators() -> sm.Model:
     hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1))
     motor = sm.ActuatorSpec(
         "motor",
-        transmission=sm.JointTransmission(hinge, gear=-2.0),
+        transmission=sm.CoordinateTransmission(hinge.coordinate(), gear=-2.0),
         model=sm.DirectEffort(),
         command_ranges=((-1.0, 1.0),),
     )
@@ -108,7 +108,7 @@ def mixed_actuators() -> sm.Model:
     brake = replace(
         motor,
         name="brake",
-        transmission=sm.JointTransmission(hinge, gear=3.0),
+        transmission=sm.CoordinateTransmission(hinge.coordinate(), gear=3.0),
         command_filter=sm.FirstOrderFilter(time_constant=0.5),
     )
     assist = replace(
@@ -187,6 +187,71 @@ def check_mixed_actuation(
     )
 
 
+def check_coordinate_transmissions(
+    prepare: Callable, array: Callable, host: Callable
+) -> None:
+    """Check mixed coordinate rows and per-world gear edits against virtual work.
+
+    Args:
+        prepare: Bind two double precision worlds.
+        array: Convert inputs to native arrays.
+        host: Copy output for independent checks.
+    """
+    rod = uniform_rod("rod", 0.2)
+    hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1))
+    first = rod.strain_coordinate(component="kappa_z")
+    last = rod.strain_coordinate(component="kappa_z", cell=1, mode=1)
+    bend = sm.ActuatorSpec(
+        "bend",
+        transmission=sm.CoordinateTransmission(last, gear=-2.0, coordinate_unit="rad"),
+        model=sm.DirectEffort(),
+    )
+    coupled = sm.ActuatorSpec(
+        "coupled",
+        transmission=sm.CoordinateTransmission.affine(
+            coordinates=(last, hinge.coordinate(), first),
+            coefficients=(0.5, -2.0, 1.5),
+            bias=0.1,
+            coordinate_unit="m",
+        ),
+        model=sm.DirectEffort(),
+    )
+    model = sm.ModelSpec(rod, root_joint=hinge, actuators=(bend, coupled)).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, cells=2, strain_components=("kappa_z",)
+        )
+    )
+    run = prepare(model)
+    params = run.parameters().at[bend].set(gear=array([-2.0, 3.0]))
+    state = run.state(
+        params,
+        q=array([[0.1, 0.2, 0.3, 0.4, 0.5]]),
+        v=array([[0.5, 0.4, 0.3, 0.2, 0.1]]),
+    )
+    control = run.control(bend=array([[2.0]]), coupled=array([[4.0]]))
+    np.testing.assert_allclose(
+        host(run.transmission_coordinates(params, state)), [[-1.0, 0.45], [1.5, 0.45]]
+    )
+    rates = host(run.transmission_rates(params, state))
+    np.testing.assert_allclose(rates, [[-0.2, -0.35], [0.3, -0.35]])
+    expected = np.array([[-8.0, 6.0, 0.0, 0.0, -2.0], [-8.0, 6.0, 0.0, 0.0, 8.0]])
+    force = host(run.actuation_force(params, state, control))
+    np.testing.assert_allclose(force, expected)
+    np.testing.assert_allclose(
+        host(run.actuation_matrix(params, state)) @ [2.0, 4.0], expected
+    )
+    np.testing.assert_allclose(
+        np.sum(force * host(state.v), axis=1), rates @ [2.0, 4.0]
+    )
+    query = run.query("forward_dynamics", wrt=("control",))
+    with query.linearize(params, state, control)[1] as linear:
+        response = host(linear.jvp(control=control))
+    inertia = host(run.inertia_matrix(params, state))
+    np.testing.assert_allclose(
+        (inertia @ response[..., None])[..., 0], expected, atol=1e-8
+    )
+
+
 def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> None:
     """Check virtual work for an affine gear and offset spatial chords.
 
@@ -200,8 +265,10 @@ def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> N
         sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.3))), tree.links[-1].tip
     )
     targets = (
-        sm.JointTransmission.affine(
-            joints=tree.joints, coefficients=(2.0, -1.0), bias=0.1
+        sm.CoordinateTransmission.affine(
+            coordinates=tuple(j.coordinate() for j in tree.joints),
+            coefficients=(2.0, -1.0),
+            bias=0.1,
         ),
         sm.Tendon(chord),
         sm.Pushrod(chord),

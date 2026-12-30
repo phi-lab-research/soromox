@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from ..frames import Frame
 from ..specs import JointSpec, LinkSpec
 from .passive import CoordinateImpedance
-from .transmissions import JointTransmission
+from .transmissions import CoordinateTransmission
 from .transmissions.routing.route import (
     BranchedRoute,
     CylinderWrap,
@@ -50,15 +50,12 @@ def _validate_route(
         raise ValueError("Route frame owner is outside this model")
 
 
-def validate_loads(
-    spec: ModelSpec, owners: set[LinkSpec | JointSpec], joints: set[JointSpec]
-) -> None:
+def validate_loads(spec: ModelSpec, owners: set[LinkSpec | JointSpec]) -> None:
     """Check each active and passive physical load once.
 
     Args:
         spec: Physical graph with frozen actuator and passive sequences.
         owners: Physical frame owners, excluding individual compound motions.
-        joints: Owned joints including scalar motions in compound joints.
 
     Raises:
         ValueError: If a load repeats, a target is foreign or a spring or
@@ -85,10 +82,9 @@ def validate_loads(
     if len(set(targets)) != len(targets):
         raise ValueError("A transmission cannot carry duplicate loads")
     for target in targets:
-        if isinstance(target, JointTransmission):
-            selected = target.joints
-            if not joints.issuperset(selected):
-                raise ValueError("Transmission joint is outside this model")
+        if isinstance(target, CoordinateTransmission):
+            if any(coordinate.owner not in owners for coordinate in target.coordinates):
+                raise ValueError("Transmission coordinate is outside this model")
         else:
             route = target.route
             if isinstance(route, BranchedRoute):

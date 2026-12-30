@@ -110,10 +110,14 @@ def test_filter_and_custom_fields() -> None:
         effort_units=("Nm",),
     )
     first = smx.ActuatorSpec(
-        "first", transmission=smx.JointTransmission(shoulder), model=actuator_model
+        "first",
+        transmission=smx.CoordinateTransmission(shoulder.coordinate()),
+        model=actuator_model,
     )
     second = smx.ActuatorSpec(
-        "second", transmission=smx.JointTransmission(elbow), model=actuator_model
+        "second",
+        transmission=smx.CoordinateTransmission(elbow.coordinate()),
+        model=actuator_model,
     )
     params = arm.with_actuators(first, second).build().parameters
     assert params[first].gear.shape == ()
