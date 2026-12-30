@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast, overload
 
 from .. import execution
 from .actuation.actuators import ActuatorSpec
+from .actuation.transmissions import FixedRatioTransmission
 from .constraints import CoordinateConstraint
 from .layout import JointLayout, LinkLayout, resolve_impedance_indices, resolve_layout
 from .parameter_refs import ModelParameters
@@ -58,7 +59,7 @@ class Model:
 
         Raises:
             TypeError: If a spatial discretization has the wrong type.
-            ValueError: If strain support, impedance targets or integration rules are invalid.
+            ValueError: If strain support, coordinate targets or integration rules are invalid.
         """
         object.__setattr__(self, "_layout_signature", None)
         object.__setattr__(self, "spec", spec)
@@ -100,6 +101,11 @@ class Model:
         object.__setattr__(self, "_state_slices", tuple(states))
 
         # A strain selector is only resolvable after choosing the basis.
+        for drive in spec.actuators:
+            for target in drive.transmissions:
+                if isinstance(target, FixedRatioTransmission):
+                    for coordinate in target.coordinates:
+                        self[coordinate]
         for constraint in spec.constraints:
             if isinstance(constraint, CoordinateConstraint):
                 self[constraint.coordinate]

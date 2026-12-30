@@ -185,6 +185,18 @@ class Actuator(_View):
         return self.owner._command_slices[self.index]
 
     @property
+    def effort(self) -> slice:
+        """Locate output channels independently of commands and memory.
+
+        Returns:
+            Effort columns in transmission order.
+        """
+        start = sum(
+            drive.num_efforts for drive in self.owner.spec.actuators[: self.index]
+        )
+        return slice(start, start + self.spec.num_efforts)
+
+    @property
     def actuator_state(self) -> slice:
         """Locate the memory for this drive.
 

@@ -59,7 +59,7 @@ This model uses the flexor. To switch to the valve use
 an `ElasticTendon`. It carries tension only when taut.
 
 ```python
-spring = smx.ElasticTendon(flexor.transmission, rest_length=0.19, stiffness=500.0)
+spring = smx.ElasticTendon(flexor.transmissions[0], rest_length=0.19, stiffness=500.0)
 passive = spec.with_actuators().with_passive_elements(spring)
 ```
 
@@ -90,7 +90,12 @@ actuator_model = smx.CustomActuatorModel(
     measurements=("rate",),
 )
 pair = smx.ActuatorSpec(
-    "pair", transmission=(smx.JointEffort(shoulder), smx.JointEffort(elbow)), model=actuator_model,
+    "pair",
+    transmission=(
+        smx.FixedRatioTransmission(shoulder.coordinate()),
+        smx.FixedRatioTransmission(elbow.coordinate()),
+    ),
+    model=actuator_model,
 )
 coupled = arm.with_actuators(pair).build(spatial_discretization=smx.GVS.rigid())
 assert (pair.num_control_inputs, pair.num_actuator_states, pair.num_efforts) == (3, 4, 2)

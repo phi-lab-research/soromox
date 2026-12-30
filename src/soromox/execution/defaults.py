@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .. import model as sm
+from .actuation.layout import custom_spans, profile_samples
 from .arrays import Control, Parameters, State
 
 if TYPE_CHECKING:
@@ -112,12 +113,17 @@ def parameter_values(model: sm.Model) -> dict[tuple, np.ndarray]:
             add(drive, "time_constant", drive.command_filter.time_constant)
         if len(drive.transmissions) == 1:
             target = drive.transmissions[0]
-            if isinstance(target, sm.JointEffort):
+            if (
+                isinstance(target, sm.FixedRatioTransmission)
+                and len(target.coordinates) == 1
+            ):
                 add(drive, "gear", target.gear)
             if isinstance(target, sm.Chamber):
                 add(drive, "area", target.area)
         for parameter in getattr(drive.model, "parameters", ()):
             add(drive, "custom:" + parameter.name, parameter.values)
+    for span, (_, owner, key) in custom_spans(model).items():
+        add(owner, key, profile_samples(model, span, span.routing.profile))
     return leaves
 
 

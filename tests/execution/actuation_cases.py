@@ -7,7 +7,7 @@ import numpy as np
 
 from soromox import ModelRuntime
 from soromox import model as sm
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import compliant_arm, filtered_flexor, uniform_rod
 
 
 def check_actuation(prepare: Callable, array: Callable, host: Callable) -> None:
@@ -21,7 +21,7 @@ def check_actuation(prepare: Callable, array: Callable, host: Callable) -> None:
     arm = compliant_arm()
     drive = sm.ActuatorSpec(
         "shoulder_motor",
-        transmission=sm.JointEffort(arm.joints[0], gear=-2.0),
+        transmission=sm.FixedRatioTransmission(arm.joints[0].coordinate(), gear=-2.0),
         model=sm.DirectEffort(),
     )
     run = prepare(arm.with_actuators(drive).build())
@@ -87,7 +87,7 @@ def mixed_actuators() -> sm.Model:
     hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1))
     motor = sm.ActuatorSpec(
         "motor",
-        transmission=sm.JointEffort(hinge, gear=-2.0),
+        transmission=sm.FixedRatioTransmission(hinge.coordinate(), gear=-2.0),
         model=sm.DirectEffort(),
         command_ranges=((-1.0, 1.0),),
     )
@@ -108,7 +108,7 @@ def mixed_actuators() -> sm.Model:
     brake = replace(
         motor,
         name="brake",
-        transmission=sm.JointEffort(hinge, gear=3.0),
+        transmission=sm.FixedRatioTransmission(hinge.coordinate(), gear=3.0),
         command_filter=sm.FirstOrderFilter(time_constant=0.5),
     )
     assist = replace(
@@ -185,3 +185,256 @@ def check_mixed_actuation(
     np.testing.assert_allclose(
         host(runtime.actuation_matrix(invalid, state)), expected, atol=1e-14
     )
+
+
+def check_coordinate_transmissions(
+    prepare: Callable, array: Callable, host: Callable
+) -> None:
+    """Check mixed coordinate rows and per-world gear edits against virtual work.
+
+    Args:
+        prepare: Bind two double precision worlds.
+        array: Convert inputs to native arrays.
+        host: Copy output for independent checks.
+    """
+    rod = uniform_rod("rod", 0.2)
+    hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1))
+    first = rod.strain_coordinate(component="kappa_z")
+    last = rod.strain_coordinate(component="kappa_z", cell=1, mode=1)
+    bend = sm.ActuatorSpec(
+        "bend",
+        transmission=sm.FixedRatioTransmission(last, gear=-2.0, coordinate_unit="rad"),
+        model=sm.DirectEffort(),
+    )
+    coupled = sm.ActuatorSpec(
+        "coupled",
+        transmission=sm.FixedRatioTransmission(
+            coordinates=(last, hinge.coordinate(), first),
+            coefficients=(0.5, -2.0, 1.5),
+            offset=0.1,
+            coordinate_unit="m",
+        ),
+        model=sm.DirectEffort(),
+    )
+    model = sm.ModelSpec(rod, root_joint=hinge, actuators=(bend, coupled)).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, cells=2, strain_components=("kappa_z",)
+        )
+    )
+    run = prepare(model)
+    params = run.parameters().at[bend].set(gear=array([-2.0, 3.0]))
+    state = run.state(
+        params,
+        q=array([[0.1, 0.2, 0.3, 0.4, 0.5]]),
+        v=array([[0.5, 0.4, 0.3, 0.2, 0.1]]),
+    )
+    control = run.control(bend=array([[2.0]]), coupled=array([[4.0]]))
+    np.testing.assert_allclose(
+        host(run.transmission_coordinates(params, state)), [[-1.0, 0.45], [1.5, 0.45]]
+    )
+    rates = host(run.transmission_rates(params, state))
+    np.testing.assert_allclose(rates, [[-0.2, -0.35], [0.3, -0.35]])
+    expected = np.array([[-8.0, 6.0, 0.0, 0.0, -2.0], [-8.0, 6.0, 0.0, 0.0, 8.0]])
+    force = host(run.actuation_force(params, state, control))
+    np.testing.assert_allclose(force, expected)
+    np.testing.assert_allclose(
+        host(run.actuation_matrix(params, state)) @ [2.0, 4.0], expected
+    )
+    np.testing.assert_allclose(
+        np.sum(force * host(state.v), axis=1), rates @ [2.0, 4.0]
+    )
+    query = run.query("forward_dynamics", wrt=("control",))
+    with query.linearize(params, state, control)[1] as linear:
+        response = host(linear.jvp(control=control))
+    inertia = host(run.inertia_matrix(params, state))
+    np.testing.assert_allclose(
+        (inertia @ response[..., None])[..., 0], expected, atol=1e-8
+    )
+
+
+def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> None:
+    """Check virtual work for a fixed gear ratio and offset spatial chords.
+
+    Args:
+        prepare: Bind the mechanism.
+        array: Convert inputs to native arrays.
+        host: Copy output for independent checks.
+    """
+    tree = compliant_arm()
+    chord = sm.Span(
+        sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.3))), tree.links[-1].tip
+    )
+    targets = (
+        sm.FixedRatioTransmission(
+            coordinates=tuple(j.coordinate() for j in tree.joints),
+            coefficients=(2.0, -1.0),
+            offset=0.1,
+        ),
+        sm.Tendon(chord),
+        sm.Pushrod(chord),
+        sm.Chamber(chord, area=2.0e-5),
+    )
+    drives = tuple(
+        sm.ActuatorSpec(f"d{i}", transmission=target, model=sm.DirectEffort())
+        for i, target in enumerate(targets)
+    )
+    model = tree.with_actuators(*drives).build()
+    assert model[drives[-1]].effort == slice(3, 4)
+    run = prepare(model)
+    p = run.parameters()
+    x = run.state(p, v=array([[0.4, 0.7]]))
+    u = run.control(
+        **{f"d{i}": array([[value]]) for i, value in enumerate((0.5, 1.0, 1.0, 1e5))}
+    )
+    points = host(run.route_geometry(p, x, chord))
+    np.testing.assert_allclose(
+        points[0], [[0.9, 0.0, 0.3], [0.9, 0.0, 0.0]], atol=1.0e-12
+    )
+    effort = host(run.actuator_efforts(p, x, u))
+    np.testing.assert_allclose(effort, [[0.5, 1.0, 1.0, 1.0e5]] * 2)
+    np.testing.assert_allclose(
+        host(run.transmission_coordinates(p, x)), [[0.1, -0.3, 0.3, 6.0e-6]] * 2
+    )
+    rates = host(run.transmission_rates(p, x))
+    force = host(run.actuation_force(p, x, u))
+    np.testing.assert_allclose(force, [[1.0, -0.5 + 0.4 * 2.0]] * 2, atol=1.0e-12)
+    np.testing.assert_allclose(
+        np.sum(rates * effort, axis=1), np.sum(force * host(x.v), axis=1)
+    )
+
+    rod = filtered_flexor()
+    link = rod.root
+
+    def offset(
+        fraction: float, fields: tuple
+    ) -> tuple[tuple[float, float], tuple[float, float]]:
+        """Return an offset and slope in normalized span coordinates."""
+        return (0.003, 0.0), (0.0, 0.0)
+
+    for profile, slope in (
+        (
+            sm.routing.PrescribedPath(
+                profile=sm.routing.CustomProfile(
+                    name="offset",
+                    version="1",
+                    start_yz=(0.003, 0.0),
+                    end_yz=(0.003, 0.0),
+                    breakpoints=(0.3,),
+                    evaluate=offset,
+                )
+            ),
+            0.0,
+        ),
+        (
+            sm.routing.PrescribedPath.helical(radius=0.003, turns=2.0),
+            0.003 * 2 * np.pi / 0.1,
+        ),
+        (
+            sm.routing.PrescribedPath.piecewise_linear(
+                knots=(0.0, 0.25, 1.0),
+                offsets_yz=((0.003, 0), (0.003, 0.002), (0.003, 0)),
+            ),
+            None,
+        ),
+        (
+            sm.routing.PrescribedPath.helical(radius=0.003, pitch=0.1),
+            0.003 * 2 * np.pi / 0.1,
+        ),
+    ):
+        span = sm.Span(
+            link.frame(fraction=0.0, offset_yz=(0.003, 0)),
+            link.frame(fraction=1.0, offset_yz=(0.003, 0)),
+            routing=profile,
+        )
+        spec = rod.with_actuators(
+            sm.ActuatorSpec(
+                "extra", transmission=sm.Pushrod(span), model=sm.DirectEffort()
+            )
+        )
+        run = prepare(
+            spec.build(
+                spatial_discretization=sm.GVS.legendre(
+                    order=0, strain_components=("kappa_z",)
+                )
+            )
+        )
+        params = run.parameters()
+        expected = (
+            np.hypot(0.05, 0.002) + np.hypot(0.15, 0.002)
+            if slope is None
+            else 0.2 * np.hypot(1.0, slope)
+        )
+        np.testing.assert_allclose(
+            host(run.transmission_coordinates(params, run.state(params)))[:, 0],
+            expected,
+        )
+
+        points = host(run.route_geometry(params, run.state(params), span))
+        np.testing.assert_allclose(
+            points[0, [0, -1]], [[0.0, 0.003, 0.0], [0.2, 0.003, 0.0]], atol=1.0e-12
+        )
+        if isinstance(profile.profile, sm.routing.CustomProfile):
+
+            def curved(
+                fraction: float, fields: tuple
+            ) -> tuple[tuple[float, float], tuple[float, float]]:
+                """Bow the middle of the route while keeping its anchors fixed."""
+                return (0.003, 0.04 * fraction * (1 - fraction)), (
+                    0.0,
+                    0.04 * (1 - 2 * fraction),
+                )
+
+            bow = sm.routing.CustomProfile(
+                name="bow",
+                version="1",
+                start_yz=(0.003, 0),
+                end_yz=(0.003, 0),
+                breakpoints=(0.3,),
+                evaluate=curved,
+            )
+            changed = run.update_route_profile(params, span, [profile.profile, bow])
+            state = run.state(changed)
+            points = host(run.route_geometry(changed, state, span))
+            np.testing.assert_allclose(points[0, :, 2], 0.0, atol=1e-12)
+            assert np.max(points[1, :, 2]) > 0.008
+            lengths = host(run.transmission_coordinates(changed, state))[:, 0]
+            assert lengths[1] > lengths[0]
+            np.testing.assert_allclose(lengths[0], 0.2)
+        edited = params.at[link].set(length=array([0.1, 0.4]))
+        if slope is not None:
+            length = np.array([0.1, 0.4])
+            distance = 0.2 if getattr(profile.profile, "turns", None) else length
+            np.testing.assert_allclose(
+                host(run.transmission_coordinates(edited, run.state(edited)))[:, 0],
+                np.hypot(length, slope * distance),
+            )
+
+    # A half turn would disconnect the prescribed exit from the chord.
+    inlet = link.frame(fraction=0.0, offset_yz=(0.003, 0))
+    outlet = link.frame(fraction=1.0, offset_yz=(0.003, 0))
+    helix = sm.Span(
+        inlet,
+        outlet,
+        routing=sm.routing.PrescribedPath.helical(radius=0.003, pitch=0.05),
+    )
+    chord = sm.Span(outlet, sm.world_frame.offset(sm.Transform(xyz=(0.3, 0.003, 0))))
+    drive = sm.ActuatorSpec(
+        "wound",
+        transmission=sm.Tendon(sm.Route((helix, chord))),
+        model=sm.DirectEffort(),
+    )
+    run = prepare(
+        rod.with_actuators(drive).build(
+            spatial_discretization=sm.GVS.legendre(
+                order=0, strain_components=("kappa_z",)
+            )
+        )
+    )
+    params = run.parameters().at[link].set(length=array([0.25, 0.225]))
+    state = run.state(params)
+    for query, args in (
+        (run.route_geometry, (helix,)),
+        (run.transmission_coordinates, ()),
+    ):
+        _, status = query(params, state, *args, errors="return")
+        np.testing.assert_array_equal(host(status.code), [0, 1])

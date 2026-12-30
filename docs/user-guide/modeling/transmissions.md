@@ -1,10 +1,7 @@
 # Transmissions
 
-A transmission defines the coordinate on which an effort acts. Use
-`JointEffort` for a geared joint, `FixedTransmission` for a weighted sum of
-joint coordinates, or a route through the mechanism for axial force or
-pressure. The [actuator model](actuation.md) determines how much effort the
-drive supplies.
+A transmission defines the coordinate on which an effort acts. The
+[actuator model](actuation.md) determines how much effort the drive supplies.
 
 ## Reuse a route for different drives
 
@@ -48,6 +45,28 @@ a single span or a serial `Route` of spans and guides for a chamber or
 pushrod. These support lossless routing. Tensile drives also support
 pulley branches, cylinder wraps, spools and friction.
 
+## Drive joint and strain coordinates
+
+Use `FixedRatioTransmission(hinge.coordinate(), gear=-2.0)` for a single
+joint motion. A fixed ratio for each input lets you combine the motion with a
+bending coefficient of the rod defined above.
+
+```python
+hinge = smx.JointSpec.revolute("hinge", axis=(0, 0, 1))
+transmission = smx.FixedRatioTransmission(
+    coordinates=(hinge.coordinate(), rod.strain_coordinate(component="kappa_z")),
+    coefficients=(1.0, -0.2),
+    offset=0.01,
+    coordinate_unit="rad",
+)
+```
+
+The output starts at 0.01 rad when both inputs are zero. The offset changes
+only the position. Each coefficient converts its input into the output unit. Specify
+`coordinate_unit` for strain coefficients, whose units depend on the basis,
+and when mixing angles and distances. For a compound joint, select one
+motion with `wrist.coordinate(motion=hinge)`.
+
 ## Choose a routing model
 
 Omitting `routing` selects `ShortestPath()`, the straight chord between the
@@ -62,12 +81,12 @@ helix = smx.routing.PrescribedPath.helical(radius=0.003, pitch=0.05)
 wound = smx.Span(inlet, outlet, routing=helix)
 ```
 
-Measure a prescribed profile from its entrance even for a reversed span.
-For piecewise linear offsets, supply increasing knots from 0 to 1. Match
-both anchors. Use a [route](../../api/model/transmissions.md) to combine
-spans with guides, cylinder wraps or an initial spool. A wrap is lossless
-by default. Use `Capstan` for static and sliding friction at a bend or
-`Attenuation` for distributed sliding loss along a prescribed span.
+Use `turns=4` to keep the winding count when the rod length changes.
+With fixed pitch, the helix must still meet the outlet after a length edit.
+
+Use `run.route_geometry(params, state, span)` to inspect the route in world
+coordinates. For guides, wraps and custom profiles, see the
+[transmission reference](../../api/model/transmissions.md).
 
 ## Inspect the tendon example in USD
 

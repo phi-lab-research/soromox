@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, overload
 
 from .actuation.actuator_models import CustomActuatorModel
-from .actuation.transmissions import Chamber, JointEffort
+from .actuation.transmissions import Chamber, FixedRatioTransmission
 from .cross_sections import CrossSectionProfile, MaterialProfile
 from .selection import _validate
 from .specs import JointSpec
@@ -243,9 +243,11 @@ def _field_shape(entity: Entity, name: str) -> tuple[int, ...]:
             return ()
         if len(entity.spec.transmissions) == 1:
             target = entity.spec.transmissions[0]
-            if (name == "gear" and isinstance(target, JointEffort)) or (
-                name == "area" and isinstance(target, Chamber)
-            ):
+            if (
+                name == "gear"
+                and isinstance(target, FixedRatioTransmission)
+                and len(target.coordinates) == 1
+            ) or (name == "area" and isinstance(target, Chamber)):
                 return ()
     raise ValueError(f"Parameter {name!r} is unavailable on {entity.spec.name!r}")
 

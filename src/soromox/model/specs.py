@@ -311,7 +311,7 @@ class LinkSpec(_FrameOwner):
     def strain_coordinate(
         self, *, component: str, mode: int = 0, cell: int = 0
     ) -> Coordinate:
-        """Select one strain coefficient for a passive element.
+        """Select one strain coefficient for a transmission, constraint or passive load.
 
         Args:
             component: Strain component, for example "kappa_z".

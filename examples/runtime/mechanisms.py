@@ -65,7 +65,9 @@ def articulated() -> sm.Model:
     )
     elbow = sm.JointSpec.revolute("elbow", axis=(0, 1, 0), stiffness=0.3, damping=0.01)
     motor = sm.ActuatorSpec(
-        "motor", model=sm.DirectEffort(), transmission=sm.JointEffort(shoulder)
+        "motor",
+        model=sm.DirectEffort(),
+        transmission=sm.FixedRatioTransmission(shoulder.coordinate()),
     )
     return (
         sm.ModelSpec(upper, root_joint=shoulder, actuators=[motor])

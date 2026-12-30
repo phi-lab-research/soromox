@@ -8,7 +8,9 @@ from ...runtime import ModelRuntime
 from ..math.expressions import ExpressionGraph, step
 from ..math.expressions.lie_algebra import so3
 from ..math.expressions.spatial import configuration_rate
-from ..mechanics.expressions.kinematics import attachment_pose
+from ..mechanics.expressions.kinematics import (
+    attachment_pose,
+)
 
 
 def constrained_acceleration(

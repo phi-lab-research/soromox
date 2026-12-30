@@ -1,16 +1,14 @@
 """Mechanical transmissions and their routing choices."""
 
 from . import routing
-from .fixed import FixedTransmission
-from .joint import JointEffort
+from .fixed_ratio import FixedRatioTransmission
 from .threadlike import Chamber, Pushrod, Tendon, ThreadlikeTransmission
 
-Transmission = JointEffort | FixedTransmission | Tendon | Pushrod | Chamber
+Transmission = FixedRatioTransmission | Tendon | Pushrod | Chamber
 
 __all__ = [
     "Chamber",
-    "FixedTransmission",
-    "JointEffort",
+    "FixedRatioTransmission",
     "Pushrod",
     "Tendon",
     "ThreadlikeTransmission",

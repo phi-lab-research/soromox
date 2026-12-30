@@ -157,5 +157,5 @@ def test_rigid_tendon_driven_rod(flatten: bool) -> None:
         assert span.GetRelationship("soromox:segment").GetTargets() == [stem.GetPath()]
         assert not span.HasRelationship("soromox:spatialDiscretization")
         assert root.GetChild("Pull").GetRelationship(
-            "soromox:transmission"
+            "soromox:transmissions"
         ).GetTargets() == [tendon.GetPath()]

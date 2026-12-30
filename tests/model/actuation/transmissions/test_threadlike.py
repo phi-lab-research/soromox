@@ -14,7 +14,7 @@ from tests.cases.mechanisms import (
 def test_one_route_for_tension_compression_and_pressure() -> None:
     """Share geometry while keeping coordinate signs, units and actuator models distinct."""
     spec = filtered_flexor()
-    tensile = spec.actuators[0].transmission
+    tensile = spec.actuators[0].transmissions[0]
     route = tensile.route
     push = smx.Pushrod(route)
     chamber = smx.Chamber(route, area=2e-5)

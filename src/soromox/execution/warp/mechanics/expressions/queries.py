@@ -136,7 +136,7 @@ def eval_query(
             )
         if name in ("forward_dynamics", "state_derivative", "step"):
             force, zdot = eval_actuation(
-                graph, model, params, q, z, values.get("control")
+                graph, runtime, params, q, z, values.get("control")
             )
             external = values.get("external_force")
             if external is not None:

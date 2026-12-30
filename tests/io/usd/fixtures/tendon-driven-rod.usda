@@ -95,6 +95,14 @@ def Xform "TendonDrivenRod"
                     custom double soromox:pitch = 0.05
                     custom double soromox:phase = 0
                 }
+                "fixedTurns" {
+                    custom uniform token soromox:kind = "prescribedPath"
+                    custom rel soromox:segment = </TendonDrivenRod/Stem>
+                    custom uniform token soromox:profile = "helical"
+                    custom double soromox:radius = 0.003
+                    custom double soromox:turns = 4
+                    custom double soromox:phase = 0
+                }
                 "unconstrained" {
                     custom uniform token soromox:kind = "shortestPath"
                 }
@@ -107,7 +115,7 @@ def Xform "TendonDrivenRod"
     }
     def Scope "Pull" {
         custom uniform token soromox:kind = "actuator"
-        custom rel soromox:transmission = </TendonDrivenRod/Flexor>
+        custom rel soromox:transmissions = </TendonDrivenRod/Flexor>
         custom rel soromox:model = </TendonDrivenRod/Direct>
         custom rel soromox:commandFilter = </TendonDrivenRod/Filter>
         custom uniform token soromox:commandUnit = "N"
