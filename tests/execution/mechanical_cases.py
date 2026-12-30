@@ -207,7 +207,7 @@ def check_compound_screw(prepare: Prepare, array: ArrayFactory, host: ToHost) ->
     )
     drive = sm.ActuatorSpec(
         "motor",
-        transmission=sm.FixedRatioTransmission(slide.coordinate(), gear=-2.0),
+        transmission=sm.FixedRatioTransmission(travel, gear=-2.0),
         model=sm.DirectEffort(),
     )
     model = sm.ModelSpec(body, root_joint=mount, actuators=(drive,)).build()
