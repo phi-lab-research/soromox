@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
-from tests.cases.mechanisms import compliant_arm
+from tests.cases.mechanisms import compliant_arm, rotary_stage
 from tests.execution.constraint_cases import (
     check_constraints,
     check_floating_pin,
@@ -110,3 +110,27 @@ def test_closed_projection_derivative() -> None:
         np.testing.assert_allclose(
             np.asarray(jac).reshape(2, 2), np.diag([1.0, 0.0]), atol=1.0e-12
         )
+
+
+def test_mixed_scale_projection() -> None:
+    """Keep a millimetre pin independent of a unit angular constraint in FP32."""
+    tree = rotary_stage()
+    offset = sm.Transform(xyz=(0.001, 0, 0))
+    lock = sm.CoordinateConstraint(
+        "hold", tree.joints[1].coordinate(), 0.0, relation="equal"
+    )
+    model = (
+        tree.constrain(
+            "pin",
+            sm.world_frame.offset(offset),
+            tree.root.base.offset(offset),
+            kind="point",
+        )
+        .with_constraints(lock)
+        .build()
+    )
+    run = model.prepare(backend="jax", device="cpu", dtype="float32")
+    params = run.parameters()
+    guess = run.state(params, q=run.import_arrays(np.array([[0.2, 0.1]], np.float32)))
+    projected = run.project_state(params, guess)
+    np.testing.assert_allclose(projected.q, 0.0, atol=0.002)

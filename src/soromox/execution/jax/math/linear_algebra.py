@@ -183,3 +183,20 @@ def small_matrix_product(left: Array, right: Array) -> Array:
         Matrix product with shape (..., m, n).
     """
     return jnp.sum(left[..., None] * right[..., None, :, :], axis=-2)
+
+
+def least_squares_with_multipliers(matrix: Array, rhs: Array) -> tuple[Array, Array]:
+    """Solve a batched least squares problem in the original row units.
+
+    Args:
+        matrix: Possibly rank deficient matrices of shape (..., m, n).
+        rhs: Right hand sides of shape (..., m).
+
+    Returns:
+        Minimum norm solutions x and minimum norm dual vectors y satisfying
+        matrix.T @ y = x. Factor the rectangular matrix directly to avoid
+        squaring its condition number when determining numerical rank.
+    """
+    inverse = jnp.linalg.pinv(matrix)
+    solution = (inverse @ rhs[..., None])[..., 0]
+    return solution, (inverse.swapaxes(-2, -1) @ solution[..., None])[..., 0]

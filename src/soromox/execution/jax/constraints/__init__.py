@@ -11,6 +11,7 @@ from ...arrays import Parameters, State
 from ...constraints import ConstraintResult, ConstraintRows, EquationBlock, shifted
 from ...status import OPERATION_IDS, Status
 from ..math.lie_algebra import so3
+from ..math.linear_algebra import least_squares_with_multipliers
 from ..mechanics.inertia_solve import solve_generalized_loads
 from ..status import make_status, merge_status
 
@@ -146,9 +147,13 @@ def _solve(
     scaled = scale[:, :, None] * matrix * scale[:, None, :]
     tol = 32 * jnp.finfo(matrix.dtype).eps * matrix.shape[1]
     rank = jnp.sum(jnp.linalg.eigvalsh(scaled) > tol, axis=1)
-    if position:
-        # Near a redundant pin, scaling a vanishing row to unit length
-        # overweights its second-order error and stalls Newton convergence.
+    # In single precision forming the Gram matrix can lose independent
+    # millimetre scale rows. In double precision reuse the symmetric solve
+    # to avoid a rectangular SVD for every Newton iteration.
+    direct_fit = position and jac.dtype == jnp.float32
+    if direct_fit:
+        correction, multipliers = least_squares_with_multipliers(jac, -residual)
+    elif position:
         multipliers = -_product(
             jnp.linalg.pinv(matrix, rtol=tol, hermitian=True), residual
         )
@@ -165,7 +170,8 @@ def _solve(
         multipliers = -scale * _product(
             jnp.linalg.pinv(scaled, rtol=tol, hermitian=True), scale * residual
         )
-    correction = _product(response, multipliers)
+    if not direct_fit:
+        correction = _product(response, multipliers)
     error = residual + _product(jac, correction) + regularization * multipliers
     ok = jnp.all(jnp.abs(error) <= 100 * tol * (1 + jnp.abs(residual)), axis=1)
     return (
