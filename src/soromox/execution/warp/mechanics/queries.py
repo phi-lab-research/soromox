@@ -322,9 +322,14 @@ def _launch_cuda_tree_dynamics(
             device=device,
             block_dim=32,
         )
+    eliminate = (
+        tree_kernels.eliminate_projected_branches_cuda_kernel
+        if sites.ranges is not None
+        else tree_kernels.eliminate_branches_cuda_kernel
+    )
     for first_branch, count in reversed(recursive_stages.blocks.levels):
         submit.launch(
-            tree_kernels.eliminate_branches_cuda_kernel,
+            eliminate,
             dim=(count, num_worlds),
             inputs=[
                 *motion,
