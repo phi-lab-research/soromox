@@ -12,6 +12,7 @@ from .kernels.motion import (
     initialize_motion_root,
 )
 from .kinematics import (
+    Motion,
     MotionWorkspace,
     active_columns,
     eval_frame_motion,
@@ -20,6 +21,57 @@ from .kinematics import (
 )
 from .queries import launch_cuda_increments, launch_pack_operands
 from .workspace import _allocate_workspace, _MechanicsBuffers
+
+
+@wp.func
+def frame_velocity_and_bias(frame: Motion) -> tuple[Vec6d, Vec6d]:
+    """Shift spatial rates and convective acceleration to the frame origin.
+
+    Args:
+        frame: World motion of the attachment.
+
+    Returns:
+        Angular and linear velocity and bias acceleration in world axes.
+    """
+    speed = point_column(frame.velocity, frame.position)
+    acceleration = point_column(frame.bias_acceleration, frame.position)
+    correction = wp.cross(angular_part(speed), linear_part(speed))
+    for i in range(3):
+        acceleration[i + 3] += correction[i]
+    return speed, acceleration
+
+
+@wp.func
+def frame_jacobian_column(
+    motion: MotionWorkspace,
+    world: int,
+    node: int,
+    sources: wp.array2d[int],
+    column: int,
+) -> Vec6d:
+    """Read one velocity column at a frame origin from dense or compact storage.
+
+    Args:
+        motion: Composed traversal.
+        world: Local world index.
+        node: Frame target, zero for the fixed world.
+        sources: Recursive source node and local slot per velocity.
+        column: Generalized velocity index.
+
+    Returns:
+        Angular and linear velocity for unit speed, zero for unrelated branches.
+    """
+    source = node
+    slot = column
+    if node > 0 and motion.recursive:
+        source = sources[column, 0]
+        slot = sources[column, 1]
+    if source > 0:
+        return point_column(
+            motion.motion_columns[world, source, slot],
+            motion.poses[world, node].position,
+        )
+    return Vec6d()
 
 
 @wp.func
@@ -47,11 +99,8 @@ def _write_frame_motion(
         Frame origin for shifting the Jacobian columns.
     """
     frame = motion.poses[w, node]
-    speed = point_column(frame.velocity, frame.position)
-    acceleration = point_column(frame.bias_acceleration, frame.position)
-    linear = linear_part(acceleration) + wp.cross(
-        angular_part(speed), linear_part(speed)
-    )
+    speed, acceleration = frame_velocity_and_bias(frame)
+    linear = linear_part(acceleration)
     for i in range(3):
         pose[w, i, 3] = wp.where(valid, frame.position[i], wp.float64(wp.nan))
         for j in range(3):
@@ -234,16 +283,9 @@ def _gather_frame_response_kernel(
         None. Write all frame outputs, including zero columns for unrelated branches.
     """
     w = first_world + wp.tid()
-    position = _write_frame_motion(w, motion, node, codes[w] == 0, pose, velocity, bias)
+    _write_frame_motion(w, motion, node, codes[w] == 0, pose, velocity, bias)
     for j in range(jacobian.shape[2]):
-        source = node
-        slot = j
-        if motion.recursive:
-            source = sources[j, 0]
-            slot = sources[j, 1]
-        column = Vec6d()
-        if source > 0:
-            column = point_column(motion.motion_columns[w, source, slot], position)
+        column = frame_jacobian_column(motion, w, node, sources, j)
         for i in range(6):
             jacobian[w, i, j] = column[i]
 

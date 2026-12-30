@@ -142,16 +142,19 @@ def _prepare_recursive_dynamics(
     """
     code = int(0)
     zero = wp.float64(0.0)
-    valid = eval_frame_motion(
-        motion_workspace,
-        packed_params,
-        world,
-        configuration_offset,
-        num_dofs,
-        True,
-        compute_bias_acceleration,
-        reuse_poses_and_columns,
-    )
+    if dynamics_workspace.projection_motion_codes.shape[0]:
+        valid = dynamics_workspace.projection_motion_codes[world] == 0
+    else:
+        valid = eval_frame_motion(
+            motion_workspace,
+            packed_params,
+            world,
+            configuration_offset,
+            num_dofs,
+            True,
+            compute_bias_acceleration,
+            reuse_poses_and_columns,
+        )
     if (
         not initialize_armature_and_passive_terms(
             dynamics_workspace, packed_params, world, configuration_offset, num_dofs
@@ -769,6 +772,65 @@ def eliminate_block(
 
 
 @wp.func
+def _clear_column_padding(motion_workspace: MotionWorkspace, world: int) -> None:
+    """Clear unused slots before combining compact motion columns.
+
+    Args:
+        motion_workspace: Traversal with block-local column storage.
+        world: Local world index.
+
+    Returns:
+        None. Preserve the active prefix of each increment.
+    """
+    for node in range(1, motion_workspace.steps.shape[0]):
+        start, stop = active_columns(motion_workspace, node)
+        for col_index in range(stop - start, motion_workspace.motion_columns.shape[2]):
+            motion_workspace.motion_columns[world, node, col_index] = Vec6d()
+
+
+@wp.kernel(enable_backward=False)
+def evaluate_projection_motion_cpu_kernel(
+    first_world: int,
+    motion_workspace: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    factors: RecursiveFactors,
+    status_codes: wp.array[int],
+) -> None:
+    """Compose the trial positions and columns for CPU projection.
+
+    Args:
+        first_world: First row assigned to the worker.
+        motion_workspace: Dynamics traversal containing the closure frames.
+        packed_params: Physical fields and current projection iterate.
+        configuration_offset: Velocity aligned offset of the configuration.
+        num_dofs: Generalized velocity width.
+        factors: Column prefix schedule, empty for dense storage.
+        status_codes: Local validity for row assembly and subsequent factorization.
+
+    Returns:
+        None. Write the poses, columns and diagnostics for this iterate.
+    """
+    world = first_world + wp.tid()
+    if motion_workspace.recursive:
+        _clear_column_padding(motion_workspace, world)
+    valid = eval_frame_motion(
+        motion_workspace,
+        packed_params,
+        world,
+        configuration_offset,
+        num_dofs,
+        True,
+        False,
+    )
+    if motion_workspace.recursive:
+        for j in range(factors.column_prefixes.shape[0]):
+            accumulate_columns(motion_workspace, factors, world, j)
+    status_codes[world] = wp.where(valid, 0, _INVALID)
+
+
+@wp.func
 def solve_recursive_dynamics(
     world: int,
     packed_params: wp.array2d[wp.float64],
@@ -800,13 +862,8 @@ def solve_recursive_dynamics(
     reuse = match_projection(
         dynamics_workspace, packed_params, world, configuration_offset, num_dofs
     )
-    if not reuse:
-        for node in range(1, motion_workspace.steps.shape[0]):
-            start, stop = active_columns(motion_workspace, node)
-            for col_index in range(
-                stop - start, motion_workspace.motion_columns.shape[2]
-            ):
-                motion_workspace.motion_columns[world, node, col_index] = Vec6d()
+    if not reuse and dynamics_workspace.projection_motion_codes.shape[0] == 0:
+        _clear_column_padding(motion_workspace, world)
     code = _prepare_recursive_dynamics(
         packed_params,
         configuration_offset,
@@ -821,7 +878,7 @@ def solve_recursive_dynamics(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
     # Motion due to this cell only, accumulated to each sample.
-    if not reuse:
+    if not reuse and dynamics_workspace.projection_motion_codes.shape[0] == 0:
         for j in range(factors.column_prefixes.shape[0]):
             accumulate_columns(motion_workspace, factors, world, j)
     count = factors.elimination_blocks.shape[0]

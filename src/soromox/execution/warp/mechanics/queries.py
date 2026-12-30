@@ -119,10 +119,10 @@ def launch_cuda_increments(
     )
 
 
-def _launch_cuda_dense_stages(
+def _launch_cuda_dense_motion(
     group: _MechanicsBuffers, configuration_offset: int, num_dofs: int
 ) -> None:
-    """Submit the dense forward dynamics stages on the caller's CUDA stream.
+    """Compose dense poses and columns for CUDA dynamics or projection.
 
     Args:
         group: Bound descriptors, operands, stage storage and destinations.
@@ -160,6 +160,28 @@ def _launch_cuda_dense_stages(
         device=device,
         block_dim=32,
     )
+
+
+def _launch_cuda_dense_dynamics(
+    group: _MechanicsBuffers, configuration_offset: int, num_dofs: int
+) -> None:
+    """Assemble and factor dense inertia from composed CUDA motion.
+
+    Args:
+        group: Bound descriptors, operands, stage storage and destinations.
+        configuration_offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+
+    Returns:
+        None. Enqueue a fixed number of commands independent of refinement.
+    """
+    dense_stages = group.cuda_dense_stages
+    dynamics_workspace = group.dynamics_workspace
+    assert dense_stages is not None and dynamics_workspace is not None
+    device = group.packed_params.device
+    num_worlds = len(group.layout.world_ids)
+    operands = [group.packed_params, configuration_offset, num_dofs]
+    motion = [*operands, group.motion_workspace]
     submit.launch(
         kernels.project_sites_cuda_kernel,
         dim=(dense_stages.sites.loads.shape[0], num_worlds),
@@ -207,10 +229,10 @@ def _execute_cuda_tree(calls: list[Callable[[], None]]) -> None:
         launch()
 
 
-def _launch_cuda_tree_stages(
+def _launch_cuda_tree_motion(
     group: _MechanicsBuffers, configuration_offset: int, num_dofs: int
 ) -> None:
-    """Submit recursive branch kernels on the CUDA stream used for operand packing.
+    """Compose recursive poses and compact columns along CUDA branches.
 
     Args:
         group: One homogeneous group and its recursive workspace.
@@ -218,7 +240,7 @@ def _launch_cuda_tree_stages(
         num_dofs: Generalized velocity width.
 
     Returns:
-        None. Write accelerations, status and reusable factors.
+        None. Initialize terms and write motion in parent order.
     """
     recursive_stages = group.cuda_recursive_stages
     assert recursive_stages is not None
@@ -266,6 +288,31 @@ def _launch_cuda_tree_stages(
             device=device,
             block_dim=32,
         )
+
+
+def _launch_cuda_tree_dynamics(
+    group: _MechanicsBuffers, configuration_offset: int, num_dofs: int
+) -> None:
+    """Project sites and eliminate blocks from composed CUDA motion.
+
+    Args:
+        group: One homogeneous group and its recursive workspace.
+        configuration_offset: Velocity-aligned configuration start.
+        num_dofs: Generalized velocity width.
+
+    Returns:
+        None. Write accelerations, status and reusable factors.
+    """
+    recursive_stages = group.cuda_recursive_stages
+    assert recursive_stages is not None
+    device = group.packed_params.device
+    num_worlds = len(group.layout.world_ids)
+    motion = [
+        group.packed_params,
+        configuration_offset,
+        num_dofs,
+        group.motion_workspace,
+    ]
     sites = recursive_stages.projected_sites
     if sites.ranges is not None:
         submit.launch(
@@ -424,12 +471,52 @@ def _launch_worlds(
         )
 
 
+def launch_projection_motion(
+    group: _MechanicsBuffers,
+    params: Parameters,
+    state: State,
+    world_batch: submit.WorldBatch,
+) -> None:
+    """Evaluate one trial configuration for both closure rows and physical inertia.
+
+    Args:
+        group: Private projection binding for the rollout.
+        params: Fixed physical fields.
+        state: Current Newton iterate.
+        world_batch: Ordered kernel launches shared with constraint assembly.
+
+    Returns:
+        None. Overwrite motion and diagnostics for this iterate.
+    """
+    launch_pack_operands(group, params, state, None)
+    num_dofs = state.v.shape[1]
+    offset = group.config_start + state.q.shape[1] - num_dofs
+    if group.cuda_recursive_stages is not None:
+        _launch_cuda_tree_motion(group, offset, num_dofs)
+    elif group.cuda_dense_stages is not None:
+        _launch_cuda_dense_motion(group, offset, num_dofs)
+    else:
+        world_batch.launch(
+            recursive.evaluate_projection_motion_cpu_kernel,
+            inputs=[
+                group.motion_workspace,
+                group.packed_params,
+                offset,
+                num_dofs,
+                group.factors or recursive.RecursiveFactors(),
+                group.status_codes,
+            ],
+        )
+
+
 def factor_inertia(
     group: _MechanicsBuffers,
     params: Parameters,
     state: State,
     status: WarpStatus,
     world_batch: submit.WorldBatch | None = None,
+    *,
+    motion_ready: bool = False,
 ) -> None:
     """Factor a homogeneous group's physical inertia for projection or impulses.
 
@@ -439,14 +526,24 @@ def factor_inertia(
         state: Configuration at which to evaluate the inertia.
         status: Sticky per-world diagnostics in local order.
         world_batch: Optional ordered kernel launches for the same worlds.
+        motion_ready: Consume the final Newton traversal in this projection binding.
 
     Returns:
         None. Leave the physical factors in the shared mechanics buffers.
     """
-    group = submit.current_tables().projected_inertia or group.physical_inertia
-    launch_pack_operands(group, params, state, None)
     operation = OPERATION_IDS["forward_dynamics"]
-    _launch_packed(group, operation, None, state.runtime, world_batch)
+    if not motion_ready:
+        group = submit.current_tables().projected_inertia or group.physical_inertia
+        launch_pack_operands(group, params, state, None)
+    if motion_ready and state.runtime.device.is_cuda:
+        num_dofs = state.v.shape[1]
+        offset = group.config_start + state.q.shape[1] - num_dofs
+        if group.cuda_recursive_stages is not None:
+            _launch_cuda_tree_dynamics(group, offset, num_dofs)
+        else:
+            _launch_cuda_dense_dynamics(group, offset, num_dofs)
+    else:
+        _launch_packed(group, operation, None, state.runtime, world_batch)
     if world_batch is None:
         status.record(group.status_codes, operation)
     else:
@@ -504,15 +601,18 @@ def _launch_packed(
         return
     if group.cuda_recursive_stages is not None:
         if device.runtime.tape is not None:
-            _launch_cuda_tree_stages(group, configuration_offset, num_dofs)
+            _launch_cuda_tree_motion(group, configuration_offset, num_dofs)
+            _launch_cuda_tree_dynamics(group, configuration_offset, num_dofs)
         else:
             if operation_id not in group.bound_commands:
                 with submit.prepare(submit.FieldTables()) as calls:
-                    _launch_cuda_tree_stages(group, configuration_offset, num_dofs)
+                    _launch_cuda_tree_motion(group, configuration_offset, num_dofs)
+                    _launch_cuda_tree_dynamics(group, configuration_offset, num_dofs)
                 group.bound_commands[operation_id] = partial(_execute_cuda_tree, calls)
             submit.execute(group.bound_commands[operation_id])
     elif group.cuda_dense_stages is not None:
-        _launch_cuda_dense_stages(group, configuration_offset, num_dofs)
+        _launch_cuda_dense_motion(group, configuration_offset, num_dofs)
+        _launch_cuda_dense_dynamics(group, configuration_offset, num_dofs)
     else:
         if group.dynamics_workspace is None:
             kernel = kernels.evaluate_frames_kernel

@@ -19,7 +19,12 @@ from ...constraints import (
 from .. import commands as submit
 from .. import groups
 from ..math.lie_algebra import so3
-from ..mechanics.frame_response import frame_response
+from ..mechanics.frame_response import (
+    frame_jacobian_column,
+    frame_response,
+    frame_velocity_and_bias,
+)
+from ..mechanics.kinematics import MotionWorkspace
 from ..mechanics.workspace import _MechanicsBuffers
 
 
@@ -54,6 +59,63 @@ def assemble_coordinate_constraint_kernel(
     w = first_world + wp.tid()
     gap[w, row] = wp.float64(sign) * (wp.float64(q[w, position]) - target)
     jacobian[w, row, velocity] = wp.float64(sign)
+
+
+@wp.kernel(enable_backward=False)
+def assemble_point_rows_kernel(
+    first_world: int,
+    motion: MotionWorkspace,
+    first_node: int,
+    first_sources: wp.array2d[int],
+    second_node: int,
+    second_sources: wp.array2d[int],
+    world_offset: wp.vec3d,
+    status_codes: wp.array[int],
+    row: int,
+    compute_bias: bool,
+    gap: wp.array2d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
+    bias: wp.array2d[wp.float64],
+) -> None:
+    """Write relative translation rows straight from the mechanical traversal.
+
+    Args:
+        first_world: First local row assigned to the worker.
+        motion: Current Newton or dynamics traversal.
+        first_node: First endpoint node, zero for a world anchor.
+        first_sources: Recursive column map for the first endpoint.
+        second_node: Second endpoint node, zero for a world anchor.
+        second_sources: Recursive column map for the second endpoint.
+        world_offset: Signed translation of fixed world anchors.
+        status_codes: Traversal diagnostics in local world order.
+        row: First constraint row.
+        compute_bias: Include convective acceleration for dynamics.
+        gap: Relative translations.
+        jacobian: Tangent columns in model order.
+        bias: Relative bias accelerations.
+
+    Returns:
+        None. Write three rows without allocating intermediate frame outputs.
+    """
+    world = first_world + wp.tid()
+    first = motion.poses[world, first_node]
+    second = motion.poses[world, second_node]
+    displacement = second.position - first.position + world_offset
+    valid = status_codes[world] == 0
+    acceleration = wp.vec3d()
+    if compute_bias:
+        _, first_bias = frame_velocity_and_bias(first)
+        _, second_bias = frame_velocity_and_bias(second)
+        for i in range(3):
+            acceleration[i] = second_bias[i + 3] - first_bias[i + 3]
+    for i in range(3):
+        gap[world, row + i] = wp.where(valid, displacement[i], wp.float64(wp.nan))
+        bias[world, row + i] = wp.where(valid, acceleration[i], wp.float64(wp.nan))
+    for j in range(jacobian.shape[2]):
+        left = frame_jacobian_column(motion, world, first_node, first_sources, j)
+        right = frame_jacobian_column(motion, world, second_node, second_sources, j)
+        for i in range(3):
+            jacobian[world, row + i, j] = right[i + 3] - left[i + 3]
 
 
 @wp.kernel(enable_backward=False)
@@ -330,7 +392,40 @@ def _constraint_kinematics(
     finish = world_batch is None
     if finish:
         world_batch = submit.WorldBatch(runtime)
+    nodes = dynamics_group.closure_frames if dynamics_group is not None else {}
     for entry in owners:
+        if (
+            dynamics_group is not None
+            and isinstance(entry, Closure)
+            and entry.kind == "point"
+            and all(
+                frame.owner is None or frame in nodes
+                for frame in (entry.first, entry.second)
+            )
+        ):
+            # Moving targets already include their rigid offsets. The fixed
+            # world uses node zero with the anchor translation supplied here.
+            offset = wp.vec3d()
+            if entry.second.owner is None:
+                offset = wp.vec3d(*entry.second.local_transform.xyz)
+            if entry.first.owner is None:
+                offset = offset - wp.vec3d(*entry.first.local_transform.xyz)
+            world_batch.launch(
+                assemble_point_rows_kernel,
+                inputs=[
+                    dynamics_group.motion_workspace,
+                    *nodes.get(entry.first, (0, None)),
+                    *nodes.get(entry.second, (0, None)),
+                    offset,
+                    dynamics_group.status_codes,
+                    row,
+                    with_bias,
+                ],
+                outputs=[gap, jacobian, bias],
+                block_dim=32,
+            )
+            row += width(entry)
+            continue
         for frame in (entry.first, entry.second) if isinstance(entry, Closure) else ():
             if frame not in frames:
                 frames[frame] = frame_response(
