@@ -6,7 +6,8 @@ import numpy as np
 
 from ...runtime import ModelRuntime
 from ..math.expressions import ExpressionGraph, step
-from ..math.expressions.spatial import configuration_rate, log_so3
+from ..math.expressions.lie_algebra import so3
+from ..math.expressions.spatial import configuration_rate
 from ..mechanics.expressions.kinematics import attachment_pose
 
 
@@ -40,7 +41,7 @@ def constrained_acceleration(
         second = attachment_pose(runtime, graph, params, q, closure.second)
         gaps.extend(second[:3, 3] - first[:3, 3])
         if closure.kind == "weld":
-            gaps.extend(log_so3(first[:3, :3].T @ second[:3, :3]))
+            gaps.extend(so3.log(first[:3, :3].T @ second[:3, :3]))
     for entry in model.spec.constraints:
         gaps.append(q[model[entry.coordinate].q.start] - entry.target)
     position = np.array(gaps, object)

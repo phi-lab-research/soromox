@@ -3,6 +3,7 @@
 import numpy as np
 import warp as wp
 
+from soromox.execution.warp.math.expressions.lie_algebra import so3 as expression_so3
 from soromox.execution.warp.math.lie_algebra import so3
 from tests.execution.math_cases import TWISTS, transform
 
@@ -52,4 +53,6 @@ def test_rotation_logarithm(device: str) -> None:
     )
     values = vectors.numpy()
     np.testing.assert_allclose(values[:-1], TWISTS[:-1, :3], atol=2e-14, rtol=0)
+    recorded = np.asarray([expression_so3.log(r) for r in rotations[:-1]], float)
+    np.testing.assert_allclose(recorded, values[:-1], atol=2e-14, rtol=0)
     assert np.isnan(values[-1]).all()

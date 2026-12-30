@@ -7,7 +7,8 @@ import numpy as np
 from .....model import Frame
 from ....mechanics import traversal
 from ....runtime import ModelRuntime
-from ...math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin
+from ...math.expressions import ExpressionGraph, cos, cross, positive, sin
+from ...math.expressions.lie_algebra import se3
 from ...math.expressions.spatial import (
     configuration_rate,
     normalize_configuration,
@@ -95,10 +96,10 @@ def eval_relative_motion(
                     cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])
                 ]
                 increments[i] = (a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h)
-            motion = exp_se3(increments[i])
+            motion = se3.exp(increments[i])
         else:
             xi = joint_motion_column(row, packed) * aligned_q[int(row[traversal.START])]
-            motion = exp_se3(xi)
+            motion = se3.exp(xi)
         poses.append(motion)
     return poses, increments
 

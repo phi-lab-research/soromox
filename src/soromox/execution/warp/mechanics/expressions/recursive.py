@@ -10,7 +10,8 @@ from ....mechanics.blocks import BlockSchedule, elimination_schedule
 from ....mechanics.coordinate_impedance import CoordinateImpedanceDecomposition
 from ...math.expressions import ExpressionGraph, cross, linear_algebra
 from ...math.expressions.graph import Scalar
-from ...math.expressions.spatial import left_jacobian_columns, skew_matrix
+from ...math.expressions.lie_algebra import se3
+from ...math.expressions.spatial import skew_matrix
 from .assembly import (
     eval_armature_and_passive_terms,
     eval_effective_inertia_correction,
@@ -231,7 +232,7 @@ def record_recursive_dynamics(
             directions = np.column_stack(
                 [graph.jvp(x, xi, tangent=seed) for seed in np.eye(stop - first)]
             )
-            local = left_jacobian_columns(graph, xi, directions)
+            local = se3.left_jacobian_columns(graph, xi, directions)
         else:
             local = joint_motion_column(row, packed_params)[:, None]
         basis = _world_motion(base, local)

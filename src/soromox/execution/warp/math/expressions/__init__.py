@@ -2,14 +2,13 @@
 
 from .elementary import cos, positive, sin, sqrt, step
 from .graph import ExpressionGraph, ScalarExpression
-from .spatial import cross, exp_se3
+from .spatial import cross
 
 __all__ = [
     "ExpressionGraph",
     "ScalarExpression",
     "cos",
     "cross",
-    "exp_se3",
     "positive",
     "sin",
     "sqrt",
