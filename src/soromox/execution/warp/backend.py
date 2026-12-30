@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from ..actuation import queries as actuation
 from ..mechanics import queries as mechanics
 from ..queries import Query
-from . import groups, integration
+from . import constraints, groups, integration
 from .actuation import queries as projection
 from .capture import bind as bind_step
 from .capture import bind_product, capture_cuda_steps
@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from ..runtime import ModelRuntime
 
 __all__ = [
+    "constraints",
     "groups",
     "cpu_workers",
     "replace_models",

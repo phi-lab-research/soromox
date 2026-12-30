@@ -12,6 +12,7 @@ import numpy as np
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
+from .constraints import ConstrainedDynamics
 from .derivatives import DifferentiableQuery
 from .integration import IntegrationMethod, Integrator
 from .integration.protocols import SolverT
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 _Array = TypeVar("_Array")
 
 
-class ModelRuntime:
+class ModelRuntime(ConstrainedDynamics):
     """Bind built models and their world order to one execution backend."""
 
     def __init__(
@@ -76,6 +77,9 @@ class ModelRuntime:
         self.max_concurrent_loads = max_concurrent_loads
         self._forward_dynamics_solver = forward_dynamics_solver
         self.dtype = dtype
+        self.has_constraints = any(
+            m.spec.closures or m.spec.constraints for m in self.groups
+        )
         self.backend = backend
         self._ops = backends.load_backend(backend)
         self.device = self._ops.select_device(device, dtype)
@@ -236,10 +240,6 @@ class ModelRuntime:
             )
         if name not in self._queries:
             for model, world_ids in self.groups.items():
-                if model.spec.closures:
-                    raise UnsupportedQueryError(
-                        f"{self.backend} {name}, worlds {world_ids}: point and weld closures are unsupported"
-                    )
                 reason = self._ops.unsupported(model, name)
                 if reason:
                     raise UnsupportedQueryError(

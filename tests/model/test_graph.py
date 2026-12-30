@@ -174,3 +174,25 @@ def test_invalid_closure_and_inertia_owners() -> None:
     body = smx.InertiaSpec("payload", tree.root.tip, 0.1)
     with pytest.raises(ValueError, match="only once"):
         tree.with_inertias(body, body)
+
+
+def test_coordinate_constraint_relation() -> None:
+    """Require an explicit relation when prescribing a scalar coordinate."""
+    joint = compliant_arm().joints[1].coordinate()
+    with pytest.raises(TypeError, match="relation"):
+        smx.CoordinateConstraint("hold", joint, 0.0)
+    with pytest.raises(ValueError, match="constraint"):
+        smx.CoordinateConstraint("hold", joint, 0.0, relation="unknown")
+    hold = smx.CoordinateConstraint("hold", joint, 0.0, relation="equal")
+    assert hold.relation == "equal"
+
+
+def test_missing_constraint_strain_mode() -> None:
+    """Reject an unavailable mode when the spatial basis is resolved."""
+    tree = hinged_rod()
+    coordinate = tree.links[0].strain_coordinate(component="kappa_y", mode=2)
+    lock = smx.CoordinateConstraint("lock", coordinate, 0.0, relation="equal")
+    with pytest.raises(ValueError, match="Missing kappa_y mode 2"):
+        tree.with_constraints(lock).build(
+            spatial_discretization=smx.GVS.legendre(order=0)
+        )

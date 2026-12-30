@@ -1,7 +1,7 @@
 # Kinematics and dynamics
 
 Use [Model Runtime](execution/runtime.md) to choose a backend and prepare
-your worlds. Call `run.explain("forward_dynamics")` to check support for a
+your worlds. Call `runtime.explain("forward_dynamics")` to check support for a
 specific operation. An unsupported layout raises `UnsupportedQueryError`
 before numerical work begins.
 
@@ -34,22 +34,22 @@ model = arm.build(spatial_discretization={
 === "JAX"
 
     ```python
-    run = model.prepare(backend="jax", device="cpu", num_worlds=2)
+    runtime = model.prepare(backend="jax", device="cpu", num_worlds=2)
     ```
 
 === "Warp"
 
     ```python
-    run = model.prepare(backend="warp", device="cpu", num_worlds=2)
+    runtime = model.prepare(backend="warp", device="cpu", num_worlds=2)
     ```
 
 ```python
-params = run.parameters()
-state = run.state(params)
+params = runtime.parameters()
+state = runtime.state(params)
 target = lower.frame(fraction=((0.0, 0.4, 1.0),))
-assert run.forward_kinematics(params, state, target).shape == (2, 3, 4, 4)
-assert run.jacobian(params, state, target).shape == (2, 3, 6, 9)
-assert run.strain(params, state, target).shape == (2, 3, 6)
+assert runtime.forward_kinematics(params, state, target).shape == (2, 3, 4, 4)
+assert runtime.jacobian(params, state, target).shape == (2, 3, 6, 9)
+assert runtime.strain(params, state, target).shape == (2, 3, 6)
 ```
 
 Each pose maps local points to world coordinates. The Jacobian maps
@@ -60,7 +60,7 @@ Increase the integration intervals to check convergence for varying strain.
 
 On a tree the Jacobian still has one column for every velocity in the model.
 In the [two-finger example](modeling/selections.md#follow-a-branch),
-`run.jacobian(params, state, right.tip)` has seven columns. Column 3 is
+`runtime.jacobian(params, state, right.tip)` has seven columns. Column 3 is
 zero because bending the left finger alone cannot move the right tip.
 
 Strain uses the same frame argument at a rod base, tip or grid of material
@@ -70,9 +70,9 @@ strain in material axes. Use a frame per model for mixed Warp worlds.
 
 ### Frame motion
 
-Use `run.jacobian(params, state, target, expressed_in="local")` for angular
+Use `runtime.jacobian(params, state, target, expressed_in="local")` for angular
 and linear velocity in the moving frame. The origin stays at the selected
-point. `run.jacobian_time_derivative(params, state, target)` differentiates
+point. `runtime.jacobian_time_derivative(params, state, target)` differentiates
 the velocity map along the current motion. It accepts the same choice of
 axes and requires all worlds to share one model. Warp requires shared sample locations
 for this derivative.
@@ -88,7 +88,7 @@ Declare `strain_plane="xy"` on a link to limit strain to bending about z
 and translation along x and y. An intrinsic twist violates that declaration.
 A rotating parent can still take the link out of the world xy plane.
 The solver carries its spatial inertia and reactions through the parent.
-Inspect `run.query("dynamics_terms").explain()["links"]` for the local
+Inspect `runtime.query("dynamics_terms").explain()["links"]` for the local
 motion of each link. A constant basis uses one exponential per clipped
 cell. A rigid backbone combines its distributed inertia at its base and
 retains the original material frames.
@@ -115,10 +115,10 @@ import numpy as np
 
 increment = np.zeros((1, num_dofs), dtype=np.float32)
 increment[0, 2] = 0.1
-delta = run.import_arrays(increment)
-q_dot = run.configuration_derivative(state.q, state.v)
-next_q = run.retract_configuration(state.q, displacement=delta)
-displacement = run.configuration_difference(q_from=state.q, q_to=next_q)
+delta = runtime.import_arrays(increment)
+q_dot = runtime.configuration_derivative(state.q, state.v)
+next_q = runtime.retract_configuration(state.q, displacement=delta)
+displacement = runtime.configuration_difference(q_from=state.q, q_to=next_q)
 ```
 
 The derivative and updated configuration have shape `(W, nq)`. The
@@ -149,13 +149,13 @@ difference between the outer and inner torsion approximations.
 Use the same two worlds and nine coordinates as in [Kinematics of chains and trees](#kinematics-of-chains-and-trees).
 
 ```python
-params = run.parameters()
-state = run.state(params)
-terms = run.dynamics_terms(params, state)
+params = runtime.parameters()
+state = runtime.state(params)
+terms = runtime.dynamics_terms(params, state)
 assert terms.inertia_matrix.shape == (2, num_dofs, num_dofs)
-desired = run.import_arrays(np.zeros((1, num_dofs), dtype=np.float32))
-effort = run.inverse_dynamics(params, state, acceleration=desired)
-acceleration, status = run.forward_dynamics(
+desired = runtime.import_arrays(np.zeros((1, num_dofs), dtype=np.float32))
+effort = runtime.inverse_dynamics(params, state, acceleration=desired)
+acceleration, status = runtime.forward_dynamics(
     params, state, external_force=effort, errors="return"
 )
 status.raise_if_failed()
@@ -242,9 +242,9 @@ a = dense.forward_dynamics(fields, dense.state(fields), workspace=work)
 ### Force convention
 
 For an unconstrained model the required generalized effort is
-`tau = M @ a + Cv + G + P` in each world. Use `run.dynamics_terms(params, state)`
+`tau = M @ a + Cv + G + P` in each world. Use `runtime.dynamics_terms(params, state)`
 to assemble all four quantities together. Each field is also available as an
-individual query, for example `run.gravity_force(params, state)`.
+individual query, for example `runtime.gravity_force(params, state)`.
 
 | Field and query | Meaning | Shape |
 |---|---|---|
@@ -266,8 +266,8 @@ rounding the holding load before the forward solve.
     import jax.numpy as jnp
 
     zero = jnp.zeros_like(state.v[:1])
-    hold = run.inverse_dynamics(params, state, acceleration=zero)
-    acceleration = run.forward_dynamics(params, state, external_force=hold)
+    hold = runtime.inverse_dynamics(params, state, acceleration=zero)
+    acceleration = runtime.forward_dynamics(params, state, external_force=hold)
     ```
 
 === "Warp"
@@ -275,9 +275,9 @@ rounding the holding load before the forward solve.
     ```python
     import warp as wp
 
-    zero = wp.zeros((1, state.v.shape[1]), dtype=state.v.dtype, device=run.device)
-    hold = run.inverse_dynamics(params, state, acceleration=zero)
-    acceleration = run.forward_dynamics(params, state, external_force=hold)
+    zero = wp.zeros((1, state.v.shape[1]), dtype=state.v.dtype, device=runtime.device)
+    hold = runtime.inverse_dynamics(params, state, acceleration=zero)
+    acceleration = runtime.forward_dynamics(params, state, external_force=hold)
     ```
 
 `forward_dynamics` returns generalized accelerations. Pass actuator commands as
@@ -308,11 +308,11 @@ The four fields of `dynamics_terms` are the inertia matrix, Coriolis force,
 gravity force and passive force. Request additional terms individually.
 
 ```python
-M = run.inertia_matrix(params, state)
-K = run.stiffness_matrix(params, state)
-D = run.damping_matrix(params, state)
-C = run.coriolis_matrix(params, state)
-energy = run.total_energy(params, state)
+M = runtime.inertia_matrix(params, state)
+K = runtime.stiffness_matrix(params, state)
+D = runtime.damping_matrix(params, state)
+C = runtime.coriolis_matrix(params, state)
+energy = runtime.total_energy(params, state)
 ```
 
 `K` differentiates the elastic force along tangent displacements.
@@ -340,16 +340,16 @@ For the projection matrix B, the transmission rates are `B.T @ v` per world.
 Each column of B converts one unit of effort into generalized force.
 
 ```python
-control = run.control()
-matrix = run.actuation_matrix(params, state)
-coordinates = run.transmission_coordinates(params, state)
-velocities = run.transmission_rates(params, state)
-force = run.actuation_force(params, state, control)
-rates = run.state_derivative(params, state, control)
+control = runtime.control()
+matrix = runtime.actuation_matrix(params, state)
+coordinates = runtime.transmission_coordinates(params, state)
+velocities = runtime.transmission_rates(params, state)
+force = runtime.actuation_force(params, state, control)
+rates = runtime.state_derivative(params, state, control)
 ```
 
 The hinge example has no actuators, so the matrix has zero columns.
-Pass commands through `run.control()` on an actuated model. Command limits
+Pass commands through `runtime.control()` on an actuated model. Command limits
 apply before filtering and effort limits apply before projection. A first
 order filter uses its current value for the effort and returns
 `(command - value) / time_constant` in `rates.actuator_state_dot`.
@@ -395,17 +395,38 @@ backbone = smx.LinkSpec(
     material=smx.IsotropicMaterial(young_modulus=2e6, poisson_ratio=0.45),
 )
 rod = smx.ModelSpec(backbone).build(spatial_discretization=smx.GVS.legendre(order=0))
-run = ModelRuntime.from_models(
+runtime = ModelRuntime.from_models(
     [chain, rod, chain], backend="warp", device="cpu", dtype="float64"
 )
-params = run.parameters()
-state = run.state(params)
+params = runtime.parameters()
+state = runtime.state(params)
 desired = {
     chain: wp.zeros((2, 2), dtype=wp.float64, device="cpu"),
     rod: wp.zeros((1, 6), dtype=wp.float64, device="cpu"),
 }
-effort = run.inverse_dynamics(params, state, acceleration=desired)
-acceleration = run.forward_dynamics(params, state, external_force=effort)
-terms = run.dynamics_terms(params, state)
+effort = runtime.inverse_dynamics(params, state, acceleration=desired)
+acceleration = runtime.forward_dynamics(params, state, external_force=effort)
+terms = runtime.dynamics_terms(params, state)
 assert terms[chain].inertia_matrix.shape == (2, 2, 2)
 ```
+
+## Interpreting constraint reactions
+
+For a constrained model, use `runtime.forward_dynamics(params, state, control)`
+for acceleration alone. If you also need reactions, a single call to
+`result = runtime.constraint_dynamics(params, state, control)` returns both
+`result.acceleration` and `result.reactions`. Bind a separate runtime for
+each constrained model.
+
+A positive `result.num_dependent_rows` means some equations repeat restrictions
+already imposed by other rows.
+Only the net reaction `result.generalized_force` is determined by the exact equations.
+Individual forces in `result.reactions` can depend on how the solver handles redundant
+rows. Regularization selects a distribution by introducing compliance. The reported
+rank and dependent row count describe the physical system before regularization.
+
+Warp solves one load per constraint row. By default it processes one load at a
+time on CPU and all loads in parallel on CUDA. To reduce temporary storage on
+CUDA, pass `max_concurrent_loads` to `model.prepare`. For example,
+`max_concurrent_loads=2` solves up to two loads at a time per world. A value
+of one reuses the recursive solver's existing workspace.

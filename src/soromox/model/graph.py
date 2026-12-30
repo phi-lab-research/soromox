@@ -11,6 +11,7 @@ from ._validation import _as_vector
 from .actuation.actuators import ActuatorSpec
 from .actuation.passive import PassiveElement
 from .actuation.validation import validate_loads
+from .constraints import Closure, CoordinateConstraint
 from .frames import Frame, FrameBinding, Vector3
 from .model import Model
 from .spatial_discretization import GVS
@@ -54,43 +55,6 @@ class Connection:
             raise ValueError("Free and planar joints must mount the root")
 
 
-@dataclass(frozen=True, slots=True)
-class Closure:
-    """Constrain two frames without adding another primary connection.
-
-    Args:
-        name: Constraint name for diagnostics.
-        first: First attachment frame.
-        second: Second attachment frame.
-        kind: A point closure matches origins. A weld also matches orientations.
-
-    Raises:
-        TypeError: If an endpoint is not a frame.
-        ValueError: If the kind is unknown, the frames coincide by definition
-            or either endpoint includes a sample axis.
-    """
-
-    name: str
-    """Constraint name."""
-    first: Frame
-    """First endpoint of the loop."""
-    second: Frame
-    """Second endpoint of the loop."""
-    kind: Literal["point", "weld"]
-    """Components of the relative pose to constrain."""
-
-    def __post_init__(self) -> None:
-        """Check the closure kind and both endpoint bindings."""
-        if self.kind not in ("point", "weld"):
-            raise ValueError("A closure must be point or weld")
-        for endpoint in (self.first, self.second):
-            if not isinstance(endpoint, Frame):
-                raise TypeError("A closure requires two frames")
-            endpoint._validate_attachment()
-        if self.first == self.second:
-            raise ValueError("A closure needs two distinct frames")
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class ModelSpec:
     """Describe a rooted mechanism with optional loop constraints.
@@ -103,6 +67,7 @@ class ModelSpec:
         root: First link of the tree.
         root_joint: World mount. The default is a new fixed joint.
         connections: Primary edges, in any order. Each non-root link has one.
+        constraints: Prescribed scalar coordinates.
         closures: Additional point or weld constraints.
         inertias: Rigid masses attached to links or outer joint anchors.
         actuators: Drives in command, memory and effort channel order.
@@ -122,6 +87,8 @@ class ModelSpec:
     """Incoming joint of the root, including its world and body mounts."""
     connections: tuple[Connection, ...] = ()
     """Primary edges in declaration order."""
+    constraints: tuple[CoordinateConstraint, ...] = ()
+    """Prescribed joint and strain coordinates."""
     closures: tuple[Closure, ...] = ()
     """Loop constraints outside the primary tree."""
     inertias: tuple[InertiaSpec, ...] = ()
@@ -143,6 +110,7 @@ class ModelSpec:
         for key, cls in (
             ("connections", Connection),
             ("closures", Closure),
+            ("constraints", CoordinateConstraint),
             ("inertias", InertiaSpec),
             ("actuators", ActuatorSpec),
             ("passive_elements", PassiveElement),
@@ -183,6 +151,12 @@ class ModelSpec:
                 joint_handles.add(handle)
 
         owners = links.union(self.joints)
+        names = [row.name for row in (*self.closures, *self.constraints)]
+        if len(set(names)) != len(names) or not all(names):
+            raise ValueError("Constraint names must be nonempty and unique")
+        for row in self.constraints:
+            if row.coordinate.owner not in owners:
+                raise ValueError("Constraint coordinate belongs to another mechanism")
         for closure in self.closures:
             for frame in (closure.first, closure.second):
                 if frame.owner is not None and frame.owner not in owners:
@@ -290,6 +264,17 @@ class ModelSpec:
             ValueError: If a target is foreign or a load repeats.
         """
         return replace(self, passive_elements=elements)
+
+    def with_constraints(self, *constraints: CoordinateConstraint) -> ModelSpec:
+        """Append scalar conditions in declaration order.
+
+        Args:
+            *constraints: Prescribed coordinates of this mechanism.
+
+        Returns:
+            A new mechanism sharing the original tree.
+        """
+        return replace(self, constraints=(*self.constraints, *constraints))
 
     def constrain(
         self, name: str, first: Frame, second: Frame, *, kind: Literal["point", "weld"]

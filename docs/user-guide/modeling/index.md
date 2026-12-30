@@ -13,10 +13,19 @@ name and dimensions still represent different pieces of hardware.
 
 A model has one root and one incoming joint per link. Calling `attach`
 returns a new graph. To create a branch, attach two children to frames on the
-same parent. Use `constrain` for an additional point or weld closure between
-existing frames. The closure records the constraint for a solver and leaves
-the original tree intact. JAX and Warp can [execute open trees](../kinematics-and-dynamics.md#kinematics-of-chains-and-trees).
-They reject numerical queries for mechanisms with closures.
+same parent. Use `constrain` to close a loop between existing frames while
+keeping the original tree. A point closure matches the frame origins.
+A weld also matches their orientations.
+
+To hold a joint motion or strain coefficient at a fixed value, pass a
+`CoordinateConstraint("hold", joint.coordinate(), target=0.0, relation="equal")`
+to `spec.with_constraints(...)`.
+
+For a closed mechanism, use `state = runtime.project_state(params, guess)` to
+obtain a consistent configuration and velocity. To inspect or extract the
+constraint equations at any state, call `runtime.constraint_equations(params, state)`.
+See [constraint reactions](../kinematics-and-dynamics.md#interpreting-constraint-reactions)
+for how to compute accelerations and forces.
 
 See the [modeling reference](../../api/model/index.md) for the accepted
 arguments and units. For a runnable dynamics example using the system

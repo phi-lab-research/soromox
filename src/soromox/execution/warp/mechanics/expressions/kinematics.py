@@ -1,9 +1,14 @@
 """Parent-relative increments, strain bases and frame poses in scalar expressions."""
 
+from dataclasses import replace
+
 import numpy as np
 
+from .....model import Frame
 from ....mechanics import traversal
-from ...math.expressions import ExpressionGraph, cos, cross, exp_se3, positive, sin
+from ....runtime import ModelRuntime
+from ...math.expressions import ExpressionGraph, cos, cross, positive, sin
+from ...math.expressions.lie_algebra import se3
 from ...math.expressions.spatial import (
     configuration_rate,
     normalize_configuration,
@@ -91,10 +96,10 @@ def eval_relative_motion(
                     cross(a[:3], b[:3]), cross(a[:3], b[3:]) + cross(a[3:], b[:3])
                 ]
                 increments[i] = (a + b) * (0.5 * h) + bracket * ((3**0.5 / 12) * h * h)
-            motion = exp_se3(increments[i])
+            motion = se3.exp(increments[i])
         else:
             xi = joint_motion_column(row, packed) * aligned_q[int(row[traversal.START])]
-            motion = exp_se3(xi)
+            motion = se3.exp(xi)
         poses.append(motion)
     return poses, increments
 
@@ -140,3 +145,55 @@ def eval_frame_poses(
     for i, row in enumerate(motion_traversal.steps[1:], 1):
         poses[i] = poses[int(row[traversal.PARENT])] @ poses[i]
     return [poses[i] for i in motion_traversal.targets]
+
+
+def pack_traversal(
+    graph: ExpressionGraph, motion_traversal: traversal.Traversal, params: dict
+) -> np.ndarray:
+    """Bind world samples and pack the physical inputs.
+
+    Args:
+        graph: Expression recording.
+        motion_traversal: New motion traversal to bind.
+        params: Symbolic physical parameters.
+
+    Returns:
+        Physical fields in traversal order.
+    """
+    motion_traversal.reference_abscissas = graph.sample(
+        motion_traversal.reference_abscissas
+    )[None]
+    if len(motion_traversal.strain_basis.samples) > 1:
+        motion_traversal.strain_basis = replace(
+            motion_traversal.strain_basis,
+            samples=graph.sample(motion_traversal.strain_basis.samples)[None],
+        )
+    packed = np.concatenate([params[k].ravel() for k in motion_traversal.fields])
+    return packed
+
+
+def attachment_pose(
+    runtime: ModelRuntime,
+    graph: ExpressionGraph,
+    params: dict,
+    q: np.ndarray,
+    frame: Frame,
+) -> np.ndarray:
+    """Record a frame pose for a single attachment.
+
+    Args:
+        runtime: Runtime of the model group.
+        graph: Scalar expression recording.
+        params: Symbolic parameter fields.
+        q: Configuration.
+        frame: Selected attachment.
+
+    Returns:
+        World transform of the attachment.
+    """
+    model = runtime.models[0]
+    path = traversal.kinematics(
+        model, runtime.num_worlds, frame, runtime._frame_rows.get(model)
+    )
+    packed = pack_traversal(graph, path, params)
+    return eval_frame_poses(path, packed, q)[0]

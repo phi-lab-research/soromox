@@ -1,4 +1,4 @@
-"""JAX rotation vectors and SO(3) exponential maps."""
+"""JAX rotation vectors and SO(3) exponential and logarithm maps."""
 
 import jax.numpy as jnp
 from jax import Array
@@ -109,3 +109,23 @@ def exp(omega: Array, eps: float | Array = 1e-10) -> Array:
         + sinc * skew(omega)
         + cosc * jnp.outer(omega, omega)
     )
+
+
+def log(rotation: Array) -> Array:
+    """Compute the principal rotation vector, flagging the cut at pi.
+
+    Args:
+        rotation: Rotation matrix with shape ``(3, 3)``.
+
+    Returns:
+        Principal rotation vector in radians. The sign of the axis is ambiguous at a
+        half turn, where the function returns NaNs.
+    """
+    vector = vee(rotation)
+    squared = vector @ vector
+    cosine = (jnp.trace(rotation) - 1) / 2
+    sine = jnp.sqrt(jnp.where(squared > 1e-12, squared, 1.0))
+    factor = jnp.where(
+        squared > 1e-12, jnp.arctan2(sine, cosine) / sine, 1 + squared / 6
+    )
+    return vector * jnp.where((cosine < 0) & (squared <= 1e-12), jnp.nan, factor)

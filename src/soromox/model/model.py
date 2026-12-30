@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast, overload
 
 from .. import execution
 from .actuation.actuators import ActuatorSpec
+from .constraints import CoordinateConstraint
 from .layout import JointLayout, LinkLayout, resolve_impedance_indices, resolve_layout
 from .parameter_refs import ModelParameters
 from .selection import ActuatorSelection, Chain, CoordinateSelection
@@ -97,6 +98,11 @@ class Model:
         object.__setattr__(self, "_indices", indices)
         object.__setattr__(self, "_command_slices", tuple(commands))
         object.__setattr__(self, "_state_slices", tuple(states))
+
+        # A strain selector is only resolvable after choosing the basis.
+        for constraint in spec.constraints:
+            if isinstance(constraint, CoordinateConstraint):
+                self[constraint.coordinate]
 
     def prepare(
         self,

@@ -214,7 +214,10 @@ class _MechanicalQuery(Query):
             UnsupportedQueryError: If the backend cannot accept caller storage.
         """
         _validate_operands(self.runtime, params, state, errors)
-        value, diagnostics = self.evaluate(
+        evaluate = self.evaluate
+        if self.name == "forward_dynamics" and self.runtime.has_constraints:
+            evaluate = self.runtime._constrained_acceleration
+        value, diagnostics = evaluate(
             params,
             state,
             target=target,
@@ -440,6 +443,35 @@ class _ForwardDynamicsQuery(_MechanicalQuery):
             Native results in world order, grouped by model for mixed layouts,
             optionally paired with diagnostics.
         """
+        external_force = self._generalized_force(params, state, control, external_force)
+        return self._execute(
+            params,
+            state,
+            generalized_input=external_force,
+            errors=errors,
+            workspace=workspace,
+            out=out,
+            status=status,
+        )
+
+    def _generalized_force(
+        self,
+        params: Parameters,
+        state: State,
+        control: Control | None,
+        external_force: Any,
+    ) -> Any:
+        """Combine actuator and caller forces once before solving.
+
+        Args:
+            params: Physical fields.
+            state: Current state.
+            control: Optional commands.
+            external_force: Additional generalized force.
+
+        Returns:
+            Total applied load or None.
+        """
         if control is not None:
             if not isinstance(control, Control):
                 raise TypeError("Expected Control")
@@ -456,15 +488,7 @@ class _ForwardDynamicsQuery(_MechanicalQuery):
                 external_force = next(iter(external_force.values()))
         if external_force is not None:
             _validate_vector(self.runtime, "external_force", external_force)
-        return self._execute(
-            params,
-            state,
-            generalized_input=external_force,
-            errors=errors,
-            workspace=workspace,
-            out=out,
-            status=status,
-        )
+        return external_force
 
 
 def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
