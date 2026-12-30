@@ -73,15 +73,31 @@ def rollout(owner, params, state, control, count, ids, valid):
     if ids[0] == 0:
         history = save(history, state, 0)
 
+    entry = state
+    if count and owner.runtime.has_constraints:
+        entry, status = owner.project_trial_state(params, state, status)
+
     def step(carry, index):
         x, diagnostics, h = carry
-        x, diagnostics = owner._advance(params, x, control, diagnostics)
+        projected = None
+        if owner.runtime.has_constraints:
+            first, index = index
+            # Roll back a failed first step to the original caller input.
+            projected = x
+            x = jax.tree.map(
+                lambda original, current: jnp.where(first, original, current), state, x
+            )
+        x, diagnostics = owner._advance(
+            params, x, control, diagnostics, projected=projected
+        )
         h = jax.lax.cond(index >= 0, lambda: save(h, x, index), lambda: h)
         return (x, diagnostics, h), None
 
-    (last, status, history), _ = jax.lax.scan(
-        step, (state, status, history), jnp.asarray(slots[1:])
+    indices = jnp.asarray(slots[1:])
+    schedule = (
+        (jnp.arange(count) == 0, indices) if owner.runtime.has_constraints else indices
     )
+    (last, status, history), _ = jax.lax.scan(step, (entry, status, history), schedule)
     return Rollout(
         history.time[:, :, 0], history, Continuation(owner, last, status.code == 0)
     ), status

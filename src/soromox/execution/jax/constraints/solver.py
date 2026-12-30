@@ -100,8 +100,39 @@ def _solve(
     )
 
 
+def guard_response(state: State, jacobian: Array) -> bool:
+    """Choose whether to branch around a potentially inactive solve.
+
+    Args:
+        state: Current state and execution device.
+        jacobian: Batched constraint rows.
+
+    Returns:
+        Whether to test separation before applying the response. The scalar
+        GPU solve fuses with its mask and avoids a device control flow boundary.
+    """
+    return jacobian.shape[1] != 1 or state.runtime.device.platform != "gpu"
+
+
+def separated(gaps: Array) -> Array:
+    """Check whether every unilateral row is outside the activation tolerance.
+
+    Args:
+        gaps: Signed distances in physical row units.
+
+    Returns:
+        Scalar device predicate for the current instant only.
+    """
+    return jnp.all(gaps > 256 * jnp.finfo(gaps.dtype).eps)
+
+
 def _response(
-    params: Parameters, state: State, jacobian: Array, **options: Any
+    params: Parameters,
+    state: State,
+    jacobian: Array,
+    *,
+    unilateral_gaps: Array | None = None,
+    **options: Any,
 ) -> tuple[Array, Array, Status]:
     """Apply the selected inertia inverse to transposed rows.
 
@@ -109,6 +140,7 @@ def _response(
         params: Physical fields.
         state: State at the evaluation point.
         jacobian: Constraint Jacobian.
+        unilateral_gaps: Gaps when only instantaneous bound responses are needed.
         **options: Optional load, implicit method and solve storage.
 
     Returns:
@@ -127,5 +159,12 @@ def _response(
         load,
         has_aux=True,
     )
-    response = solve_generalized_loads(solve, jacobian)
+    if unilateral_gaps is None or not guard_response(state, jacobian):
+        response = solve_generalized_loads(solve, jacobian)
+    else:
+        response = jax.lax.cond(
+            separated(unilateral_gaps),
+            lambda: jnp.zeros_like(jacobian.swapaxes(1, 2)),
+            lambda: solve_generalized_loads(solve, jacobian),
+        )
     return free, response, status

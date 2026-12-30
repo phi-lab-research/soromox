@@ -33,7 +33,7 @@ from .recursive import eval_recursive_dynamics
 from .strain import sample_strain
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
-_Result = Array | mech.DynamicsTerms[Array]
+_Result = Array | tuple[Array, Array] | mech.DynamicsTerms[Array]
 
 
 def _evaluate_world(
@@ -48,6 +48,7 @@ def _evaluate_world(
     block_schedule: BlockSchedule | None,
     dt: float,
     impedance_decomposition: CoordinateImpedanceDecomposition | None,
+    include_pose: bool = False,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
@@ -63,6 +64,7 @@ def _evaluate_world(
         block_schedule: Static block partition for recursive dynamics and inertia products.
         dt: Implicit interval in seconds or zero for ordinary queries.
         impedance_decomposition: Coupled coordinate loads, if present.
+        include_pose: Retain the primal transform when computing a constraint Jacobian.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -78,16 +80,20 @@ def _evaluate_world(
                 q = jnp.concatenate((q[:1], q[1:][indices]))
             else:
                 q = q[indices]
-        result, valid = sample_frames(
+        pose, columns, valid = sample_frames(
             frame_traversal,
             packed_params,
             q,
             reference_abscissas,
             query_name == "jacobian",
         )
-        if indices is not None and query_name == "jacobian":
-            full = jnp.zeros((*result.shape[:-1], v.size), dtype=result.dtype)
-            result = full.at[..., indices].set(result)
+        if columns is None:
+            result = pose
+        else:
+            if indices is not None:
+                full = jnp.zeros((*columns.shape[:-1], v.size), dtype=columns.dtype)
+                columns = full.at[..., indices].set(columns)
+            result = (pose, columns) if include_pose else columns
         valid &= jnp.isfinite(q).all()
     elif (
         query_name in DERIVED_MATRICES
@@ -184,6 +190,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         workspace: object | None = None,
         out: object | None = None,
         status: Status | None = None,
+        include_pose: bool = False,
     ) -> tuple[_Result, Status]:
         """Validate operands and map the query across homogeneous worlds.
 
@@ -196,9 +203,10 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             workspace: Must be None on JAX.
             out: Must be None on JAX.
             status: Must be None on JAX.
+            include_pose: Return the primal transform with the frame Jacobian.
 
         Returns:
-            A JAX array or DynamicsTerms with a leading world axis and diagnostics in world order.
+            Query arrays, paired frame data or dynamics terms and diagnostics in world order.
 
         Raises:
             ValueError: If the device or world dimensions are incompatible.
@@ -236,19 +244,20 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         else:
             motion_traversal = dynamics_layout.motion_traversal
         values = [params._leaves[k] for k in motion_traversal.fields]
-        reference_abscissas = runtime._ops.array(
-            runtime, motion_traversal.reference_abscissas
+        # Let the operand device place constants. Forcing a single device
+        # here breaks batching of conditional solves under Diffrax's vmap.
+        reference_abscissas = jnp.asarray(
+            motion_traversal.reference_abscissas, dtype=state.q.dtype
         )
         varying_modes = len(motion_traversal.strain_basis.samples) > 1
         if varying_modes:
             values.append(
-                runtime._ops.array(runtime, motion_traversal.strain_basis.samples)
+                jnp.asarray(motion_traversal.strain_basis.samples, dtype=state.q.dtype)
             )
         generalized_operand = (
             jnp.zeros(
                 (1, model.num_generalized_velocities),
                 dtype=runtime.dtype,
-                device=runtime.device,
             )
             if generalized_input is None
             else generalized_input
@@ -319,6 +328,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 else block_schedule,
                 dt,
                 impedance_decomposition,
+                include_pose,
             )
 
         result, code = map_worlds(

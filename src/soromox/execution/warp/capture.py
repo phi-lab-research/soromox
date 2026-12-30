@@ -11,7 +11,7 @@ from ..derivatives import InputCotangents, Linearization
 from ..integration.fixed import FixedStepIntegrator
 from ..runtime import ModelRuntime
 from . import commands, groups
-from .integration.fixed import allocate_step_storage
+from .integration.fixed import allocate_step_storage, step_index
 from .status import WarpStatus
 
 
@@ -282,6 +282,8 @@ def bind(
     control: Control | None,
     out: State,
     status: WarpStatus,
+    *,
+    entry_projected: bool = False,
 ) -> BoundOperation:
     """Prepare one integration step on the current Warp stream.
 
@@ -292,6 +294,7 @@ def bind(
         control: Constant commands or zero.
         out: Independent state storage.
         status: Caller-owned sticky diagnostics.
+        entry_projected: Reuse the accepted state of a preceding captured step.
 
     Returns:
         Commands ready for direct launch or warmup and capture.
@@ -322,13 +325,20 @@ def bind(
     tables = commands.FieldTables()
     with commands.prepare(tables) as calls:
         if groups.can_group(run):
-            _bind_groups(owner, params, state, control, out, status)
+            _bind_groups(owner, params, state, control, out, status, entry_projected)
         else:
             scratch = allocate_step_storage(
                 owner, state, status, wp.empty_like(status.code)
             )
             commands.retain(scratch)
-            owner._advance(params, state, control, out=out, scratch=scratch)
+            owner._advance(
+                params,
+                state,
+                control,
+                out=out,
+                scratch=scratch,
+                projected=state if entry_projected else None,
+            )
             for model, ids in scratch.world_ids.items():
                 _stamp(status, ids, state[model].time)
     return BoundOperation(
@@ -368,6 +378,7 @@ def _bind_groups(
     control: Control | None,
     out: State,
     status: WarpStatus,
+    entry_projected: bool,
 ) -> None:
     """Bind one step per compatible layout and preserve global diagnostics.
 
@@ -378,6 +389,7 @@ def _bind_groups(
         control: Commands read on each replay.
         out: Independent destination in model order.
         status: Sticky diagnostics shared by consecutive steps.
+        entry_projected: Whether an earlier step accepted the packed input.
 
     Returns:
         None. Append transfers and integration commands to the current binding.
@@ -404,7 +416,14 @@ def _bind_groups(
             solver, current, diagnostics, wp.empty_like(diagnostics.code)
         )
         commands.retain((scratch, current, dest, physical, command, diagnostics))
-        solver._advance(physical, current, command, out=dest, scratch=scratch)
+        solver._advance(
+            physical,
+            current,
+            command,
+            out=dest,
+            scratch=scratch,
+            projected=current if entry_projected else None,
+        )
         if packed:
             group.pack(out, reverse=dest, write_back=True)
         groups.transfer_status(diagnostics, status, gather=False)
@@ -491,19 +510,42 @@ def capture_cuda_steps(
         owner.runtime, {k: wp.empty_like(x) for k, x in state._leaves.items()}
     )
     forward = bind(owner, params, state, control, out=scratch, status=status)
-    pair = [forward]
+    bindings = [forward]
     if steps > 1:
-        pair.append(bind(owner, params, scratch, control, out=state, status=status))
+        bindings.append(
+            bind(
+                owner,
+                params,
+                scratch,
+                control,
+                out=state,
+                status=status,
+                entry_projected=owner.runtime.has_constraints,
+            )
+        )
+    if steps > 2 and owner.runtime.has_constraints:
+        bindings.append(
+            bind(
+                owner,
+                params,
+                state,
+                control,
+                out=scratch,
+                status=status,
+                entry_projected=True,
+            )
+        )
     # Prepare all restore commands before warmup can overwrite the input.
     backups = commands.FieldTables()
     restore = _prepare_cuda_capture_restore(state, backups) if steps > 1 else ()
     try:
-        for operation in pair:
+        for operation in bindings:
             operation.warmup()
     finally:
         for call in restore:
             call()
         status.clear()
     return forward._capture_cuda_graph(
-        tuple(pair[i % 2] for i in range(steps)), continue_in_place=True
+        tuple(bindings[step_index(i, len(bindings))] for i in range(steps)),
+        continue_in_place=True,
     )

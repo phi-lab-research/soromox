@@ -226,7 +226,14 @@ def project_state(
     submit.repeat_while(running, correct + evaluate, max_iterations)
     response = jacobian
     if state.v.shape[1] > 1:
-        _, response, status = _response(params, state, jacobian, status=status)
+        _, response, status = _response(
+            params,
+            state,
+            jacobian,
+            status=status,
+            unilateral_gaps=gap if bilateral == 0 else None,
+            velocity_only=True,
+        )
     velocity = _project_rows(
         runtime,
         blocks,

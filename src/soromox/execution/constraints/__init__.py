@@ -5,6 +5,7 @@ from .equations import (
     ConstraintResult,
     ConstraintRows,
     EquationBlock,
+    InitialConstraintResponse,
     collect_constraint_owners,
     is_unilateral,
     shifted,
@@ -15,6 +16,7 @@ from .projection import projection_tolerance
 __all__ = [
     "ConstrainedDynamics",
     "EquationBlock",
+    "InitialConstraintResponse",
     "ConstraintRows",
     "width",
     "ConstraintResult",

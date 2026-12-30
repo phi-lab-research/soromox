@@ -277,19 +277,18 @@ def _constraint_kinematics(
     transmissions = None
     row = 0
     frames = {}
+    batch = submit.WorldBatch(runtime)
     for entry in owners:
         for frame in (entry.first, entry.second) if isinstance(entry, Closure) else ():
             if frame not in frames:
                 frames[frame] = frame_response(
-                    params, state, frame, compute_bias=with_bias
+                    params, state, frame, compute_bias=with_bias, batch=batch
                 )
         if isinstance(entry, Closure):
             first, left, va, ba = frames[entry.first]
             second, right, vb, bb = frames[entry.second]
-            submit.launch_worlds(
-                runtime,
+            batch.launch(
                 assemble_closure_rows_kernel,
-                runtime.num_worlds,
                 inputs=[
                     first,
                     second,
@@ -325,10 +324,8 @@ def _constraint_kinematics(
                     acceleration_bias=acceleration_bias,
                 )[0][model]
             index = model[entry.actuator].effort.start + entry.channel
-            submit.launch_worlds(
-                runtime,
+            batch.launch(
                 assemble_transmission_constraint_kernel,
-                runtime.num_worlds,
                 inputs=[
                     transmissions.transmission_coordinates,
                     transmissions.actuation_matrix,
@@ -344,10 +341,8 @@ def _constraint_kinematics(
             )
         else:
             column = model[entry.coordinate]
-            submit.launch_worlds(
-                runtime,
+            batch.launch(
                 assemble_coordinate_constraint_kernel,
-                runtime.num_worlds,
                 inputs=[
                     state.q,
                     column.q.start,
@@ -360,6 +355,7 @@ def _constraint_kinematics(
                 ],
             )
         row += width(entry)
+    batch.finish()
     return gap, jacobian, bias
 
 

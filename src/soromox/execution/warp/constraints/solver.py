@@ -348,8 +348,35 @@ def _solve_rows(
     return out, reaction, force, rank, num_dependent_rows, codes
 
 
+@wp.kernel(enable_backward=False)
+def check_unilateral_gaps_kernel(
+    gaps: wp.array2d[wp.float64], tolerance: wp.float64, required: wp.array[int]
+) -> None:
+    """Request the instantaneous response if any bound may be active.
+
+    Args:
+        gaps: Signed distances to the bounds.
+        tolerance: Activation tolerance used by the row solver.
+        required: Shared integer cleared before launch.
+
+    Returns:
+        None. Keep nonfinite rows on the diagnostic path.
+    """
+    w = wp.tid()
+    for i in range(gaps.shape[1]):
+        if not (wp.isfinite(gaps[w, i]) and gaps[w, i] > tolerance):
+            wp.atomic_max(required, 0, 1)
+            break
+
+
 def _response(
-    params: Parameters, state: State, jacobian: wp.array, **options: Any
+    params: Parameters,
+    state: State,
+    jacobian: wp.array,
+    *,
+    unilateral_gaps: wp.array | None = None,
+    velocity_only: bool = False,
+    **options: Any,
 ) -> tuple[wp.array, wp.array, WarpStatus]:
     """Apply the selected inertia inverse to all transposed rows.
 
@@ -357,6 +384,8 @@ def _response(
         params: Physical fields.
         state: State at the evaluation point.
         jacobian: Constraint Jacobian.
+        unilateral_gaps: Signed gaps for a purely unilateral instantaneous solve.
+        velocity_only: Skip the free solve as well when projecting separated rows.
         **options: Optional load, implicit method and solve storage.
 
     Returns:
@@ -371,12 +400,46 @@ def _response(
             if method
             else runtime_workspace(runtime, "forward_dynamics")
         )
-    free, status = runtime.query("forward_dynamics").evaluate(params, state, **options)
-    factors = EffectiveInertiaFactors.from_workspace(
-        options["workspace"].groups[model], copy=False
-    )
+    evaluate = runtime.query("forward_dynamics").evaluate
     response = wp.empty_like(jacobian)
-    factors.solve_generalized_loads(
-        jacobian, response, max_concurrent_loads=runtime.max_concurrent_loads
-    )
+
+    def solve_rows() -> None:
+        """Apply retained factors to all row loads before workspace reuse.
+
+        Returns:
+            None. Write the inverse inertia products into response.
+        """
+        factors = EffectiveInertiaFactors.from_workspace(
+            options["workspace"].groups[model], copy=False
+        )
+        factors.solve_generalized_loads(
+            jacobian, response, max_concurrent_loads=runtime.max_concurrent_loads
+        )
+
+    if unilateral_gaps is None:
+        free, status = evaluate(params, state, **options)
+        solve_rows()
+    else:
+        if not velocity_only:
+            free, status = evaluate(params, state, **options)
+        required = wp.empty(1, dtype=int, device=runtime.device)
+        submit.zero(required)
+        submit.launch(
+            check_unilateral_gaps_kernel,
+            runtime.num_worlds,
+            inputs=[
+                unilateral_gaps,
+                wp.float64(1.0e-11 if runtime.dtype == "float64" else 3.0e-5),
+                required,
+            ],
+            device=runtime.device,
+        )
+        # The row solver returns the input for strictly separated worlds
+        # without reading any response columns. Never skip an event solve.
+        tables = submit.current_tables()
+        with submit.prepare(tables) as commands:
+            if velocity_only:
+                free, status = evaluate(params, state, **options)
+            solve_rows()
+        submit.execute_if(required, commands)
     return free, response, status

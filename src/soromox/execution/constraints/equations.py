@@ -18,6 +18,19 @@ class EquationBlock(NamedTuple):
     acceleration_bias: Any
 
 
+@dataclass
+class InitialConstraintResponse:
+    """Reuse first stage kinematics and any physical response for event localization.
+
+    Attributes:
+        equations: Kinematic rows at the accepted initial state.
+        response: Inverse inertia applied to the transposed Jacobian, omitted for implicit stages.
+    """
+
+    equations: EquationBlock | None = None
+    response: Any = None
+
+
 @dataclass(frozen=True)
 class ConstraintRows:
     """Associate packed device rows with their physical owners.

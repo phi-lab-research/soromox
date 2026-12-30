@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 from jax import Array
 
-from ....model import Closure, TransmissionCoordinateConstraint
+from ....model import Closure, Frame, TransmissionCoordinateConstraint
 from ...arrays import Parameters, State
 from ...constraints import (
     ConstraintRows,
@@ -37,18 +37,33 @@ def _constraint_kinematics(
     gaps = []
     rows = []
     transmissions = None
+
+    def frame_response(frame: Frame) -> tuple[Array, Array]:
+        """Reuse the primal transform produced by Jacobian evaluation.
+
+        Args:
+            frame: Constraint attachment.
+
+        Returns:
+            World poses and tangent columns at this configuration.
+        """
+        if frame not in frames:
+            if frame.owner is None:
+                pose = jnp.asarray(frame.local_transform.matrix, dtype=state.q.dtype)
+                frames[frame] = (
+                    jnp.broadcast_to(pose, (runtime.num_worlds, 4, 4)),
+                    jnp.zeros((runtime.num_worlds, 6, state.v.shape[1]), state.v.dtype),
+                )
+            else:
+                frames[frame] = runtime.query("jacobian").evaluate(
+                    params, state, target=frame, include_pose=True
+                )[0]
+        return frames[frame]
+
     for entry in owners:
         if isinstance(entry, Closure):
-            for frame in (entry.first, entry.second):
-                if frame not in frames:
-                    frames[frame] = (
-                        runtime.forward_kinematics(
-                            params, state, frame, errors="return"
-                        )[0],
-                        runtime.jacobian(params, state, frame, errors="return")[0],
-                    )
-            first, left = frames[entry.first]
-            second, right = frames[entry.second]
+            first, left = frame_response(entry.first)
+            second, right = frame_response(entry.second)
             gaps.append(second[:, :3, 3] - first[:, :3, 3])
             rows.append(right[:, 3:] - left[:, 3:])
             if entry.kind == "weld":

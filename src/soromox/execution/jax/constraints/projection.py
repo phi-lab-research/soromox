@@ -14,7 +14,7 @@ from ...status import OPERATION_IDS, Status
 from ..status import make_status, merge_status
 from .active_set import _enforce
 from .equations import _constraint_kinematics, _product
-from .solver import _response
+from .solver import _response, guard_response, separated
 
 
 @jax.default_matmul_precision("highest")
@@ -159,16 +159,36 @@ def project_state(
     q, gap, jacobian = (
         position(params, state) if max_iterations > 1 else iterate(params, state)
     )
-    response = jacobian.swapaxes(1, 2)
-    if state.v.shape[1] > 1:
-        _, response, inertia_status = _response(
-            params, shifted(state, q, state.v), jacobian
+
+    def project_velocity() -> tuple[Array, Status]:
+        """Correct velocities using physical inertia at the accepted pose.
+
+        Returns:
+            Velocity increment and diagnostics.
+        """
+        response = jacobian.swapaxes(1, 2)
+        if state.v.shape[1] > 1:
+            _, response, inertia_status = _response(
+                params, shifted(state, q, state.v), jacobian
+            )
+        dv, _, _, check, _ = _enforce(
+            owners, gap, jacobian, response, _product(jacobian, state.v), 0.0
         )
-    dv, _, _, check, _ = _enforce(
-        owners, gap, jacobian, response, _product(jacobian, state.v), 0.0
-    )
-    if state.v.shape[1] > 1:
-        check = merge_status(inertia_status, check)
+        if state.v.shape[1] > 1:
+            check = merge_status(inertia_status, check)
+        return dv, check
+
+    if is_unilateral(owners[0]) and guard_response(state, jacobian):
+        dv, check = jax.lax.cond(
+            separated(gap),
+            lambda: (
+                jnp.zeros_like(state.v),
+                make_status(jnp.zeros_like(gap[:, 0], dtype=jnp.int32)),
+            ),
+            project_velocity,
+        )
+    else:
+        dv, check = project_velocity()
     ok = converged(gap)
     return shifted(state, q, state.v + dv), merge_status(
         check, make_status(jnp.where(ok, 0, 3), OPERATION_IDS["constraint_dynamics"])

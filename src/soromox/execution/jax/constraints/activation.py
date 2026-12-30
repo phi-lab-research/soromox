@@ -8,6 +8,7 @@ from jax import Array
 
 from ...arrays import Parameters, State
 from ...constraints import (
+    InitialConstraintResponse,
     is_unilateral,
     shifted,
     width,
@@ -17,7 +18,7 @@ from ..status import make_status, merge_status
 from .active_set import _enforce
 from .dynamics import recording_derivatives
 from .equations import _constraint_kinematics, _product
-from .solver import _response
+from .solver import _response, guard_response
 
 
 def differentiate_activations(
@@ -163,7 +164,10 @@ def project_coordinate_limits(
 
 
 def resolve_constraint_activations(
-    params: Parameters, initial_state: State, trial_state: State
+    params: Parameters,
+    initial_state: State,
+    trial_state: State,
+    initial_response: InitialConstraintResponse | None = None,
 ) -> tuple[State, Status]:
     """Apply impulses when unilateral constraints become active during a step.
 
@@ -174,20 +178,40 @@ def resolve_constraint_activations(
         params: Mechanical inputs.
         initial_state: Consistent state at the interval start.
         trial_state: Proposed endpoint before projection.
+        initial_response: Physical response and equations evaluated at the start.
 
     Returns:
         Endpoint corrected for the impulses and remaining motion, and diagnostics.
     """
     runtime = initial_state.runtime
     owners = runtime.constraint_owners[runtime.models[0]]
-    gap, jacobian = _constraint_kinematics(params, initial_state, owners)
+    if initial_response is not None and initial_response.equations is not None:
+        gap, start, jacobian, _ = initial_response.equations
+        response = initial_response.response
+    else:
+        gap, jacobian = _constraint_kinematics(params, initial_state, owners)
+        start = _product(jacobian, initial_state.v)
+        response = None
     _, end_jacobian = _constraint_kinematics(params, trial_state, owners)
-    start = _product(jacobian, initial_state.v)
     end = _product(end_jacobian, trial_state.v)
     dt = trial_state.time - initial_state.time
     change = (end - start) / jnp.where(dt > 0, dt, 1)
     tolerance = 256 * jnp.finfo(gap.dtype).eps
-    _, response, status = _response(params, initial_state, jacobian)
+    status = make_status(jnp.zeros_like(gap[:, 0], dtype=jnp.int32))
+    if response is None and not guard_response(initial_state, jacobian):
+        _, response, status = _response(params, initial_state, jacobian)
+    elif response is None:
+        # Interpolated speed is bounded by its endpoint values. A positive
+        # endpoint gap alone would miss a crossing followed by separation.
+        approach = jnp.maximum(0, -jnp.minimum(start, end)) * dt
+        margin = tolerance * (1 + jnp.abs(gap) + approach)
+        bilateral = sum(width(row) for row in owners if not is_unilateral(row))
+        safe = jnp.all((gap - approach > margin)[:, bilateral:])
+        response, status = jax.lax.cond(
+            safe,
+            lambda: (jnp.zeros_like(jacobian.swapaxes(1, 2)), status),
+            lambda: _response(params, initial_state, jacobian)[1:],
+        )
     diagnose = recording_derivatives.get()
 
     def accumulate_impulses(

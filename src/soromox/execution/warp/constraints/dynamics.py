@@ -136,7 +136,21 @@ def _solve_dynamics(
         Constrained acceleration diagnostics, physical equations and response columns.
     """
     block = evaluate_equations(params, state, owners)
-    free, response, status = _response(params, state, block.jacobian, **options)
+    initial_response = options.pop("initial_response", None)
+    retain_physical = (
+        initial_response is not None and options.get("implicit_integrator") is None
+    )
+    gaps = (
+        block.position_error
+        if not retain_physical and is_unilateral(owners[0])
+        else None
+    )
+    free, response, status = _response(
+        params, state, block.jacobian, unilateral_gaps=gaps, **options
+    )
+    if initial_response is not None:
+        initial_response.equations = block
+        initial_response.response = response if retain_physical else None
     return (
         _solve_acceleration(
             state.runtime,

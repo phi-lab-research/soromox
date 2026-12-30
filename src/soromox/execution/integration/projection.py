@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from ...model import CoordinateConstraint
 from ..arrays import Parameters, State
-from ..constraints import is_unilateral
+from ..constraints import InitialConstraintResponse, is_unilateral
 from ..status import Status
 
 
@@ -27,6 +27,7 @@ class ConstrainedIntegrator:
         status: Status | None = None,
         *,
         initial_state: State | None = None,
+        initial_response: InitialConstraintResponse | None = None,
     ) -> tuple[State, Status | None]:
         """Correct a proposed state to satisfy position and velocity constraints.
 
@@ -39,6 +40,7 @@ class ConstrainedIntegrator:
             trial_state: Candidate state, including stage time and actuator memory.
             status: Previous failures in this step.
             initial_state: Step start when correcting an endpoint, otherwise None.
+            initial_response: First stage equations and physical response if available.
 
         Returns:
             Corrected state and diagnostics, preserving any earlier failure.
@@ -73,7 +75,7 @@ class ConstrainedIntegrator:
         ):
             corrected_state, impulse_status = (
                 runtime._ops.constraints.resolve_constraint_activations(
-                    params, initial_state, trial_state
+                    params, initial_state, trial_state, initial_response
                 )
             )
             value, projected = runtime.project_state(

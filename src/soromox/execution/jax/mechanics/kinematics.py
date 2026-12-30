@@ -169,7 +169,7 @@ def sample_frames(
     q: Array,
     reference_abscissas: Array,
     jacobian: bool,
-) -> tuple[Array, Array]:
+) -> tuple[Array, Array | None, Array]:
     """Evaluate one world of the kinematic query.
 
     Args:
@@ -177,10 +177,10 @@ def sample_frames(
         packed_params: Physical values.
         q: Configuration.
         reference_abscissas: Frame coordinates.
-        jacobian: Request velocity maps instead of poses.
+        jacobian: Include velocity maps for the sampled poses.
 
     Returns:
-        Frames with original sample axes and a domain flag.
+        Poses, optional Jacobians with the original sample axes and a domain flag.
     """
 
     def poses(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
@@ -199,11 +199,17 @@ def sample_frames(
 
     if jacobian:
         derivatives, (values, valid) = jax.jacfwd(poses, has_aux=True)(q)
-        values = point_jacobians(values, derivatives)
+        columns = point_jacobians(values, derivatives)
         if q.shape[0] != len(motion_traversal.strain_basis.components):
-            values = values @ configuration_rate_matrix(q)
+            columns = columns @ configuration_rate_matrix(q)
+        columns = columns.reshape((*motion_traversal.sample_shape, *columns.shape[1:]))
     else:
+        columns = None
         values, valid = eval_frame_motion(
             motion_traversal, packed_params, q, reference_abscissas
         )
-    return values.reshape((*motion_traversal.sample_shape, *values.shape[1:])), valid
+    return (
+        values.reshape((*motion_traversal.sample_shape, *values.shape[1:])),
+        columns,
+        valid,
+    )

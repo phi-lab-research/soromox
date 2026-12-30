@@ -275,8 +275,23 @@ def allocate_step_storage(
     )
 
 
+def step_index(step: int, num_bindings: int) -> int:
+    """Select a bound step for alternating input and output buffers.
+
+    Args:
+        step: Zero-based time step.
+        num_bindings: A third binding reuses the first buffer after projection.
+
+    Returns:
+        Binding zero at entry, then alternating reverse and forward bindings.
+    """
+    if step == 0 or num_bindings < 3:
+        return step % 2
+    return 1 if step % 2 else 2
+
+
 class _PreparedRollout:
-    """Keep two alternating steps and a single history layout per integrator."""
+    """Prepare the entry and alternating steps with a shared history layout."""
 
     def __init__(
         self, integrator: Any, params: Parameters, state: State, control: Control | None
@@ -298,7 +313,10 @@ class _PreparedRollout:
         )
         self.states = (run.allocate_state(), run.allocate_state())
         self.steps = []
-        for index, source in enumerate(self.states):
+        # Only the first step consumes caller data. Later inputs have already
+        # passed endpoint projection with these parameters and tolerances.
+        for index in (0, 1, 0) if run.has_constraints else (0, 1):
+            source = self.states[index]
             with submit.prepare(self.tables) as calls:
                 integrator._advance(
                     params,
@@ -307,6 +325,7 @@ class _PreparedRollout:
                     self.status,
                     self.states[1 - index],
                     scratch=self.scratch,
+                    projected=source if run.has_constraints and self.steps else None,
                 )
             self.steps.append(calls)
         self.sample_count = 0
@@ -400,7 +419,7 @@ class _PreparedRollout:
         step = 0
         for slot, stop in enumerate((*ids, count)):
             while step < stop:
-                for launch in self.steps[step % 2]:
+                for launch in self.steps[step_index(step, len(self.steps))]:
                     launch()
                 step += 1
             if slot < len(ids):

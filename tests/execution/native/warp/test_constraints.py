@@ -10,6 +10,7 @@ import soromox as smx
 import soromox.model as sm
 from soromox.execution.arrays import State
 from soromox.execution.constraints import EquationBlock
+from soromox.execution.warp import commands
 from soromox.execution.warp.constraints.independent_blocks import (
     identify_independent_blocks,
 )
@@ -126,6 +127,26 @@ def test_shared_constraint_frames(device: str) -> None:
         np.testing.assert_array_equal(
             moved.jacobian.numpy()[:, start : start + 3], moved.jacobian.numpy()[:, :3]
         )
+
+
+def test_cpu_constraint_batch() -> None:
+    """Join CPU workers once for all frame evaluations and equation assembly."""
+    tree = compliant_arm()
+    for index, link in enumerate(tree.links):
+        tree = tree.constrain(f"pin{index}", sm.world_frame, link.tip, kind="point")
+    runtime = tree.build().prepare(
+        backend="warp", device="cpu", dtype="float64", num_worlds=8, num_threads=3
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    with patch.object(
+        commands, "_run_cpu_world_ranges", wraps=commands._run_cpu_world_ranges
+    ) as submit:
+        rows = runtime.constraint_equations(params, state).values
+        assert submit.call_count == 1
+    jac = rows.jacobian.numpy()
+    np.testing.assert_array_equal(jac, np.broadcast_to(jac[0], jac.shape))
+    assert np.any(jac[0, :3] != jac[0, 3:])
 
 
 def test_weld_acceleration(device: str) -> None:
@@ -455,6 +476,41 @@ def test_transmission_bias(device: str) -> None:
     reference = (rates[0] - rates[1]) * np.array([[1.0, -1.0]]) / 2e-5
     np.testing.assert_allclose(bias, reference, rtol=1e-7, atol=1e-10)
     assert np.all(np.abs(bias) > 1e-9)
+
+
+def test_replay_bound_crossing(device: str) -> None:
+    """Replay separated, approaching and initially violated bounds in one graph.
+
+    Args:
+        device: Warp device alias.
+    """
+    if device == "cpu":
+        pytest.skip("Graph capture requires CUDA")
+    tree = rotary_stage()
+    stop = sm.CoordinateConstraint(
+        "stop", tree.joints[1].coordinate(), 0.0, relation="upper"
+    )
+    runtime = (
+        tree.with_constraints(stop)
+        .build()
+        .prepare(backend="warp", device=device, dtype="float64")
+    )
+    params = runtime.parameters()
+    initial = runtime.state(params, q=runtime.import_arrays(np.array([[0.0, -1.0]])))
+    solver = runtime.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
+    status = runtime.status()
+    graph = solver.capture(params, initial, runtime.control(), steps=4, status=status)
+    for position, expected in (
+        (-1.0, [0.0, -0.996]),
+        (-0.0025, [0.0015 / 16, 0.0]),
+        (0.1, [0.004 / 16, 0.0]),
+        (-1.0, [0.0, -0.996]),
+    ):
+        initial.q.assign(np.array([[0.0, position]]))
+        initial.v.assign(np.array([[0.0, 1.0]]))
+        graph.launch()
+        status.raise_if_failed()
+        np.testing.assert_allclose(initial.q.numpy()[0], expected, atol=1e-11)
 
 
 def test_simultaneous_activations(device: str) -> None:

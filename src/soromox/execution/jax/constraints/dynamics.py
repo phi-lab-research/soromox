@@ -44,7 +44,22 @@ def forward_dynamics(
     """
     block = evaluate_equations(params, state, owners)
     jacobian = block.jacobian
-    free, response, status = _response(params, state, jacobian, **options)
+    initial_response = options.pop("initial_response", None)
+    retain_physical = (
+        initial_response is not None and options.get("implicit_integrator") is None
+    )
+    # Event localization can need rows that are inactive at the start.
+    gaps = (
+        block.position_error
+        if not retain_physical and is_unilateral(owners[0])
+        else None
+    )
+    free, response, status = _response(
+        params, state, jacobian, unilateral_gaps=gaps, **options
+    )
+    if initial_response is not None:
+        initial_response.equations = block
+        initial_response.response = response if retain_physical else None
     residual = block.acceleration_bias + _product(jacobian, free)
     delta, reaction, rank, check, dependent = _enforce(
         owners,
