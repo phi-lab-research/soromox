@@ -140,7 +140,7 @@ def check_constrained_steps(prepare: Callable, array: Callable, host: Callable) 
     drives = tuple(
         sm.ActuatorSpec(
             joint.name,
-            transmission=sm.AffineTransmission(joint.coordinate()),
+            transmission=sm.FixedRatioTransmission(joint.coordinate()),
             model=sm.DirectEffort(),
         )
         for joint in tree.joints
@@ -525,7 +525,7 @@ def check_repeated_impacts(prepare: Callable, array: Callable, host: Callable) -
     drives = tuple(
         sm.ActuatorSpec(
             joint.name,
-            transmission=sm.AffineTransmission(joint.coordinate()),
+            transmission=sm.FixedRatioTransmission(joint.coordinate()),
             model=sm.DirectEffort(),
         )
         for joint in tree.joints

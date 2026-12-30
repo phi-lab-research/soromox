@@ -98,8 +98,8 @@ def transmission_coordinate(
     """
     model = runtime.models[0]
     target = drive.transmissions[channel]
-    if isinstance(target, sm.AffineTransmission):
-        value = target.bias
+    if isinstance(target, sm.FixedRatioTransmission):
+        value = target.offset
         for selector, ratio in zip(
             target.coordinates, target.coefficients, strict=True
         ):
