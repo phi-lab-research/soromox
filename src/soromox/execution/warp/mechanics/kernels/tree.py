@@ -175,6 +175,8 @@ def project_block_sites_cuda_kernel(
     strain_range = dynamics_workspace.site_stiffness_ranges[physical_site]
     fraction = dynamics_workspace.mass_sites[physical_site, layout.FRACTION]
     for j in range(strain_range[0], strain_range[1]):
+        if dynamics_workspace.inertia_only:
+            break
         column = strain_basis_column(
             motion_workspace.steps,
             motion_workspace.strain_basis,
@@ -205,7 +207,8 @@ def project_block_sites_cuda_kernel(
         momentum = inertia * screw
         if boundary[1] >= 0:
             sites.momentum[boundary[1] + a, world] = momentum
-        sites.effort[site_range[2] + a, world] = wp.dot(wrench, screw)
+        if not dynamics_workspace.inertia_only:
+            sites.effort[site_range[2] + a, world] = wp.dot(wrench, screw)
         row = site_range[3] + a * (a + 1) // 2
         for k in range(a + 1):
             sites.inertia_triangle[row + k, world] = wp.dot(
@@ -352,7 +355,7 @@ def eliminate_branches_cuda_kernel(
                     world, resolve_cuda_site_index(dynamics_workspace, site)
                 ].mass < wp.float64(0.0):
                     code = _INVALID
-                else:
+                elif not dynamics_workspace.inertia_only:
                     accumulate_cuda_site_material(
                         dynamics_workspace,
                         projected_sites,
@@ -391,7 +394,7 @@ def eliminate_branches_cuda_kernel(
         block_status_codes[block, world] = code
 
     # No other branch contributes to a root after its inward pass.
-    if first_branch == 0:
+    if first_branch == 0 and not dynamics_workspace.inertia_only:
         recover_cuda_branch(
             recursive_factors,
             motion_workspace,

@@ -30,7 +30,7 @@ def forward_dynamics(
     regularization: float,
     **options: Any,
 ) -> tuple[ConstraintResult, Status]:
-    """Reuse the load derivative of the selected free dynamics solve.
+    """Solve the free and constraint loads with the same inertia factors.
 
     Args:
         params: Physical fields.

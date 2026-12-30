@@ -13,7 +13,6 @@ from ..math.linear_algebra import (
     least_squares_with_multipliers,
     positive_semidefinite_rank,
 )
-from ..mechanics.inertia_solve import solve_generalized_loads
 from ..status import make_status
 from .equations import _product
 
@@ -154,17 +153,29 @@ def _response(
         if force is None
         else jnp.broadcast_to(force, state.v.shape)
     )
-    free, solve, status = jax.linearize(
-        lambda x: query.evaluate(params, state, generalized_input=x, **options),
-        load,
-        has_aux=True,
-    )
-    if unilateral_gaps is None or not guard_response(state, jacobian):
-        response = solve_generalized_loads(solve, jacobian)
-    else:
-        response = jax.lax.cond(
-            separated(unilateral_gaps),
-            lambda: jnp.zeros_like(jacobian.swapaxes(1, 2)),
-            lambda: solve_generalized_loads(solve, jacobian),
+
+    def combined() -> tuple[Array, Array, Status]:
+        """Solve free and constraint loads together.
+
+        Returns:
+            Free acceleration, response columns and diagnostics.
+        """
+        loads = jnp.concatenate((load[:, None], jacobian), axis=1)
+        values, status = query.evaluate(
+            params, state, generalized_input=loads, **options
         )
-    return free, response, status
+        return values[:, :, 0], values[:, :, 1:], status
+
+    if unilateral_gaps is None or not guard_response(state, jacobian):
+        return combined()
+
+    def free_only() -> tuple[Array, Array, Status]:
+        """Skip responses when all bounds are separated.
+
+        Returns:
+            Free acceleration, unused zero columns and diagnostics.
+        """
+        free, status = query.evaluate(params, state, generalized_input=load, **options)
+        return free, jnp.zeros_like(jacobian.swapaxes(1, 2)), status
+
+    return jax.lax.cond(separated(unilateral_gaps), free_only, combined)

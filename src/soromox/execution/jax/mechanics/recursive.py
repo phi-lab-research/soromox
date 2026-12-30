@@ -48,7 +48,7 @@ def eval_recursive_dynamics(
         q: Configuration in storage coordinates.
         v: Generalized velocities.
         name: Mechanical query to evaluate.
-        generalized_input: Prescribed acceleration or applied effort.
+        generalized_input: Prescribed acceleration or effort with optional extra load rows.
         reference_abscissas: Reference endpoints in meters or link fractions.
         dt: Implicit passive interval in seconds, or zero.
         impedance_decomposition: Nonlocal impedance directions or None for independent blocks.
@@ -56,6 +56,7 @@ def eval_recursive_dynamics(
     Returns:
         Generalized effort or acceleration and status code.
     """
+    compute_bias = name not in ("inertia_product", "inertia_response")
     uses_quaternion_base = q.size != v.size
     aligned_q = q[1:] if uses_quaternion_base else q
     max_block_dofs = max(block_schedule.width, 1)
@@ -94,6 +95,7 @@ def eval_recursive_dynamics(
         reference_abscissas,
         velocity_directions,
         com,
+        compute_bias=compute_bias,
     )
     valid &= (
         ok
@@ -104,8 +106,9 @@ def eval_recursive_dynamics(
     )
     rotation = poses[:, :3, :3]
     tensor = small_matrix_product(small_matrix_product(rotation, inertia), rotation.mT)
+    multiple = generalized_input.ndim == 2
     if not v.size:
-        return generalized_input, jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
+        return generalized_input.T, jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
 
     # One six-dimensional boundary plus the local coordinates. Discard
     # stationary masses attached directly to the world.
@@ -151,9 +154,11 @@ def eval_recursive_dynamics(
 
     # Project bias wrenches onto boundary and local coordinates. The inward
     # pass transmits both to the parent alongside the condensed inertia.
-    forward = name == "forward_dynamics"
-    loads = pack_local_loads(generalized_input if forward else jnp.zeros_like(v))
-    if name != "inertia_product":
+    forward = name in ("forward_dynamics", "inertia_response")
+    effort = generalized_input[0] if multiple else generalized_input
+    extra_loads = generalized_input[1:] if multiple else None
+    loads = pack_local_loads(effort if forward else jnp.zeros_like(v))
+    if compute_bias:
         spin = (small_matrix_product(tensor, omega[..., None]))[..., 0]
         moment = (small_matrix_product(tensor, angular_bias_acceleration[..., None]))[
             ..., 0
@@ -384,6 +389,7 @@ def eval_recursive_dynamics(
             loads,
             impedance_factor,
             projected_load,
+            extra_loads,
         )
     elif forward:
         value = solve_with_factors(
@@ -393,6 +399,7 @@ def eval_recursive_dynamics(
             blocks,
             transport,
             loads,
+            extra_loads,
         )
     else:
         value = effort_residual(blocks, transport, loads, generalized_input)

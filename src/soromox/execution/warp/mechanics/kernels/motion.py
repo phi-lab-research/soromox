@@ -31,6 +31,7 @@ def evaluate_increments_cuda_kernel(
     configuration_offset: int,
     num_dofs: int,
     motion_workspace: MotionWorkspace,
+    compute_bias: bool,
     valid: wp.array2d[int],
 ) -> None:
     """Evaluate relative motion concurrently over increments and worlds.
@@ -43,6 +44,7 @@ def evaluate_increments_cuda_kernel(
         configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
         motion_workspace: Descriptors and reusable motion buffers.
+        compute_bias: Propagate velocity and bias acceleration for the free solve.
         valid: One validity flag per increment and world.
 
     Returns:
@@ -60,7 +62,7 @@ def evaluate_increments_cuda_kernel(
         index + 1,
         identity,
         True,
-        True,
+        compute_bias,
         True,
     )
     valid[index, world] = wp.where(ok, 1, 0)

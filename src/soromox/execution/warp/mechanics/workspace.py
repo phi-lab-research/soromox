@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from math import prod
 from typing import Any
 from weakref import ReferenceType, ref
@@ -371,6 +372,22 @@ class _MechanicsBuffers:
         default_factory=dict, compare=False
     )
     """Commands keyed by operation, valid only for this workspace."""
+
+    @cached_property
+    def physical_inertia(self) -> _MechanicsBuffers:
+        """Bind factorization commands to the ordinary dynamics scratch.
+
+        Returns:
+            A private descriptor sharing all arrays on the same stream.
+            Captured forward commands keep their original descriptor values.
+        """
+        source = self.dynamics_workspace
+        assert source is not None and not source.dt and self.impedance_workspace is None
+        descriptor = DynamicsWorkspace()
+        for name in DynamicsWorkspace.vars:
+            setattr(descriptor, name, getattr(source, name))
+        descriptor.inertia_only = True
+        return replace(self, dynamics_workspace=descriptor, bound_commands={})
 
 
 observe_solve: ContextVar[Callable[[_MechanicsBuffers], None] | None] = ContextVar(

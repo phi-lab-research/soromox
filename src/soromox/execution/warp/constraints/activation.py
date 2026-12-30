@@ -523,7 +523,7 @@ def resolve_constraint_activations(
         )
         with submit.prepare(submit.current_tables()) as commands:
             _, response, status = _response(
-                params, initial_state, jacobian, status=status
+                params, initial_state, jacobian, status=status, inertia_only=True
             )
         submit.execute_if(required, commands)
     codes = wp.empty(worlds, dtype=int, device=runtime.device)

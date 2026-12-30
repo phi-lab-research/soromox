@@ -36,6 +36,7 @@ class DynamicsWorkspace:
         site_stiffness_ranges: First coordinate, exclusive end and storage offset per
             CUDA site for material force and implicit stiffness projection.
         site_inertia_corrections: Packed lower triangles of the site corrections by world.
+        inertia_only: Factor physical inertia without computing free acceleration.
         compute_stiffness: Whether to assemble elastic stiffness terms.
         mass_sites: Quadrature and mass site descriptors in traversal order.
         active_site_indices: Map from projected rows to physical mass sites.
@@ -63,6 +64,7 @@ class DynamicsWorkspace:
     max_block_dofs: int
     site_stiffness_ranges: wp.array[wp.vec3i]
     site_inertia_corrections: wp.array2d[wp.float64]
+    inertia_only: bool
     compute_stiffness: bool
     mass_sites: wp.array2d[wp.float64]
     active_site_indices: wp.array[int]
@@ -136,6 +138,8 @@ def initialize_armature_and_passive_terms(
         dynamics_workspace.terms[world, slot] = packed_params[
             world, field + layout.ARMATURE
         ]
+        if dynamics_workspace.inertia_only:
+            continue
         stiffness = packed_params[world, field + layout.STIFFNESS]
         damping = packed_params[world, field + layout.DAMPING]
         displacement = (
@@ -149,6 +153,8 @@ def initialize_armature_and_passive_terms(
             dynamics_workspace.terms[world, slot] += h * (damping + h * stiffness)
         dynamics_workspace.terms[world, passive + index] = effort
 
+    if dynamics_workspace.inertia_only:
+        return valid
     # Visit only the nonzero pairs. Each row contributes its preload once.
     previous_row = int(-1)
     for entry in range(dynamics_workspace.impedance_entries.shape[0]):
@@ -346,7 +352,10 @@ def eval_mass_site(
         * wp.diag(wp.vec3d(iy + iz, iy, iz) * (rho * ds))
         * wp.transpose(rotation)
     )
-    if dynamics_workspace.rigid_group_sizes[site] != 0:
+    if (
+        dynamics_workspace.inertia_only
+        or dynamics_workspace.rigid_group_sizes[site] != 0
+    ):
         return out, Vec6d(), wp.float64(0.0)
     node = motion_workspace.targets[site]
     first = int(motion_workspace.steps[node, traversal.START])

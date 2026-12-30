@@ -9,6 +9,7 @@ from ...arrays import Parameters, State
 from .. import commands as submit
 from ..math.linear_algebra import factor_ldl_entry, solve_ldl
 from ..mechanics.inertia_solve import EffectiveInertiaFactors
+from ..mechanics.queries import factor_inertia
 from ..mechanics.workspace import allocate_step_workspace, runtime_workspace
 from ..status import WarpStatus
 from .active_set import _select_pivot
@@ -286,6 +287,7 @@ def _solve_rows(
     out: wp.array | None = None,
     speed: wp.array | None = None,
     position_tolerance: float | None = None,
+    batch: submit.WorldBatch | None = None,
 ) -> tuple[wp.array, wp.array, wp.array, wp.array, wp.array, wp.array]:
     """Solve a batched response problem and record inconsistent rows.
 
@@ -302,6 +304,7 @@ def _solve_rows(
         out: Optional caller storage.
         speed: Relative speeds at the current configuration.
         position_tolerance: Override the final position check only.
+        batch: Pending factorization and response operations for the same rows.
 
     Returns:
         Corrections, multipliers, forces, ranks, dependent counts and status codes.
@@ -319,32 +322,34 @@ def _solve_rows(
     tolerance = 1.0e-11 if free.dtype == wp.float64 else 3.0e-5
     if out is None:
         out = wp.empty_like(free)
-    submit.launch_worlds(
-        runtime,
-        solve_constraint_rows_kernel,
-        worlds,
-        inputs=[
-            jacobian,
-            response,
-            free,
-            error,
-            gap,
-            gap if speed is None else speed,
-            bilateral,
-            wp.empty(gap.shape, dtype=int, device=device),
-            mode,
-            wp.float64(regularization),
-            wp.float64(tolerance),
-            wp.float64(position_tolerance or tolerance),
-            system,
-            reaction,
-            force,
-            rank,
-            num_dependent_rows,
-            codes,
-            out,
-        ],
-    )
+    inputs = [
+        jacobian,
+        response,
+        free,
+        error,
+        gap,
+        gap if speed is None else speed,
+        bilateral,
+        wp.empty(gap.shape, dtype=int, device=device),
+        mode,
+        wp.float64(regularization),
+        wp.float64(tolerance),
+        wp.float64(position_tolerance or tolerance),
+        system,
+        reaction,
+        force,
+        rank,
+        num_dependent_rows,
+        codes,
+        out,
+    ]
+    if batch is not None:
+        batch.launch(solve_constraint_rows_kernel, inputs=inputs)
+        batch.finish()
+    else:
+        submit.launch_worlds(
+            runtime, solve_constraint_rows_kernel, worlds, inputs=inputs, block_dim=32
+        )
     return out, reaction, force, rank, num_dependent_rows, codes
 
 
@@ -375,9 +380,10 @@ def _response(
     jacobian: wp.array,
     *,
     unilateral_gaps: wp.array | None = None,
-    velocity_only: bool = False,
+    inertia_only: bool = False,
+    batch: submit.WorldBatch | None = None,
     **options: Any,
-) -> tuple[wp.array, wp.array, WarpStatus]:
+) -> tuple[wp.array | None, wp.array, WarpStatus]:
     """Apply the selected inertia inverse to all transposed rows.
 
     Args:
@@ -385,11 +391,12 @@ def _response(
         state: State at the evaluation point.
         jacobian: Constraint Jacobian.
         unilateral_gaps: Signed gaps for a purely unilateral instantaneous solve.
-        velocity_only: Skip the free solve as well when projecting separated rows.
+        inertia_only: Factor physical inertia for velocity projection or impulses.
+        batch: Optional CPU batch completed by the constraint row solve.
         **options: Optional load, implicit method and solve storage.
 
     Returns:
-        Free acceleration, response columns and diagnostics.
+        Optional free acceleration, response columns and diagnostics.
     """
     runtime = state.runtime
     model = next(iter(runtime.groups))
@@ -400,7 +407,13 @@ def _response(
             if method
             else runtime_workspace(runtime, "forward_dynamics")
         )
-    evaluate = runtime.query("forward_dynamics").evaluate
+    group = options["workspace"].groups[model]
+    if inertia_only:
+        free, status = None, options["status"]
+    else:
+        free, status = runtime.query("forward_dynamics").evaluate(
+            params, state, **options
+        )
     response = wp.empty_like(jacobian)
 
     def solve_rows() -> None:
@@ -409,19 +422,19 @@ def _response(
         Returns:
             None. Write the inverse inertia products into response.
         """
-        factors = EffectiveInertiaFactors.from_workspace(
-            options["workspace"].groups[model], copy=False
-        )
+        if inertia_only:
+            factor_inertia(group, params, state, status, batch)
+        factors = EffectiveInertiaFactors.from_workspace(group, copy=False)
         factors.solve_generalized_loads(
-            jacobian, response, max_concurrent_loads=runtime.max_concurrent_loads
+            jacobian,
+            response,
+            max_concurrent_loads=runtime.max_concurrent_loads,
+            batch=batch,
         )
 
     if unilateral_gaps is None:
-        free, status = evaluate(params, state, **options)
         solve_rows()
     else:
-        if not velocity_only:
-            free, status = evaluate(params, state, **options)
         required = wp.empty(1, dtype=int, device=runtime.device)
         submit.zero(required)
         submit.launch(
@@ -438,8 +451,6 @@ def _response(
         # without reading any response columns. Never skip an event solve.
         tables = submit.current_tables()
         with submit.prepare(tables) as commands:
-            if velocity_only:
-                free, status = evaluate(params, state, **options)
             solve_rows()
         submit.execute_if(required, commands)
     return free, response, status

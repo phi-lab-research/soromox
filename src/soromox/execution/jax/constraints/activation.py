@@ -14,11 +14,12 @@ from ...constraints import (
     width,
 )
 from ...status import OPERATION_IDS, Status
+from ..mechanics.inertia_solve import inertia_response
 from ..status import make_status, merge_status
 from .active_set import _enforce
 from .dynamics import recording_derivatives
 from .equations import _constraint_kinematics, _product
-from .solver import _response, guard_response
+from .solver import guard_response
 
 
 def differentiate_activations(
@@ -199,7 +200,7 @@ def resolve_constraint_activations(
     tolerance = 256 * jnp.finfo(gap.dtype).eps
     status = make_status(jnp.zeros_like(gap[:, 0], dtype=jnp.int32))
     if response is None and not guard_response(initial_state, jacobian):
-        _, response, status = _response(params, initial_state, jacobian)
+        response, status = inertia_response(params, initial_state, jacobian)
     elif response is None:
         # Interpolated speed is bounded by its endpoint values. A positive
         # endpoint gap alone would miss a crossing followed by separation.
@@ -210,7 +211,7 @@ def resolve_constraint_activations(
         response, status = jax.lax.cond(
             safe,
             lambda: (jnp.zeros_like(jacobian.swapaxes(1, 2)), status),
-            lambda: _response(params, initial_state, jacobian)[1:],
+            lambda: inertia_response(params, initial_state, jacobian),
         )
     diagnose = recording_derivatives.get()
 

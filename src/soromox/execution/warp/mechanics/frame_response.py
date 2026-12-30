@@ -20,6 +20,7 @@ def _frame_response_kernel(
     packed: wp.array2d[wp.float64],
     offset: int,
     indices: wp.array[int],
+    configuration: wp.array2d[wp.float64],
     pose: wp.array3d[wp.float64],
     jac: wp.array3d[wp.float64],
     velocity: wp.array2d[wp.float64],
@@ -34,6 +35,7 @@ def _frame_response_kernel(
         packed: Physical fields and state.
         offset: Start of the velocity aligned configuration.
         indices: Full velocity columns for a compact traversal.
+        configuration: Last valid projected coordinates within this rollout.
         pose: Rotation and translation rows.
         jac: Angular and point velocity columns.
         velocity: Angular and origin velocity.
@@ -44,7 +46,24 @@ def _frame_response_kernel(
     """
     w = first_world + wp.tid()
     count = motion.strain_basis.components.shape[0]
-    valid = eval_frame_motion(motion, packed, w, offset, count, True, compute_bias)
+    # Parameters are immutable within a rollout. Compare the actual local
+    # coordinates to handle rejected steps, intermediate stages and events.
+    width = configuration.shape[1]
+    first = offset + count - width
+    reuse = compute_bias and width > 0
+    if reuse:
+        for j in range(width):
+            if configuration[w, j] != packed[w, first + j]:
+                reuse = False
+                break
+    valid = eval_frame_motion(
+        motion, packed, w, offset, count, True, compute_bias, reuse
+    )
+    if not reuse:
+        for j in range(width):
+            configuration[w, j] = wp.where(
+                valid, packed[w, first + j], wp.float64(wp.nan)
+            )
     node = motion.targets[0]
     frame = motion.poses[w, node]
     speed = point_column(frame.velocity, frame.position)
@@ -138,12 +157,23 @@ def frame_response(
     velocity = wp.empty_like(bias)
     if group.motion_workspace.strain_basis.components.shape[0] < dofs:
         submit.zero(columns)
+    configurations = submit.current_tables().frame_configurations
+    configuration = None
+    if configurations is not None:
+        if key not in configurations:
+            width = group.motion_workspace.strain_basis.components.shape[0]
+            width += model.num_generalized_coordinates - dofs
+            configurations[key] = wp.empty(
+                (worlds, width), dtype=wp.float64, device=runtime.device
+            )
+        configuration = configurations[key]
     inputs = [
         compute_bias,
         group.motion_workspace,
         group.packed_params,
         group.config_start + model.num_generalized_coordinates - dofs,
         group.dof_indices,
+        configuration,
     ]
     outputs = [pose, columns, velocity, bias]
     if batch is not None:

@@ -30,6 +30,7 @@ from tests.execution.constraint_cases import (
     check_projection_budget,
     check_projection_momentum,
     check_repeated_activations,
+    floating_pin,
 )
 from tests.execution.integration_cases import rotor
 
@@ -835,3 +836,48 @@ def test_independent_projection(device: str, solver: str) -> None:
         np.testing.assert_allclose(
             projected.q.numpy(), reference.q.numpy()[::-1], atol=1.0e-12
         )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_projected_frame_reuse(device: str, solver: str) -> None:
+    """Compare repeated projections to fresh steps after edits and graph replay.
+
+    Args:
+        device: CPU or CUDA test device.
+        solver: Mechanical factorization to use.
+    """
+    model = floating_pin()
+    runtime = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = runtime.parameters()
+    initial = runtime.state(params)
+    method = runtime.integrator(smx.LinearlyImplicitEuler(), dt=1e-4)
+    method.rollout(params, initial, duration=3e-4)
+    if device != "cpu":
+        with wp.ScopedCapture(device=device) as capture:
+            history, status = method.rollout(
+                params, initial, duration=3e-4, errors="return"
+            )
+    for length, scale in ((0.2, 0.1), (0.201, -0.4), (0.2, 0.6)):
+        params[model.spec.root].length.fill_(length)
+        initial.v.assign(
+            np.linspace(-scale, scale, initial.v.size).reshape(initial.v.shape)
+        )
+        if device == "cpu":
+            history, status = method.rollout(
+                params, initial, duration=3e-4, errors="return"
+            )
+        else:
+            wp.capture_launch(capture.graph)
+        status.raise_if_failed()
+        reference = initial
+        for _ in range(3):
+            reference = method.step(params, reference)
+        actual = history.continuation.state
+        np.testing.assert_allclose(actual.q.numpy(), reference.q.numpy(), atol=1e-10)
+        np.testing.assert_allclose(actual.v.numpy(), reference.v.numpy(), atol=1e-9)

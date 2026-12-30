@@ -608,8 +608,10 @@ def eval_site_inertia_and_wrench(
         world,
         motion_workspace.targets[site],
         mass,
-        True,
+        not dynamics_workspace.inertia_only,
     )
+    if dynamics_workspace.inertia_only:
+        return spatial_inertia(position, tensor, mass.mass), Vec6d()
     force = mass.mass * (gravity - acc)
     return spatial_inertia(position, tensor, mass.mass), spatial_vector(
         wp.cross(position, force) - moment, force
@@ -658,10 +660,11 @@ def eliminate_block(
     for a in range(width):
         j = first + a
         factors.inertia_coupling_columns[world, j] = Vec6d()
-        result[world, j] = (
-            packed_params[world, configuration_offset + 2 * num_dofs + j]
-            - dynamics_workspace.terms[world, j]
-        )
+        if not dynamics_workspace.inertia_only:
+            result[world, j] = (
+                packed_params[world, configuration_offset + 2 * num_dofs + j]
+                - dynamics_workspace.terms[world, j]
+            )
         for k in range(a):
             factors.local_ldl_factors[world, j, k] = zero
         factors.local_ldl_factors[world, j, a] = dynamics_workspace.terms[
@@ -683,13 +686,15 @@ def eliminate_block(
         if site < 0:
             child = factors.block_sources[item, 2]
             site_inertia = factors.articulated_inertia[world, child]
-            force = factors.boundary_vectors[world, child]
+            if not dynamics_workspace.inertia_only:
+                force = factors.boundary_vectors[world, child]
         elif projected_sites.ranges.shape[0] > 0:
             sites = projected_sites
             boundary = sites.boundary_offsets[site]
             if parent >= 0:
                 inertia += sites.inertia[boundary[0], world]
-                boundary_wrench += sites.wrench[boundary[0], world]
+                if not dynamics_workspace.inertia_only:
+                    boundary_wrench += sites.wrench[boundary[0], world]
             site_range = sites.ranges[site]
             for a in range(width):
                 j = first + a
@@ -698,7 +703,8 @@ def eliminate_block(
                     factors.inertia_coupling_columns[world, j] += sites.momentum[
                         boundary[1] + a, world
                     ]
-                result[world, j] += sites.effort[column, world]
+                if not dynamics_workspace.inertia_only:
+                    result[world, j] += sites.effort[column, world]
                 row = site_range[3] + a * (a + 1) // 2
                 for k in range(a + 1):
                     factors.local_ldl_factors[world, j, k] += sites.inertia_triangle[
@@ -720,7 +726,8 @@ def eliminate_block(
             momentum = site_inertia * screw
             if parent >= 0:
                 factors.inertia_coupling_columns[world, j] += momentum
-            result[world, j] += wp.dot(force, screw)
+            if not dynamics_workspace.inertia_only:
+                result[world, j] += wp.dot(force, screw)
             for k in range(a + 1):
                 factors.local_ldl_factors[world, j, k] += wp.dot(
                     momentum, motion_workspace.motion_columns[world, node, k]
@@ -735,13 +742,16 @@ def eliminate_block(
             break
         inv = wp.float64(1.0) / pivot
         inertia_coupling_column = factors.inertia_coupling_columns[world, j]
-        rhs = result[world, j]
+        rhs = zero
+        if not dynamics_workspace.inertia_only:
+            rhs = result[world, j]
         if parent >= 0:
             inertia -= wp.outer(inertia_coupling_column, inertia_coupling_column * inv)
             boundary_wrench -= inertia_coupling_column * (rhs * inv)
         for k in range(a):
             scale = factors.local_ldl_factors[world, j, k] * inv
-            result[world, first + k] -= scale * rhs
+            if not dynamics_workspace.inertia_only:
+                result[world, first + k] -= scale * rhs
             factors.inertia_coupling_columns[world, first + k] -= (
                 inertia_coupling_column * scale
             )
@@ -794,7 +804,7 @@ def solve_recursive_dynamics(
         motion_workspace,
         dynamics_workspace,
         world,
-        True,
+        not dynamics_workspace.inertia_only,
     )
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
@@ -820,7 +830,7 @@ def solve_recursive_dynamics(
             gravity,
             result,
         )
-    if code == 0:
+    if code == 0 and not dynamics_workspace.inertia_only:
         code = _recover_accelerations(
             factors,
             motion_workspace.motion_columns,

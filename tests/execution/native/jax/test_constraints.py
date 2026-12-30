@@ -8,6 +8,7 @@ import pytest
 
 import soromox as smx
 from soromox import model as sm
+from soromox.execution.jax.math.linear_algebra import solve_policy
 from tests.cases.mechanisms import compliant_arm, rotary_stage
 from tests.execution.constraint_cases import (
     check_activation_order_products,
@@ -412,3 +413,67 @@ def test_projection_derivatives_are_independent_across_worlds() -> None:
             expected = (project(q + delta) - project(q - delta)) / 2e-6
             np.testing.assert_allclose(tangent, expected, atol=1e-9)
             np.testing.assert_allclose(reverse(direction)[0], expected, atol=1e-9)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_inertia_response_products(solver: str) -> None:
+    """Compare mixed products for load columns against an independent dense solve.
+
+    Args:
+        solver: Mechanical factorization used to solve the load rows.
+    """
+    with jax.enable_x64(True):
+        model = compliant_arm().build()
+        runtime = model.prepare(
+            backend="jax", dtype="float64", num_worlds=2, forward_dynamics_solver=solver
+        )
+        params = runtime.parameters()
+        q = jnp.array([[0.2, 0.4], [0.8, -0.3]])
+        loads = jnp.arange(12, dtype=q.dtype).reshape(2, 3, 2) / 5
+
+        def reference(q: jax.Array, loads: jax.Array) -> jax.Array:
+            """Solve the reference systems.
+
+            Args:
+                q: World configurations.
+                loads: Independent applied effort rows.
+
+            Returns:
+                Free accelerations and two response columns.
+            """
+            state = runtime.state(params, q=q)
+            terms = runtime.dynamics_terms(params, state, errors="return")[0]
+            rhs = loads.at[:, 0].add(
+                -terms.gravity_force - terms.coriolis_force - terms.passive_force
+            )
+            return jnp.linalg.solve(terms.inertia_matrix, rhs.swapaxes(1, 2))
+
+        def evaluate(q: jax.Array, loads: jax.Array) -> jax.Array:
+            """Compute the first effort and the additional responses together.
+
+            Args:
+                q: World configurations.
+                loads: Primary effort followed by extra load rows.
+
+            Returns:
+                Solution columns in velocity order.
+            """
+            state = runtime.state(params, q=q)
+            return runtime.query("forward_dynamics").evaluate(
+                params, state, generalized_input=loads
+            )[0]
+
+        direction = (q * 0.5, jnp.cos(loads))
+        seed = jnp.sin(loads.swapaxes(1, 2))
+        expected = jax.jvp(reference, (q, loads), direction)
+        adjoints = jax.vjp(reference, q, loads)[1](seed)
+        token = solve_policy.set("mixed")
+        try:
+            actual = jax.jvp(evaluate, (q, loads), direction)
+            gradients = jax.vjp(evaluate, q, loads)[1](seed)
+        finally:
+            solve_policy.reset(token)
+        for value, target in zip(
+            (*actual, *gradients), (*expected, *adjoints), strict=True
+        ):
+            np.testing.assert_allclose(value, target, rtol=1e-10, atol=1e-11)

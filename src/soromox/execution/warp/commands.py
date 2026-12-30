@@ -23,6 +23,7 @@ class FieldTables:
         self.keep_alive: list[Any] = []
         self.tables: dict[Callable, wp.array] = {}
         self.sources: dict[Callable, Data] = {}
+        self.frame_configurations: dict[tuple, wp.array] | None = None
 
     def bind(self, builder: Callable, source: Data) -> wp.array:
         """Reserve one private descriptor table per input layout.
@@ -49,6 +50,10 @@ class FieldTables:
         Returns:
             None. Update device descriptors before their first use.
         """
+        if self.frame_configurations:
+            # A replay may edit physical fields in place without changing q.
+            for configuration in self.frame_configurations.values():
+                configuration.fill_(float("nan"))
         for builder, old in self.sources.items():
             source = params if isinstance(old, Parameters) else control
             if source is not old:
@@ -318,6 +323,7 @@ class WorldBatch:
     Attributes:
         runtime: Device, world count and optional CPU worker pool.
         kernels: Kernel arguments queued for the CPU workers.
+        after_join: Callbacks that schedule work consuming the batch results.
     """
 
     def __init__(self, runtime: "ModelRuntime") -> None:
@@ -328,6 +334,7 @@ class WorldBatch:
         """
         self.runtime = runtime
         self.kernels: list[tuple[Any, list, list]] = []
+        self.after_join: list[Callable[[], None]] = []
 
     def launch(
         self,
@@ -363,11 +370,11 @@ class WorldBatch:
             )
 
     def finish(self) -> None:
-        """Submit queued CPU kernels and wait for all workers.
+        """Submit queued CPU kernels and schedule the follow-up operations.
 
-        During step preparation, the submission and wait run at replay time.
-        Individual launches require no further work here. In particular,
-        this method does not synchronize the CUDA stream.
+        The CPU workers finish before the follow-up operations run. During
+        step preparation, these operations are recorded in the same order
+        for replay. CUDA relies on stream ordering and needs no host wait.
 
         Returns:
             None.
@@ -384,6 +391,9 @@ class WorldBatch:
                     following=self.kernels[1:],
                 )
             )
+
+        for command in self.after_join:
+            command()
 
 
 def launch_worlds(

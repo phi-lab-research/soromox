@@ -306,6 +306,8 @@ class _PreparedRollout:
         """
         run = integrator.runtime
         self.tables = submit.FieldTables()
+        if run.has_constraints:
+            self.tables.frame_configurations = {}
         self.status = run.status()
         self.validation_codes = wp.empty_like(self.status.code)
         self.scratch = allocate_step_storage(

@@ -26,7 +26,7 @@ from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
-from .dense import eval_forward_dynamics
+from .dense import eval_forward_dynamics, solve_inertia
 from .dynamics_terms import eval_dynamics_term
 from .kinematics import sample_frames
 from .recursive import eval_recursive_dynamics
@@ -123,7 +123,7 @@ def _evaluate_world(
             v = jnp.zeros_like(v)
         terms, valid = assemble(
             dynamics_layout,
-            query_name,
+            "inertia_matrix" if query_name == "inertia_response" else query_name,
             packed_params,
             q,
             v,
@@ -136,6 +136,12 @@ def _evaluate_world(
             result = getattr(terms, query_name)
         elif query_name == "dynamics_terms":
             result = terms
+        elif query_name == "inertia_response":
+            valid &= jnp.isfinite(generalized_operand).all()
+            result, singular = solve_inertia(
+                terms.inertia_matrix, generalized_operand.T
+            )
+            code = jnp.where(singular, int(StatusCode.SINGULAR), 0)
         elif query_name == "forward_dynamics":
             valid &= jnp.isfinite(generalized_operand).all()
             result, singular = eval_forward_dynamics(terms, generalized_operand)
@@ -191,6 +197,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         out: object | None = None,
         status: Status | None = None,
         include_pose: bool = False,
+        inertia_only: bool = False,
     ) -> tuple[_Result, Status]:
         """Validate operands and map the query across homogeneous worlds.
 
@@ -203,6 +210,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             workspace: Must be None on JAX.
             out: Must be None on JAX.
             status: Must be None on JAX.
+            inertia_only: Solve physical load rows without evaluating a free acceleration.
             include_pose: Return the primal transform with the frame Jacobian.
 
         Returns:
@@ -316,7 +324,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             packed_params = jnp.concatenate([jnp.ravel(x) for x in leaves])
             return _evaluate_world(
                 local_dynamics_layout,
-                query_name,
+                "inertia_response" if inertia_only else query_name,
                 local_frame_traversal,
                 packed_params,
                 q,
