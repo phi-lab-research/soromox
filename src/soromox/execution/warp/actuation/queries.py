@@ -436,10 +436,10 @@ def _chord_kernel(
     outlet_pose: wp.array3d[Any],
     inlet_jacobian: wp.array3d[Any],
     outlet_jacobian: wp.array3d[Any],
-    first_velocity: wp.array2d[wp.float64],
-    last_velocity: wp.array2d[wp.float64],
-    first_bias: wp.array2d[wp.float64],
-    last_bias: wp.array2d[wp.float64],
+    inlet_velocity: wp.array2d[wp.float64],
+    outlet_velocity: wp.array2d[wp.float64],
+    inlet_bias_acceleration: wp.array2d[wp.float64],
+    outlet_bias_acceleration: wp.array2d[wp.float64],
     acceleration_bias: wp.array2d[wp.float64],
     projection_layout: _ProjectionLayout,
     params: wp.array[Any],
@@ -456,10 +456,10 @@ def _chord_kernel(
         outlet_pose: Exit poses.
         inlet_jacobian: Entrance Jacobians.
         outlet_jacobian: Exit Jacobians.
-        first_velocity: Entrance frame velocity.
-        last_velocity: Exit frame velocity.
-        first_bias: Entrance frame convective acceleration.
-        last_bias: Exit frame convective acceleration.
+        inlet_velocity: Entrance frame velocity.
+        outlet_velocity: Exit frame velocity.
+        inlet_bias_acceleration: Entrance frame convective acceleration.
+        outlet_bias_acceleration: Exit frame convective acceleration.
         acceleration_bias: Optional signed transmission acceleration output.
         projection_layout: Static transmission tables.
         params: Physical fields.
@@ -484,8 +484,10 @@ def _chord_kernel(
         relative = wp.vec3d()
         bias = wp.vec3d()
         for i in range(3):
-            relative[i] = last_velocity[w, i + 3] - first_velocity[w, i + 3]
-            bias[i] = last_bias[w, i + 3] - first_bias[w, i + 3]
+            relative[i] = outlet_velocity[w, i + 3] - inlet_velocity[w, i + 3]
+            bias[i] = (
+                outlet_bias_acceleration[w, i + 3] - inlet_bias_acceleration[w, i + 3]
+            )
         unit = delta / length
         transverse = relative - unit * wp.dot(unit, relative)
         acceleration_bias[w, channel] -= _conversion(

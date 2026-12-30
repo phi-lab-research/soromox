@@ -98,12 +98,14 @@ def transmission_coordinate(
     """
     model = runtime.models[0]
     target = drive.transmissions[channel]
-    if isinstance(target, sm.JointTransmission):
+    if isinstance(target, sm.AffineTransmission):
         value = target.bias
-        for joint, ratio in zip(target.joints, target.coefficients, strict=True):
-            if len(target.joints) == 1 and len(drive.transmissions) == 1:
+        for selector, ratio in zip(
+            target.coordinates, target.coefficients, strict=True
+        ):
+            if len(target.coordinates) == 1 and len(drive.transmissions) == 1:
                 ratio = params[model, drive, "gear"].item()
-            value += ratio * q[model._scalar_joint_layouts[joint].q.start]
+            value += ratio * q[model[selector].q.start]
         return value
     coordinate = 0.0
     previous = None
