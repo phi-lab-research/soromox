@@ -17,11 +17,11 @@ def test_compound_motion_gear_and_mixed_units() -> None:
     slide = smx.JointSpec.prismatic("slide", axis=(1, 0, 0))
     wrist = smx.JointSpec.compound("wrist", motions=(hinge, slide))
     selectors = (wrist.coordinate(motion=hinge), wrist.coordinate(motion=slide))
-    assert smx.CoordinateTransmission(selectors[0]).effort_unit == "Nm"
-    assert smx.CoordinateTransmission(selectors[1]).effort_unit == "N"
+    assert smx.AffineTransmission(selectors[0]).effort_unit == "Nm"
+    assert smx.AffineTransmission(selectors[1]).effort_unit == "N"
     with pytest.raises(ValueError, match="coordinate_unit"):
-        smx.CoordinateTransmission.affine(coordinates=selectors, coefficients=(0.2, 1))
-    mapping = smx.CoordinateTransmission.affine(
+        smx.AffineTransmission(coordinates=selectors, coefficients=(0.2, 1))
+    mapping = smx.AffineTransmission(
         coordinates=selectors, coefficients=(0.2, 1), coordinate_unit="m"
     )
     assert mapping.effort_unit == "N"
@@ -29,9 +29,9 @@ def test_compound_motion_gear_and_mixed_units() -> None:
     spec = smx.ModelSpec(compliant_arm().root, root_joint=wrist, actuators=(drive,))
     assert spec.build().num_control_inputs == 1
     with pytest.raises(ValueError, match="scalar"):
-        smx.CoordinateTransmission(wrist)
+        smx.AffineTransmission(wrist)
     with pytest.raises(ValueError, match="Gear"):
-        smx.CoordinateTransmission(hinge.coordinate(), gear=0.0)
+        smx.AffineTransmission(hinge.coordinate(), gear=0.0)
     with pytest.raises(ValueError, match="nonzero"):
         replace(mapping, coefficients=(0, 0))
     with pytest.raises(ValueError, match="outside"):
@@ -43,12 +43,12 @@ def test_strain_targets_resolve_at_build() -> None:
     rod = uniform_rod("rod", 0.2)
     mode = rod.strain_coordinate(component="kappa_z", mode=1, cell=1)
     with pytest.raises(ValueError, match="coordinate_unit"):
-        smx.CoordinateTransmission(mode)
+        smx.AffineTransmission(mode)
     with pytest.raises(ValueError, match="distinct"):
-        smx.CoordinateTransmission.affine(
+        smx.AffineTransmission(
             coordinates=(mode, mode), coefficients=(1.0, -1.0), coordinate_unit="rad"
         )
-    mapping = smx.CoordinateTransmission(mode, gear=-0.2, coordinate_unit="rad")
+    mapping = smx.AffineTransmission(mode, gear=-0.2, coordinate_unit="rad")
     drive = smx.ActuatorSpec("bend", transmission=mapping, model=smx.DirectEffort())
     with pytest.raises(ValueError, match="outside"):
         compliant_arm().with_actuators(drive)

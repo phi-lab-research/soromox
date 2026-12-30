@@ -52,7 +52,7 @@ def eval_actuation(
             old = z[model[drive].actuator_state.start]
             rates.append((u - old) / params[model, drive, "time_constant"].item())
             u = old
-        if isinstance(target, sm.CoordinateTransmission):
+        if isinstance(target, sm.AffineTransmission):
             for selector, coefficient in zip(
                 target.coordinates, target.coefficients, strict=True
             ):
@@ -90,22 +90,22 @@ def eval_actuation(
                     )
                     coordinate += scale * sqrt(delta @ delta)
                     continue
-                plan = span_layout(model, span)
-                length = params[model, plan.link, "length"].item()
-                ref = params[model, plan.link, "reference_strain"]
+                span_samples = span_layout(model, span)
+                length = params[model, span_samples.link, "length"].item()
+                ref = params[model, span_samples.link, "reference_strain"]
                 sample_key = custom_spans(model).get(span)
                 for i, (node, basis) in enumerate(
-                    zip(plan.nodes, plan.basis, strict=True)
+                    zip(span_samples.nodes, span_samples.basis, strict=True)
                 ):
                     weight, distance, y, z0, dy, dz, sign, profile = node
                     if sample_key is not None:
                         y, z0, dy, dz = params[sample_key].reshape(-1, 4)[i]
                     if model[
-                        plan.link
+                        span_samples.link
                     ].layout.spatial_discretization.normalize_rotation:
                         basis = basis.astype(object)
                         basis[:, :3] /= length
-                    strain = ref + basis.T @ q[plan.q]
+                    strain = ref + basis.T @ q[span_samples.q]
                     slope = np.array([0.0, dy, dz], object)
                     offset = np.array([0.0, y, z0], object) + slope * (
                         distance * length

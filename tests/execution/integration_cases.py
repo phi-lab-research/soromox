@@ -37,7 +37,7 @@ def rotor():
     axle = sm.JointSpec.revolute("axle", axis=(0, 0, 1))
     drive = sm.ActuatorSpec(
         "motor",
-        transmission=sm.CoordinateTransmission(axle.coordinate()),
+        transmission=sm.AffineTransmission(axle.coordinate()),
         model=sm.DirectEffort(),
         command_filter=sm.FirstOrderFilter(time_constant=0.02),
     )

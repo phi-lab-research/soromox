@@ -64,8 +64,8 @@ class _TransmissionQuery(Query):
         return evaluate(self, params, state, None, None, errors)
 
 
-class _ActuationForceQuery(Query):
-    """Project instantaneous actuator efforts."""
+class _ControlledActuationQuery(Query):
+    """Evaluate actuator outputs or their projection into generalized forces."""
 
     def __call__(
         self,
@@ -75,7 +75,7 @@ class _ActuationForceQuery(Query):
         *,
         errors: ErrorPolicy = "raise",
     ) -> Any:
-        """Compute generalized actuation force.
+        """Evaluate the selected quantity for the applied commands.
 
         Args:
             params: Physical fields.
@@ -84,7 +84,8 @@ class _ActuationForceQuery(Query):
             errors: Raise or return device status.
 
         Returns:
-            Generalized forces in velocity order.
+            Actuator outputs in channel order for ``actuator_efforts``, or their
+            projection into velocity order for ``actuation_force``.
         """
         return evaluate(self, params, state, control, None, errors)
 
@@ -120,8 +121,8 @@ _QUERY_TYPES = {
     "actuation_matrix": _TransmissionQuery,
     "transmission_coordinates": _TransmissionQuery,
     "transmission_rates": _TransmissionQuery,
-    "actuator_efforts": _ActuationForceQuery,
-    "actuation_force": _ActuationForceQuery,
+    "actuator_efforts": _ControlledActuationQuery,
+    "actuation_force": _ControlledActuationQuery,
     "state_derivative": _PlantStateDerivativeQuery,
 }
 OPERATIONS = tuple(_QUERY_TYPES)

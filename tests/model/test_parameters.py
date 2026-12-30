@@ -111,12 +111,12 @@ def test_filter_and_custom_fields() -> None:
     )
     first = smx.ActuatorSpec(
         "first",
-        transmission=smx.CoordinateTransmission(shoulder.coordinate()),
+        transmission=smx.AffineTransmission(shoulder.coordinate()),
         model=actuator_model,
     )
     second = smx.ActuatorSpec(
         "second",
-        transmission=smx.CoordinateTransmission(elbow.coordinate()),
+        transmission=smx.AffineTransmission(elbow.coordinate()),
         model=actuator_model,
     )
     params = arm.with_actuators(first, second).build().parameters

@@ -38,12 +38,15 @@ class _ProjectionLayout:
 
 @wp.func
 def _conversion(
-    plan: _ProjectionLayout, params: wp.array[Any], world: int, channel: int
+    projection_layout: _ProjectionLayout,
+    params: wp.array[Any],
+    world: int,
+    channel: int,
 ) -> wp.float64:
     """Read a signed extension or volume conversion.
 
     Args:
-        plan: Static channel metadata.
+        projection_layout: Static channel metadata.
         params: Physical fields.
         world: Model row.
         channel: Effort channel.
@@ -51,17 +54,17 @@ def _conversion(
     Returns:
         Scale relative to shortening, including editable area.
     """
-    index = int(plan.scales[channel, 1])
+    index = int(projection_layout.scales[channel, 1])
     if index >= 0:
         area = params[index].values
         value = wp.float64(area[world % area.shape[0]])
         return wp.where(value > wp.float64(0.0), -value, wp.float64(wp.nan))
-    return plan.scales[channel, 0]
+    return projection_layout.scales[channel, 0]
 
 
 @wp.func
 def _integrate_tendon(
-    plan: _ProjectionLayout,
+    projection_layout: _ProjectionLayout,
     params: wp.array[Any],
     q: wp.array2d[Any],
     local_world_id: int,
@@ -73,7 +76,7 @@ def _integrate_tendon(
     """Project the material tangent by virtual work along one tendon.
 
     Args:
-        plan: Quadrature, channel indices and local strain modes.
+        projection_layout: Quadrature, channel indices and local strain modes.
         params: Physical fields in layout order.
         q: Generalized coordinates.
         local_world_id: Row within this model.
@@ -86,42 +89,59 @@ def _integrate_tendon(
         Signed shortening in meters.
     """
     coordinate = wp.float64(0.0)
-    first_node = plan.channels[channel_index, layout.NODE_START]
-    stop_node = plan.channels[channel_index, layout.NODE_STOP]
+    first_node = projection_layout.channels[channel_index, layout.NODE_START]
+    stop_node = projection_layout.channels[channel_index, layout.NODE_STOP]
     for node in range(first_node, stop_node):
-        link_index = plan.node_indices[node, layout.LINK_INDEX]
-        q_start = plan.node_indices[node, layout.Q_START]
-        v_start = plan.node_indices[node, layout.V_START]
-        num_modes = plan.node_indices[node, layout.NUM_MODES]
-        lengths = params[plan.length_start + link_index].values
-        reference_strain = params[plan.reference_strain_start + link_index].values
+        link_index = projection_layout.node_indices[node, layout.LINK_INDEX]
+        q_start = projection_layout.node_indices[node, layout.Q_START]
+        v_start = projection_layout.node_indices[node, layout.V_START]
+        num_modes = projection_layout.node_indices[node, layout.NUM_MODES]
+        lengths = params[projection_layout.length_start + link_index].values
+        reference_strain = params[
+            projection_layout.reference_strain_start + link_index
+        ].values
         length = wp.float64(lengths[local_world_id % lengths.shape[0]])
         scale = wp.float64(1.0)
-        if plan.node_indices[node, layout.NORMALIZE] != 0:
+        if projection_layout.node_indices[node, layout.NORMALIZE] != 0:
             scale = scale / length
         reference_start = (local_world_id * 6) % reference_strain.shape[0]
-        slope = wp.vec3d(wp.float64(0.0), plan.nodes[node, 4], plan.nodes[node, 5])
-        offset = (
-            wp.vec3d(wp.float64(0.0), plan.nodes[node, 2], plan.nodes[node, 3])
-            + length * plan.nodes[node, 1] * slope
+        slope = wp.vec3d(
+            wp.float64(0.0),
+            projection_layout.nodes[node, 4],
+            projection_layout.nodes[node, 5],
         )
-        if plan.nodes[node, 7] == wp.float64(1.0):
+        offset = (
+            wp.vec3d(
+                wp.float64(0.0),
+                projection_layout.nodes[node, 2],
+                projection_layout.nodes[node, 3],
+            )
+            + length * projection_layout.nodes[node, 1] * slope
+        )
+        if projection_layout.nodes[node, 7] == wp.float64(1.0):
             slope = slope / length
-            offset = wp.vec3d(wp.float64(0.0), plan.nodes[node, 2], plan.nodes[node, 3])
-        elif plan.nodes[node, 7] == wp.float64(2.0):
-            frequency = plan.nodes[node, 4]
-            angle = plan.nodes[node, 3] + length * plan.nodes[node, 1] * frequency
-            y = plan.nodes[node, 2] * wp.cos(angle)
-            z = plan.nodes[node, 2] * wp.sin(angle)
+            offset = wp.vec3d(
+                wp.float64(0.0),
+                projection_layout.nodes[node, 2],
+                projection_layout.nodes[node, 3],
+            )
+        elif projection_layout.nodes[node, 7] == wp.float64(2.0):
+            frequency = projection_layout.nodes[node, 4]
+            angle = (
+                projection_layout.nodes[node, 3]
+                + length * projection_layout.nodes[node, 1] * frequency
+            )
+            y = projection_layout.nodes[node, 2] * wp.cos(angle)
+            z = projection_layout.nodes[node, 2] * wp.sin(angle)
             offset = wp.vec3d(wp.float64(0.0), y, z)
             slope = wp.vec3d(wp.float64(0.0), -frequency * z, frequency * y)
-        if plan.profile_indices.shape[0] > 0:
-            field_index = plan.profile_indices[node, 0]
+        if projection_layout.profile_indices.shape[0] > 0:
+            field_index = projection_layout.profile_indices[node, 0]
             if field_index >= 0:
                 field = params[field_index]
                 base = (local_world_id * field.width) % field.values.shape[
                     0
-                ] + plan.profile_indices[node, 1]
+                ] + projection_layout.profile_indices[node, 1]
                 offset = wp.vec3d(
                     wp.float64(0.0),
                     wp.float64(field.values[base]),
@@ -142,12 +162,14 @@ def _integrate_tendon(
             extension[axis] = wp.float64(reference_strain[reference_start + axis + 3])
             for mode in range(num_modes):
                 value = wp.float64(q[local_world_id, q_start + mode])
-                curvature[axis] += scale * plan.basis[node, mode, axis] * value
-                extension[axis] += plan.basis[node, mode, axis + 3] * value
-        direction = plan.nodes[node, 6]
+                curvature[axis] += (
+                    scale * projection_layout.basis[node, mode, axis] * value
+                )
+                extension[axis] += projection_layout.basis[node, mode, axis + 3] * value
+        direction = projection_layout.nodes[node, 6]
         tangent = direction * (extension + wp.cross(curvature, offset)) + slope
         size = wp.length(tangent)
-        weight = -length * plan.nodes[node, 0]
+        weight = -length * projection_layout.nodes[node, 0]
         if length <= wp.float64(0.0) or size <= wp.float64(0.0):
             weight = wp.float64(wp.nan)
         coordinate += weight * size
@@ -157,8 +179,8 @@ def _integrate_tendon(
             contribution = wp.float64(0.0)
             for axis in range(3):
                 contribution += (
-                    moment[axis] * scale * plan.basis[node, mode, axis]
-                    + force[axis] * plan.basis[node, mode, axis + 3]
+                    moment[axis] * scale * projection_layout.basis[node, mode, axis]
+                    + force[axis] * projection_layout.basis[node, mode, axis + 3]
                 )
             actuation_matrix[local_world_id, v_start + mode, column] += type(q[0, 0])(
                 multiplier * contribution
@@ -168,7 +190,7 @@ def _integrate_tendon(
 
 @wp.kernel
 def evaluate_actuation_kernel(
-    plan: _ProjectionLayout,
+    projection_layout: _ProjectionLayout,
     params: wp.array[Any],
     q: wp.array2d[Any],
     actuator_state: wp.array2d[Any],
@@ -183,7 +205,7 @@ def evaluate_actuation_kernel(
     """Evaluate one transmission column per world and channel.
 
     Args:
-        plan: Device layout with command and effort bounds.
+        projection_layout: Device layout with command and effort bounds.
         params: Gear, time constant, length and reference strain fields.
         q: Generalized coordinates.
         actuator_state: Current filter values.
@@ -204,12 +226,16 @@ def evaluate_actuation_kernel(
             values = commands[channel_index].values
             command = wp.float64(values[local_world_id % values.shape[0]])
         value = wp.clamp(
-            command, plan.limits[channel_index, 0], plan.limits[channel_index, 1]
+            command,
+            projection_layout.limits[channel_index, 0],
+            projection_layout.limits[channel_index, 1],
         )
-        actuator_state_index = plan.channels[channel_index, layout.FILTER_INDEX]
+        actuator_state_index = projection_layout.channels[
+            channel_index, layout.FILTER_INDEX
+        ]
         if actuator_state_index >= 0:
             time_constants = params[
-                plan.time_constant_start + actuator_state_index
+                projection_layout.time_constant_start + actuator_state_index
             ].values
             time_constant = wp.float64(
                 time_constants[local_world_id % time_constants.shape[0]]
@@ -222,23 +248,27 @@ def evaluate_actuation_kernel(
             )
             value = current
         limited = wp.clamp(
-            value, plan.limits[channel_index, 2], plan.limits[channel_index, 3]
+            value,
+            projection_layout.limits[channel_index, 2],
+            projection_layout.limits[channel_index, 3],
         )
         if not wp.isfinite(command) or not wp.isfinite(value):
             limited = wp.float64(wp.nan)
         effort[local_world_id, channel_index] = type(q[0, 0])(limited)
         column = 0
-        multiplier = limited * _conversion(plan, params, local_world_id, channel_index)
+        multiplier = limited * _conversion(
+            projection_layout, params, local_world_id, channel_index
+        )
         if not wp.isfinite(multiplier):
             effort[local_world_id, channel_index] = type(q[0, 0])(wp.nan)
-    gear_index = plan.channels[channel_index, layout.GEAR_INDEX]
+    gear_index = projection_layout.channels[channel_index, layout.GEAR_INDEX]
     if gear_index >= 0:
         gears = params[gear_index].values
         gear = gears[local_world_id % gears.shape[0]]
         if gear == type(gear)(0.0):
             gear = type(gear)(wp.nan)
-        q_index = plan.channels[channel_index, layout.COORDINATE_Q]
-        v_index = plan.channels[channel_index, layout.COORDINATE_V]
+        q_index = projection_layout.channels[channel_index, layout.COORDINATE_Q]
+        v_index = projection_layout.channels[channel_index, layout.COORDINATE_V]
         actuation_matrix[local_world_id, v_index, column] += (
             type(gear)(multiplier) * gear
         )
@@ -247,7 +277,7 @@ def evaluate_actuation_kernel(
         )
     else:
         coordinate = _integrate_tendon(
-            plan,
+            projection_layout,
             params,
             q,
             local_world_id,
@@ -270,7 +300,7 @@ def project_actuation_kernel(
     effort: wp.array2d[Any],
     actuator_state_dot: wp.array2d[Any],
     external_force: wp.array2d[Any],
-    direct: bool,
+    accumulate_generalized_force: bool,
     generalized_force: wp.array2d[Any],
     transmission_rates: wp.array2d[Any],
     status_codes: wp.array[int],
@@ -285,7 +315,7 @@ def project_actuation_kernel(
         effort: Limited effort channels.
         actuator_state_dot: Filter derivatives.
         external_force: Additional generalized force.
-        direct: Read the accumulated force from column zero.
+        accumulate_generalized_force: Read the accumulated force from column zero.
         generalized_force: Total load.
         transmission_rates: Transmission velocities.
         status_codes: Global status buffer.
@@ -297,9 +327,9 @@ def project_actuation_kernel(
     columns = actuation_matrix.shape[2]
     for dof in range(num_dofs):
         value = external_force[local_world_id % external_force.shape[0], dof]
-        if direct and columns > 0:
+        if accumulate_generalized_force and columns > 0:
             value += actuation_matrix[local_world_id, dof, 0]
-        for channel_index in range(0 if direct else num_efforts):
+        for channel_index in range(0 if accumulate_generalized_force else num_efforts):
             entry = actuation_matrix[local_world_id, dof, channel_index]
             value += entry * effort[local_world_id, channel_index]
             transmission_rates[local_world_id, channel_index] += (
@@ -337,7 +367,7 @@ def _affine_kernel(
     position: int,
     velocity: int,
     ratio: wp.float64,
-    direct: bool,
+    accumulate_generalized_force: bool,
     effort: wp.array2d[Any],
     matrix: wp.array3d[Any],
     coordinates: wp.array2d[Any],
@@ -350,7 +380,7 @@ def _affine_kernel(
         position: Position index, negative for an offset.
         velocity: Tangent column.
         ratio: Signed ratio or constant offset.
-        direct: Accumulate generalized forces.
+        accumulate_generalized_force: Accumulate generalized forces.
         effort: Channel efforts.
         matrix: Projection columns.
         coordinates: Signed displacements.
@@ -362,7 +392,7 @@ def _affine_kernel(
     value = ratio
     if position >= 0:
         value *= wp.float64(q[w, position])
-        if direct:
+        if accumulate_generalized_force:
             matrix[w, velocity, 0] += type(q[w, position])(ratio) * effort[w, channel]
         else:
             matrix[w, velocity, channel] += type(q[w, position])(ratio)
@@ -371,13 +401,13 @@ def _affine_kernel(
 
 @wp.kernel
 def _chord_kernel(
-    first: wp.array3d[Any],
-    last: wp.array3d[Any],
-    left: wp.array3d[Any],
-    right: wp.array3d[Any],
-    plan: _ProjectionLayout,
+    inlet_pose: wp.array3d[Any],
+    outlet_pose: wp.array3d[Any],
+    inlet_jacobian: wp.array3d[Any],
+    outlet_jacobian: wp.array3d[Any],
+    projection_layout: _ProjectionLayout,
     params: wp.array[Any],
-    direct: bool,
+    accumulate_generalized_force: bool,
     effort: wp.array2d[Any],
     channel: int,
     matrix: wp.array3d[Any],
@@ -386,13 +416,13 @@ def _chord_kernel(
     """Accumulate shortening across a straight span between two frame origins.
 
     Args:
-        first: Entrance poses.
-        last: Exit poses.
-        left: Entrance Jacobians.
-        right: Exit Jacobians.
-        plan: Static transmission tables.
+        inlet_pose: Entrance poses.
+        outlet_pose: Exit poses.
+        inlet_jacobian: Entrance Jacobians.
+        outlet_jacobian: Exit Jacobians.
+        projection_layout: Static transmission tables.
         params: Physical fields.
-        direct: Accumulate generalized forces.
+        accumulate_generalized_force: Accumulate generalized forces.
         effort: Channel efforts.
         channel: Effort index.
         matrix: Projection columns.
@@ -404,22 +434,24 @@ def _chord_kernel(
     w = wp.tid()
     delta = wp.vec3d()
     for i in range(3):
-        delta[i] = wp.float64(last[w, i, 3]) - wp.float64(first[w, i, 3])
+        delta[i] = wp.float64(outlet_pose[w, i, 3]) - wp.float64(inlet_pose[w, i, 3])
     length = wp.length(delta)
     if length == wp.float64(0.0):
         length = wp.float64(wp.nan)
     coordinates[w, channel] -= type(coordinates[w, channel])(length)
     multiplier = wp.float64(1.0)
     column = channel
-    if direct:
+    if accumulate_generalized_force:
         multiplier = wp.float64(effort[w, channel]) * _conversion(
-            plan, params, w, channel
+            projection_layout, params, w, channel
         )
         column = 0
     for j in range(matrix.shape[1]):
         change = wp.float64(0.0)
         for i in range(3):
-            change += delta[i] * wp.float64(left[w, 3 + i, j] - right[w, 3 + i, j])
+            change += delta[i] * wp.float64(
+                inlet_jacobian[w, 3 + i, j] - outlet_jacobian[w, 3 + i, j]
+            )
         matrix[w, j, column] += type(coordinates[w, channel])(
             multiplier * change / length
         )
@@ -461,94 +493,105 @@ def _scale_kernel(
 
 @wp.kernel(enable_backward=False)
 def _validate_route_length_kernel(
-    length: wp.array[Any],
-    reference: wp.float64,
-    period: wp.float64,
-    tolerance: wp.float64,
+    link_length: wp.array[Any],
+    reference_link_length: wp.float64,
+    allowed_length_increment: wp.float64,
+    relative_tolerance: wp.float64,
     world_ids: wp.array[int],
-    codes: wp.array[int],
+    status_codes: wp.array[int],
 ) -> None:
     """Report a displaced prescribed outlet for each affected world.
 
     Args:
-        length: Current lengths in local order.
-        reference: Link length at declaration.
-        period: Allowed increment or zero for sloped lines.
-        tolerance: Relative tolerance for the runtime precision.
+        link_length: Current lengths in local order.
+        reference_link_length: Link length at declaration.
+        allowed_length_increment: Allowed increment or zero for sloped lines.
+        relative_tolerance: Relative tolerance for the runtime precision.
         world_ids: Optional local to global row map.
-        codes: Sticky status in global order.
+        status_codes: Sticky status in global order.
 
     Returns:
         None. Record invalid input for disconnected spans.
     """
-    w = wp.tid()
-    current = wp.float64(length[w % length.shape[0]])
-    delta = current - reference
-    if period > wp.float64(0.0):
-        delta -= wp.round(delta / period) * period
+    world = wp.tid()
+    current_length = wp.float64(link_length[world % link_length.shape[0]])
+    length_change = current_length - reference_link_length
+    if allowed_length_increment > wp.float64(0.0):
+        length_change -= (
+            wp.round(length_change / allowed_length_increment)
+            * allowed_length_increment
+        )
     if not (
-        current > wp.float64(0.0)
-        and wp.abs(delta) <= tolerance * wp.max(current, reference)
+        current_length > wp.float64(0.0)
+        and wp.abs(length_change)
+        <= relative_tolerance * wp.max(current_length, reference_link_length)
     ):
-        index = w
+        index = world
         if world_ids:
-            index = world_ids[w]
-        codes[index] = 1
+            index = world_ids[world]
+        status_codes[index] = 1
 
 
 def _validate_route_length(
-    length: wp.array,
-    reference: float,
-    period: float,
-    codes: wp.array,
+    link_length: wp.array,
+    reference_link_length: float,
+    allowed_length_increment: float,
+    status_codes: wp.array,
     world_ids: wp.array | None = None,
 ) -> None:
-    """Check prescribed route continuity on the current stream.
+    """Check prescribed route continuity on the current_length stream.
 
     Args:
-        length: Shared or per-world lengths.
-        reference: Original length in metres.
-        period: Length per turn or zero for a fixed length.
-        codes: Actuation status storage.
+        link_length: Shared or per-world lengths.
+        reference_link_length: Original length in metres.
+        allowed_length_increment: Length per turn or zero for a fixed length.
+        status_codes: Actuation status storage.
         world_ids: Optional mapping for heterogeneous batches.
 
     Returns:
-        None. Record disconnected outlets in codes.
+        None. Record disconnected outlets in status_codes.
     """
-    tolerance = 1e-10 if length.dtype == wp.float64 else 8 * np.finfo(np.float32).eps
+    relative_tolerance = (
+        1e-10 if link_length.dtype == wp.float64 else 8 * np.finfo(np.float32).eps
+    )
     submit.launch(
         _validate_route_length_kernel,
-        codes.size if world_ids is None else world_ids.size,
+        status_codes.size if world_ids is None else world_ids.size,
         inputs=[
-            length,
-            wp.float64(reference),
-            wp.float64(period),
-            wp.float64(tolerance),
+            link_length,
+            wp.float64(reference_link_length),
+            wp.float64(allowed_length_increment),
+            wp.float64(relative_tolerance),
             world_ids,
-            codes,
+            status_codes,
         ],
-        device=length.device,
+        device=link_length.device,
     )
 
 
-def endpoint_status(
-    runtime: ModelRuntime, length: wp.array, reference: float, period: float
+def span_outlet_status(
+    runtime: ModelRuntime,
+    link_length: wp.array,
+    reference_link_length: float,
+    allowed_length_increment: float,
 ) -> Status:
     """Report incompatible material outlets for geometry queries.
 
     Args:
         runtime: Query runtime.
-        length: Shared or per-world link lengths.
-        reference: Original length.
-        period: Allowed length increment, zero for a fixed length.
+        link_length: Shared or per-world link lengths.
+        reference_link_length: Original length.
+        allowed_length_increment: Allowed length increment, zero for a fixed length.
 
     Returns:
         Per-world actuation status.
     """
     status = runtime.status()
-    codes = wp.zeros_like(status.code)
-    _validate_route_length(length, reference, period, codes)
-    status.record(codes, OPERATION_IDS["actuation"])
+    status_codes = wp.zeros_like(status.code)
+    _validate_route_length(
+        link_length, reference_link_length, allowed_length_increment, status_codes
+    )
+    status.record(status_codes, OPERATION_IDS["actuation"])
     return status
 
 
@@ -574,25 +617,35 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
     zero_load = wp.zeros((1, num_dofs), dtype=dtype, device=device)
     if num_efforts:
         host = layout.actuation_layout(model)
-        checks = layout.endpoint_checks(model)
-        plan = _ProjectionLayout()
-        plan.channels = wp.array(host.channels, dtype=int, device=device)
-        plan.limits = wp.array(host.limits, dtype=wp.float64, device=device)
-        plan.node_indices = wp.array(host.node_indices, dtype=int, device=device)
-        plan.nodes = wp.array(host.nodes, dtype=wp.float64, device=device)
-        plan.basis = wp.array(host.basis, dtype=wp.float64, device=device)
-        plan.time_constant_start = len(host.gear_keys)
-        plan.length_start = plan.time_constant_start + len(host.time_constant_keys)
-        plan.reference_strain_start = plan.length_start + len(host.length_keys)
+        checks = layout.span_outlet_checks(model)
+        projection_layout = _ProjectionLayout()
+        projection_layout.channels = wp.array(host.channels, dtype=int, device=device)
+        projection_layout.limits = wp.array(
+            host.limits, dtype=wp.float64, device=device
+        )
+        projection_layout.node_indices = wp.array(
+            host.node_indices, dtype=int, device=device
+        )
+        projection_layout.nodes = wp.array(host.nodes, dtype=wp.float64, device=device)
+        projection_layout.basis = wp.array(host.basis, dtype=wp.float64, device=device)
+        projection_layout.time_constant_start = len(host.gear_keys)
+        projection_layout.length_start = projection_layout.time_constant_start + len(
+            host.time_constant_keys
+        )
+        projection_layout.reference_strain_start = projection_layout.length_start + len(
+            host.length_keys
+        )
         areas = tuple(key for _, key, _ in host.scales if key is not None)
         area_indices = {
-            key: plan.reference_strain_start + len(host.reference_strain_keys) + i
+            key: projection_layout.reference_strain_start
+            + len(host.reference_strain_keys)
+            + i
             for i, key in enumerate(areas)
         }
         scales = [(1.0, -1.0)] * num_efforts
         for channel, key, scale in host.scales:
             scales[channel] = (scale, float(area_indices.get(key, -1)))
-        plan.scales = wp.array(scales, dtype=wp.float64, device=device)
+        projection_layout.scales = wp.array(scales, dtype=wp.float64, device=device)
         keys = (
             host.gear_keys
             + host.time_constant_keys
@@ -606,7 +659,9 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                 indices[rows, 0] = len(keys)
                 indices[rows, 1] = 4 * np.arange(rows.stop - rows.start)
                 keys += (key,)
-            plan.profile_indices = wp.array(indices, dtype=int, device=device)
+            projection_layout.profile_indices = wp.array(
+                indices, dtype=int, device=device
+            )
         bind_params = bind_fields(runtime, keys)
         bind_commands = bind_fields(runtime, host.command_keys)
 
@@ -693,7 +748,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                 evaluate_actuation_kernel,
                 dim=(num_worlds, num_efforts),
                 inputs=[
-                    plan,
+                    projection_layout,
                     fields,
                     q,
                     actuator_state,
@@ -753,7 +808,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                         last,
                         left,
                         right,
-                        plan,
+                        projection_layout,
                         fields,
                         compute_efforts,
                         effort,

@@ -332,7 +332,7 @@ caller buffers.
 
 ## Actuator forces and rates
 
-Use `DirectEffort` with a signed `CoordinateTransmission`, tendon, pushrod or
+Use `DirectEffort` with a signed `AffineTransmission`, tendon, pushrod or
 constant area chamber. A chord joins two frame origins. Prescribed spans
 follow a linear, piecewise linear, helical or custom profile on a rod. A
 chamber uses volume as its coordinate and pressure as its effort. A positive
@@ -347,9 +347,10 @@ control = runtime.control()
 force = runtime.actuation_force(params, state, control)
 ```
 
-Each of the following queries can also run independently. Each column of
-the actuation matrix B converts one unit of effort into generalized force.
-The transmission rates are `B.T @ v` per world.
+Each query can run independently. `actuator_efforts` returns one output per
+effort channel. `actuation_force` returns one force per degree of freedom.
+In each world, the actuation matrix `B` maps efforts to forces as
+`B @ efforts` and generalized velocities to transmission rates as `B.T @ v`.
 
 ```python
 matrix = runtime.actuation_matrix(params, state)

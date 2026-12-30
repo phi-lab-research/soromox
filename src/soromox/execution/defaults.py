@@ -114,7 +114,7 @@ def parameter_values(model: sm.Model) -> dict[tuple, np.ndarray]:
         if len(drive.transmissions) == 1:
             target = drive.transmissions[0]
             if (
-                isinstance(target, sm.CoordinateTransmission)
+                isinstance(target, sm.AffineTransmission)
                 and len(target.coordinates) == 1
             ):
                 add(drive, "gear", target.gear)

@@ -17,7 +17,8 @@ class SpanLayout:
     link: sm.LinkSpec
     q: slice
     v: slice
-    fractions: np.ndarray
+    link_fractions: np.ndarray
+    """Sample positions as fractions of the reference link length from its base."""
     nodes: np.ndarray
     mode_start: np.ndarray
     cell_basis: np.ndarray
@@ -36,8 +37,8 @@ class SpanLayout:
         return basis
 
 
-def _fraction(frame: sm.Frame) -> float:
-    """Resolve one material endpoint.
+def _link_fraction(frame: sm.Frame) -> float:
+    """Locate a span anchor along its link.
 
     Args:
         frame: Fixed material attachment.
@@ -53,10 +54,10 @@ def _fraction(frame: sm.Frame) -> float:
         frame.coordinate, float
     ):
         return frame.coordinate
-    raise UnsupportedQueryError("Linear tendon spans require scalar material fractions")
+    raise UnsupportedQueryError("Prescribed spans require scalar link fractions")
 
 
-def endpoint_period(span: sm.Span) -> float | None:
+def span_outlet_length_period(span: sm.Span) -> float | None:
     """Determine which link length edits keep the prescribed outlet fixed.
 
     Args:
@@ -69,13 +70,13 @@ def endpoint_period(span: sm.Span) -> float | None:
     profile = span.routing.profile
     pitch = getattr(profile, "pitch", None)
     if pitch is not None:
-        return abs(pitch / (_fraction(span.end) - _fraction(span.start)))
+        return abs(pitch / (_link_fraction(span.end) - _link_fraction(span.start)))
     if any(getattr(profile, "slope_yz", ())):
         return 0.0
     return None
 
 
-def endpoint_checks(model: sm.Model) -> tuple:
+def span_outlet_checks(model: sm.Model) -> tuple:
     """Collect distinct outlet restrictions at binding time.
 
     Args:
@@ -87,13 +88,13 @@ def endpoint_checks(model: sm.Model) -> tuple:
     checks = {}
     for drive in model.spec.actuators:
         for target in drive.transmissions:
-            if isinstance(target, sm.CoordinateTransmission):
+            if isinstance(target, sm.AffineTransmission):
                 continue
             for span in target.route.elements:
                 if isinstance(span, sm.Span) and isinstance(
                     span.routing, sm.routing.PrescribedPath
                 ):
-                    period = endpoint_period(span)
+                    period = span_outlet_length_period(span)
                     if period is not None:
                         checks[span.start.owner, period] = None
     return tuple(checks)
@@ -115,12 +116,12 @@ def span_layout(
     link = span.start.owner
     layout = model[link].layout
     grid, choice = layout.quadrature, layout.spatial_discretization
-    start, end = _fraction(span.start), _fraction(span.end)
+    start, end = _link_fraction(span.start), _link_fraction(span.end)
     direction = np.sign(end - start)
     profile = span.routing.profile
-    fractions = np.asarray(grid.fractions)
+    quadrature_fractions = np.asarray(grid.fractions)
     boundaries = np.asarray(grid.boundaries)
-    intervals = np.searchsorted(boundaries, fractions, side="right") - 1
+    intervals = np.searchsorted(boundaries, quadrature_fractions, side="right") - 1
     left, right = boundaries[intervals], boundaries[intervals + 1]
     knots = getattr(profile, "knots", (0.0, *getattr(profile, "breakpoints", ()), 1.0))
     blocks = []
@@ -132,7 +133,7 @@ def span_layout(
         upper = np.minimum(right, max(entrance, exit_fraction))
         active = upper > lower
         scale = (upper[active] - lower[active]) / (right[active] - left[active])
-        samples = lower[active] + (fractions[active] - left[active]) * scale
+        samples = lower[active] + (quadrature_fractions[active] - left[active]) * scale
         weights = np.asarray(grid.weights)[active] * scale
         if geometry:
             if direction < 0:
@@ -324,7 +325,7 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
         if drive.command_filter:
             channels[channel, FILTER_INDEX] = model[drive].actuator_state.start
             filters.append((model, drive, "time_constant"))
-        if isinstance(target, sm.CoordinateTransmission):
+        if isinstance(target, sm.AffineTransmission):
             if target.bias:
                 biases.append((channel, target.bias))
             for selector, coefficient in zip(
@@ -371,26 +372,28 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
                 span.routing, sm.routing.ShortestPath
             ):
                 continue
-            plan = span_layout(model, span)
-            link_index = links.setdefault(plan.link, len(links))
-            width = plan.cell_basis.shape[1]
-            count = len(plan.nodes)
+            span_samples = span_layout(model, span)
+            link_index = links.setdefault(span_samples.link, len(links))
+            width = span_samples.cell_basis.shape[1]
+            count = len(span_samples.nodes)
             if span in custom:
                 profiles.append((slice(num_nodes, num_nodes + count), custom[span]))
             indices = np.empty((count, 6), dtype=np.int32)
             indices[:] = (
                 channel,
                 link_index,
-                plan.q.start,
-                plan.v.start,
+                span_samples.q.start,
+                span_samples.v.start,
                 width,
-                model[plan.link].layout.spatial_discretization.normalize_rotation,
+                model[
+                    span_samples.link
+                ].layout.spatial_discretization.normalize_rotation,
             )
-            indices[:, Q_START] += plan.mode_start
-            indices[:, V_START] += plan.mode_start
-            modes.append(plan.cell_basis)
+            indices[:, Q_START] += span_samples.mode_start
+            indices[:, V_START] += span_samples.mode_start
+            modes.append(span_samples.cell_basis)
             node_indices.append(indices)
-            nodes.append(plan.nodes)
+            nodes.append(span_samples.nodes)
             num_nodes += count
         channels[channel, NODE_STOP] = num_nodes
 
@@ -439,7 +442,7 @@ def unsupported(model: sm.Model, name: str = "state_derivative") -> str | None:
         if not measuring and not isinstance(drive.model, sm.DirectEffort):
             return f"{drive.name} requires an unsupported actuator model"
         for target in drive.transmissions:
-            if isinstance(target, sm.CoordinateTransmission):
+            if isinstance(target, sm.AffineTransmission):
                 continue
             if not isinstance(target.route, sm.Route) or target.route.has_friction:
                 return f"{drive.name} requires an unsupported transmission"
@@ -454,6 +457,6 @@ def unsupported(model: sm.Model, name: str = "state_derivative") -> str | None:
                         and span.routing.profile.evaluate is None
                     ):
                         return f"{drive.name} needs a registered profile evaluator"
-                    _fraction(span.start)
-                    _fraction(span.end)
+                    _link_fraction(span.start)
+                    _link_fraction(span.end)
     return None

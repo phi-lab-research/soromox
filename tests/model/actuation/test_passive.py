@@ -20,7 +20,7 @@ def test_arm_motor_and_coupled_passive_matrix() -> None:
     elbow = smx.JointSpec.revolute("elbow", axis=(0, 1, 0))
     motor = smx.ActuatorSpec(
         "motor",
-        transmission=smx.CoordinateTransmission(shoulder.coordinate()),
+        transmission=smx.AffineTransmission(shoulder.coordinate()),
         model=smx.DirectEffort(),
     )
     graph = smx.ModelSpec(root=upper, root_joint=shoulder, actuators=[motor]).attach(

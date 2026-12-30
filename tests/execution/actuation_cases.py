@@ -21,7 +21,7 @@ def check_actuation(prepare: Callable, array: Callable, host: Callable) -> None:
     arm = compliant_arm()
     drive = sm.ActuatorSpec(
         "shoulder_motor",
-        transmission=sm.CoordinateTransmission(arm.joints[0].coordinate(), gear=-2.0),
+        transmission=sm.AffineTransmission(arm.joints[0].coordinate(), gear=-2.0),
         model=sm.DirectEffort(),
     )
     run = prepare(arm.with_actuators(drive).build())
@@ -87,7 +87,7 @@ def mixed_actuators() -> sm.Model:
     hinge = sm.JointSpec.revolute("hinge", axis=(0, 0, 1))
     motor = sm.ActuatorSpec(
         "motor",
-        transmission=sm.CoordinateTransmission(hinge.coordinate(), gear=-2.0),
+        transmission=sm.AffineTransmission(hinge.coordinate(), gear=-2.0),
         model=sm.DirectEffort(),
         command_ranges=((-1.0, 1.0),),
     )
@@ -108,7 +108,7 @@ def mixed_actuators() -> sm.Model:
     brake = replace(
         motor,
         name="brake",
-        transmission=sm.CoordinateTransmission(hinge.coordinate(), gear=3.0),
+        transmission=sm.AffineTransmission(hinge.coordinate(), gear=3.0),
         command_filter=sm.FirstOrderFilter(time_constant=0.5),
     )
     assist = replace(
@@ -203,12 +203,12 @@ def check_coordinate_transmissions(
     last = rod.strain_coordinate(component="kappa_z", cell=1, mode=1)
     bend = sm.ActuatorSpec(
         "bend",
-        transmission=sm.CoordinateTransmission(last, gear=-2.0, coordinate_unit="rad"),
+        transmission=sm.AffineTransmission(last, gear=-2.0, coordinate_unit="rad"),
         model=sm.DirectEffort(),
     )
     coupled = sm.ActuatorSpec(
         "coupled",
-        transmission=sm.CoordinateTransmission.affine(
+        transmission=sm.AffineTransmission(
             coordinates=(last, hinge.coordinate(), first),
             coefficients=(0.5, -2.0, 1.5),
             bias=0.1,
@@ -265,7 +265,7 @@ def check_transmissions(prepare: Callable, array: Callable, host: Callable) -> N
         sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.3))), tree.links[-1].tip
     )
     targets = (
-        sm.CoordinateTransmission.affine(
+        sm.AffineTransmission(
             coordinates=tuple(j.coordinate() for j in tree.joints),
             coefficients=(2.0, -1.0),
             bias=0.1,

@@ -30,7 +30,7 @@ def _columns(data: Parameters | Control, keys: tuple[tuple, ...]) -> Array:
 
 
 def _project_tendons(
-    plan: layout.ActuationLayout,
+    actuation_layout: layout.ActuationLayout,
     params: Parameters,
     q: Array,
     coordinates: Array,
@@ -40,7 +40,7 @@ def _project_tendons(
     """Accumulate signed shortening and its virtual work at all routed nodes.
 
     Args:
-        plan: Static channel and quadrature indices.
+        actuation_layout: Static channel and quadrature indices.
         params: Editable material properties.
         q: Generalized coordinates.
         coordinates: Signed displacements including geared coordinates.
@@ -50,10 +50,12 @@ def _project_tendons(
     Returns:
         Updated coordinates, projection and per-world validity.
     """
-    channels, links, q_start, v_start, num_modes, normalized = plan.node_indices.T
-    length = _columns(params, plan.length_keys)[:, links]
-    strain = _columns(params, plan.reference_strain_keys)[:, links, :]
-    basis = jnp.asarray(plan.basis, dtype=q.dtype)
+    channels, links, q_start, v_start, num_modes, normalized = (
+        actuation_layout.node_indices.T
+    )
+    length = _columns(params, actuation_layout.length_keys)[:, links]
+    strain = _columns(params, actuation_layout.reference_strain_keys)[:, links, :]
+    basis = jnp.asarray(actuation_layout.basis, dtype=q.dtype)
     width = basis.shape[1]
     if width:
         # Padded entries have zero basis. Redirect their indices to a valid DOF.
@@ -66,11 +68,11 @@ def _project_tendons(
             delta = delta.at[..., :3].multiply(scale)
         strain = strain + delta
     weight, distance, y, z, dy, dz, direction, profile = jnp.asarray(
-        plan.nodes, dtype=q.dtype
+        actuation_layout.nodes, dtype=q.dtype
     ).T
-    if plan.custom_profiles:
+    if actuation_layout.custom_profiles:
         columns = jnp.broadcast_to(jnp.stack((y, z, dy, dz)), (q.shape[0], 4, len(y)))
-        for indices, key in plan.custom_profiles:
+        for indices, key in actuation_layout.custom_profiles:
             count = indices.stop - indices.start
             columns = columns.at[:, :, indices].set(
                 params._leaves[key][:, :count].swapaxes(1, 2)
@@ -79,11 +81,11 @@ def _project_tendons(
     zero = jnp.zeros_like(y)
     slope = jnp.stack((zero, dy, dz), axis=-1)
     offset = jnp.stack((zero, y, z), axis=-1) + (length * distance)[..., None] * slope
-    if np.any(plan.nodes[:, 7]):
+    if np.any(actuation_layout.nodes[:, 7]):
         local = jnp.stack((zero, y, z), -1)
         offset = jnp.where((profile == 1)[:, None], local, offset)
         slope = jnp.where((profile == 1)[:, None], slope / length[..., None], slope)
-        if np.any(plan.nodes[:, 7] == 2):
+        if np.any(actuation_layout.nodes[:, 7] == 2):
             angle = z + length * distance * dy
             a, b = y * jnp.cos(angle), y * jnp.sin(angle)
             offset = jnp.where(
@@ -114,50 +116,74 @@ def _project_tendons(
             matrix = matrix.at[:, v_indices, channels[:, None]].add(values)
         else:
             # Collapse shared route loads before quadrature projection.
-            if np.any(plan.projection_channels != np.arange(len(plan.channels))):
-                loads = jnp.zeros_like(loads).at[:, plan.projection_channels].add(loads)
+            if np.any(
+                actuation_layout.projection_channels
+                != np.arange(len(actuation_layout.channels))
+            ):
+                loads = (
+                    jnp.zeros_like(loads)
+                    .at[:, actuation_layout.projection_channels]
+                    .add(loads)
+                )
             matrix = matrix.at[:, v_indices, 0].add(values * loads[:, channels, None])
-    if np.any(plan.projection_channels != np.arange(len(plan.channels))):
-        coordinates = coordinates[:, plan.projection_channels]
+    if np.any(
+        actuation_layout.projection_channels
+        != np.arange(len(actuation_layout.channels))
+    ):
+        coordinates = coordinates[:, actuation_layout.projection_channels]
         if loads is None:
-            matrix = matrix[:, :, plan.projection_channels]
+            matrix = matrix[:, :, actuation_layout.projection_channels]
     return coordinates, matrix, jnp.all((length > 0) & (size > 0), axis=1)
 
 
-def _connected(length: Array, reference: float, period: float) -> Array:
+def _span_outlet_matches(
+    link_length: Array, reference_link_length: float, allowed_length_increment: float
+) -> Array:
     """Check the length change modulo complete helix turns.
 
     Args:
-        length: Current lengths in metres.
-        reference: Length at declaration.
-        period: Length per turn or zero for a sloped line.
+        link_length: Current lengths in metres.
+        reference_link_length: Length at declaration.
+        allowed_length_increment: Length per turn or zero for a sloped line.
 
     Returns:
         Boolean compatibility flags in input order.
     """
-    delta = length - reference
-    if period:
-        delta -= jnp.round(delta / period) * period
-    tolerance = max(1e-10, 8 * jnp.finfo(length.dtype).eps)
-    return (length > 0) & (jnp.abs(delta) <= tolerance * jnp.maximum(length, reference))
+    length_change = link_length - reference_link_length
+    if allowed_length_increment:
+        length_change -= (
+            jnp.round(length_change / allowed_length_increment)
+            * allowed_length_increment
+        )
+    relative_tolerance = max(1e-10, 8 * jnp.finfo(link_length.dtype).eps)
+    return (link_length > 0) & (
+        jnp.abs(length_change)
+        <= relative_tolerance * jnp.maximum(link_length, reference_link_length)
+    )
 
 
-def endpoint_status(
-    runtime: ModelRuntime, length: Array, reference: float, period: float
+def span_outlet_status(
+    runtime: ModelRuntime,
+    link_length: Array,
+    reference_link_length: float,
+    allowed_length_increment: float,
 ) -> Status:
     """Report incompatible material outlets for geometry queries.
 
     Args:
         runtime: Query runtime.
-        length: Shared or per-world link lengths.
-        reference: Original length.
-        period: Allowed length increment, zero for a fixed length.
+        link_length: Shared or per-world link lengths.
+        reference_link_length: Original length.
+        allowed_length_increment: Allowed length increment, zero for a fixed length.
 
     Returns:
         Per-world actuation status.
     """
     invalid = jnp.broadcast_to(
-        ~_connected(length, reference, period), (runtime.num_worlds,)
+        ~_span_outlet_matches(
+            link_length, reference_link_length, allowed_length_increment
+        ),
+        (runtime.num_worlds,),
     )
     return make_status(invalid, OPERATION_IDS["actuation"])
 
@@ -172,12 +198,14 @@ def resolve(runtime: ModelRuntime) -> Callable:
         Pure evaluator over all worlds and channels.
     """
     model = runtime.models[0]
-    plan = layout.actuation_layout(model)
-    checks = layout.endpoint_checks(model)
-    geared_channels = np.flatnonzero(plan.channels[:, layout.GEAR_INDEX] >= 0)
-    position_indices = plan.channels[geared_channels, layout.COORDINATE_Q]
-    velocity_indices = plan.channels[geared_channels, layout.COORDINATE_V]
-    filtered = np.flatnonzero(plan.channels[:, layout.FILTER_INDEX] >= 0)
+    actuation_layout = layout.actuation_layout(model)
+    checks = layout.span_outlet_checks(model)
+    geared_channels = np.flatnonzero(
+        actuation_layout.channels[:, layout.GEAR_INDEX] >= 0
+    )
+    position_indices = actuation_layout.channels[geared_channels, layout.COORDINATE_Q]
+    velocity_indices = actuation_layout.channels[geared_channels, layout.COORDINATE_V]
+    filtered = np.flatnonzero(actuation_layout.channels[:, layout.FILTER_INDEX] >= 0)
 
     def evaluate(
         params: Parameters,
@@ -207,7 +235,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
         )
         valid = jnp.ones(num_worlds, dtype=bool)
         for link, period in checks:
-            valid &= _connected(
+            valid &= _span_outlet_matches(
                 params._leaves[model, link, "length"], link.length, period
             )
         actuator_state_dot = jnp.zeros_like(state.actuator_state)
@@ -217,14 +245,17 @@ def resolve(runtime: ModelRuntime) -> Callable:
                 jnp.zeros_like(coordinates)
                 if control is None
                 else jnp.broadcast_to(
-                    _columns(control, plan.command_keys)[..., 0], coordinates.shape
+                    _columns(control, actuation_layout.command_keys)[..., 0],
+                    coordinates.shape,
                 )
             )
             valid &= jnp.all(jnp.isfinite(command), axis=1)
-            lower, upper, minimum, maximum = jnp.asarray(plan.limits, dtype=q.dtype).T
+            lower, upper, minimum, maximum = jnp.asarray(
+                actuation_layout.limits, dtype=q.dtype
+            ).T
             effort = jnp.clip(command, lower, upper)
             if filtered.size:
-                time_constant = _columns(params, plan.time_constant_keys)
+                time_constant = _columns(params, actuation_layout.time_constant_keys)
                 valid &= jnp.all(
                     (time_constant > 0) & jnp.isfinite(time_constant), axis=1
                 )
@@ -235,14 +266,14 @@ def resolve(runtime: ModelRuntime) -> Callable:
             effort = jnp.clip(effort, minimum, maximum)
         loads = effort if compute_efforts else None
         factors = {}
-        for channel, key, scale in plan.scales:
+        for channel, key, scale in actuation_layout.scales:
             factor = -params._leaves[key] if key else jnp.asarray(scale, dtype=q.dtype)
             valid &= factor < 0
             factors[channel] = factor
             if loads is not None:
                 loads = loads.at[:, channel].multiply(factor)
         if geared_channels.size:
-            gear = _columns(params, plan.gear_keys)
+            gear = _columns(params, actuation_layout.gear_keys)
             coordinates = coordinates.at[:, geared_channels].set(
                 q[:, position_indices] * gear
             )
@@ -253,21 +284,21 @@ def resolve(runtime: ModelRuntime) -> Callable:
             else:
                 matrix = matrix.at[:, velocity_indices, geared_channels].set(gear)
             valid &= jnp.all(gear != 0, axis=1)
-        if plan.length_keys:
+        if actuation_layout.length_keys:
             coordinates, matrix, valid_tendons = _project_tendons(
-                plan, params, q, coordinates, matrix, loads
+                actuation_layout, params, q, coordinates, matrix, loads
             )
             valid &= valid_tendons
 
-        for channel, position, velocity, ratio in plan.affine:
+        for channel, position, velocity, ratio in actuation_layout.affine:
             coordinates = coordinates.at[:, channel].add(q[:, position] * ratio)
             if compute_efforts:
                 matrix = matrix.at[:, velocity, 0].add(effort[:, channel] * ratio)
             else:
                 matrix = matrix.at[:, velocity, channel].add(ratio)
-        for channel, bias in plan.biases:
+        for channel, bias in actuation_layout.biases:
             coordinates = coordinates.at[:, channel].add(bias)
-        for channel, start, end in plan.chords:
+        for channel, start, end in actuation_layout.chords:
             first, last = (
                 runtime.forward_kinematics(params, state, f, errors="return")[0]
                 for f in (start, end)

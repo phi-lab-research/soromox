@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from ..frames import Frame
 from ..specs import JointSpec, LinkSpec
 from .passive import CoordinateImpedance
-from .transmissions import CoordinateTransmission
+from .transmissions import AffineTransmission
 from .transmissions.routing.route import (
     BranchedRoute,
     CylinderWrap,
@@ -82,7 +82,7 @@ def validate_loads(spec: ModelSpec, owners: set[LinkSpec | JointSpec]) -> None:
     if len(set(targets)) != len(targets):
         raise ValueError("A transmission cannot carry duplicate loads")
     for target in targets:
-        if isinstance(target, CoordinateTransmission):
+        if isinstance(target, AffineTransmission):
             if any(coordinate.owner not in owners for coordinate in target.coordinates):
                 raise ValueError("Transmission coordinate is outside this model")
         else:

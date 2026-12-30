@@ -10,12 +10,15 @@ from ...specs import Coordinate, JointSpec
 
 
 @dataclass(frozen=True, slots=True, eq=False, init=False)
-class CoordinateTransmission:
-    """Map scalar generalized coordinates to a drive angle or displacement.
+class AffineTransmission:
+    """Map joint motions and strain coefficients to one angle or displacement.
+
+    The output is ``bias + sum(coefficient * coordinate)``. For a single
+    coordinate, ``gear`` is its signed coefficient.
 
     Use ``joint.coordinate()`` for a scalar joint, ``joint.coordinate(motion=...)``
     for a compound motion or ``link.strain_coordinate(component=...)`` for a
-    strain coefficient. The output is the weighted sum plus the bias.
+    strain coefficient.
     Its rate and effort projection use the same coefficients without the bias.
 
     Args:
@@ -82,33 +85,6 @@ class CoordinateTransmission:
         object.__setattr__(self, "coefficients", coefficients)
         object.__setattr__(self, "bias", _finite(bias, "bias"))
         object.__setattr__(self, "coordinate_unit", coordinate_unit)
-
-    @classmethod
-    def affine(
-        cls,
-        *,
-        coordinates: tuple[Coordinate, ...],
-        coefficients: tuple[float, ...],
-        bias: float = 0.0,
-        coordinate_unit: Literal["rad", "m"] | None = None,
-    ) -> CoordinateTransmission:
-        """Map multiple coordinates to one drive angle or displacement.
-
-        Args:
-            coordinates: Ordered joint motion or strain coefficient selectors.
-            coefficients: Signed output displacement per unit of each input.
-            bias: Constant output offset.
-            coordinate_unit: Output unit, required for strain or mixed units.
-
-        Returns:
-            One scalar transmission.
-        """
-        return cls(
-            coordinates=coordinates,
-            coefficients=coefficients,
-            bias=bias,
-            coordinate_unit=coordinate_unit,
-        )
 
     @property
     def gear(self) -> float:

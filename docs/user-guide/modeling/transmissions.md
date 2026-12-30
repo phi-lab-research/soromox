@@ -47,13 +47,13 @@ pulley branches, cylinder wraps, spools and friction.
 
 ## Drive joint and strain coordinates
 
-Use `CoordinateTransmission(hinge.coordinate(), gear=-2.0)` for a single
+Use `AffineTransmission(hinge.coordinate(), gear=-2.0)` for a single
 joint motion. An affine transmission can combine that motion with a
 bending coefficient of the rod defined above.
 
 ```python
 hinge = smx.JointSpec.revolute("hinge", axis=(0, 0, 1))
-transmission = smx.CoordinateTransmission.affine(
+transmission = smx.AffineTransmission(
     coordinates=(hinge.coordinate(), rod.strain_coordinate(component="kappa_z")),
     coefficients=(1.0, -0.2),
     coordinate_unit="rad",
@@ -79,36 +79,12 @@ helix = smx.routing.PrescribedPath.helical(radius=0.003, pitch=0.05)
 wound = smx.Span(inlet, outlet, routing=helix)
 ```
 
-Specify `turns=4` in place of `pitch=0.05` to preserve the winding count
-when the length changes. With fixed pitch, length edits must add or remove
-whole turns so the outlet stays attached. A sloped linear profile requires
-the original span length. Geometry and actuation queries report invalid
-input in each affected world.
+Use `turns=4` to keep the winding count when the rod length changes.
+With fixed pitch, the helix must still meet the outlet after a length edit.
 
-For a custom profile, supply `CustomProfile.evaluate`
-as a function of span fraction and the declared parameter fields. It returns
-the offset and its derivative with respect to fraction in meters. Binding
-samples the function on the rod grid and splits integration at breakpoints.
-
-To edit a span defined with a `CustomProfile`, call
-`params = run.update_route_profile(params, custom_span, profiles)`.
-Supply one shared profile or one per local world with the original endpoints
-and breakpoints. This call resamples the profile on the host, so make edits
-before tracing or capture. Mechanics and rendering use the updated samples.
-
-Use `run.route_geometry(params, state, span)` to obtain world positions
-from entrance to exit for rendering. A chord has two samples. A prescribed
-span includes its anchors and the material samples between them.
-For heterogeneous Warp worlds pass a mapping such as
-`{first_model: first_span, second_model: second_span}` in place of `span`.
-The result maps each model to its samples in local world order.
-
-Measure a prescribed profile from its entrance even for a reversed span.
-For piecewise linear offsets, supply increasing knots from 0 to 1. Match
-both anchors. Use a [route](../../api/model/transmissions.md) to combine
-spans with guides, cylinder wraps or an initial spool. A wrap is lossless
-by default. Use `Capstan` for static and sliding friction at a bend or
-`Attenuation` for distributed sliding loss along a prescribed span.
+Use `run.route_geometry(params, state, span)` to inspect the route in world
+coordinates. For guides, wraps and custom profiles, see the
+[transmission reference](../../api/model/transmissions.md).
 
 ## Inspect the tendon example in USD
 

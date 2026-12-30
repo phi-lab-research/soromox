@@ -92,8 +92,8 @@ actuator_model = smx.CustomActuatorModel(
 pair = smx.ActuatorSpec(
     "pair",
     transmission=(
-        smx.CoordinateTransmission(shoulder.coordinate()),
-        smx.CoordinateTransmission(elbow.coordinate()),
+        smx.AffineTransmission(shoulder.coordinate()),
+        smx.AffineTransmission(elbow.coordinate()),
     ),
     model=actuator_model,
 )

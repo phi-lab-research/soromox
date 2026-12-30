@@ -67,7 +67,7 @@ def articulated() -> sm.Model:
     motor = sm.ActuatorSpec(
         "motor",
         model=sm.DirectEffort(),
-        transmission=sm.CoordinateTransmission(shoulder.coordinate()),
+        transmission=sm.AffineTransmission(shoulder.coordinate()),
     )
     return (
         sm.ModelSpec(upper, root_joint=shoulder, actuators=[motor])

@@ -122,7 +122,7 @@ a joint motor has no memory and a tendon drive has one filter state.
 ```python
 motor = smx.ActuatorSpec(
     "motor",
-    transmission=smx.CoordinateTransmission(elbow.coordinate()),
+    transmission=smx.AffineTransmission(elbow.coordinate()),
     model=smx.DirectEffort(),
 )
 span = smx.Span(right.base, right.tip)

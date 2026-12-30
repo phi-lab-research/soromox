@@ -7,11 +7,11 @@ from typing import Any
 from ...model import Model, Span, routing
 from ..arrays import Parameters, State
 from ..queries import ErrorPolicy, Query
-from .layout import SpanLayout, custom_spans, endpoint_period, span_layout
+from .layout import SpanLayout, custom_spans, span_layout, span_outlet_length_period
 
 
 @lru_cache(maxsize=64)
-def _samples(model: Model, span: Span) -> SpanLayout:
+def _span_samples(model: Model, span: Span) -> SpanLayout:
     """Resolve profile offsets on the mechanical grid.
 
     Args:
@@ -78,17 +78,17 @@ class RouteGeometry(Query):
             points = self.evaluate(a, b, None)
             status = run._ops.merge_status(first, second)
         else:
-            layout = _samples(run.models[0], span)
-            grid = layout.link.frame(fraction=layout.fractions[None])
+            layout = _span_samples(run.models[0], span)
+            grid = layout.link.frame(fraction=layout.link_fractions[None])
             poses, status = run.forward_kinematics(params, state, grid, errors="return")
             key = custom_spans(run.models[0]).get(span)
             samples = params._leaves[key] if key is not None else None
             points = self.evaluate(
                 poses, params[layout.link].length, layout.nodes, samples
             )
-            period = endpoint_period(span)
+            period = span_outlet_length_period(span)
             if period is not None:
-                check = run._ops.projection.endpoint_status(
+                check = run._ops.projection.span_outlet_status(
                     run, params[layout.link].length, layout.link.length, period
                 )
                 status = run._ops.merge_status(status, check)
