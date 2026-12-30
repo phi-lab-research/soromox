@@ -283,7 +283,12 @@ def recover_cuda_branch(
             block_status_codes[block, world] = block_status_codes[parent, world]
         if block_status_codes[block, world] == 0:
             block_status_codes[block, world] = recover_block(
-                recursive_factors, motion_workspace.motion_columns, world, result, block
+                recursive_factors,
+                motion_workspace.motion_columns,
+                world,
+                block,
+                recursive_factors.boundary_vectors,
+                result,
             )
 
 

@@ -107,6 +107,7 @@ class Model:
         dtype: str = "float32",
         num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
+        max_concurrent_loads: int | None = None,
     ) -> execution.ModelRuntime:
         """Bind identical model layouts to a numerical backend.
 
@@ -120,6 +121,8 @@ class Model:
                 unset on JAX and CUDA.
             forward_dynamics_solver: Use "dense" for Cholesky or "recursive" for
                 direct elimination of joint and strain coordinates.
+            max_concurrent_loads: Maximum number of constraint loads Warp solves at
+                once per world. Defaults to one on CPU and all loads on CUDA.
 
         Returns:
             A runtime for dispatching queries on the selected device.
@@ -133,6 +136,7 @@ class Model:
             dtype=dtype,
             num_threads=num_threads,
             forward_dynamics_solver=forward_dynamics_solver,
+            max_concurrent_loads=max_concurrent_loads,
         )
 
     @property

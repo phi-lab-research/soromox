@@ -9,6 +9,8 @@ import warp as wp
 from soromox import model as sm
 from soromox.execution.warp.derivatives import instructions, products
 from soromox.execution.warp.mechanics.expressions import assembly
+from soromox.execution.warp.mechanics.inertia_solve import EffectiveInertiaFactors
+from soromox.execution.warp.mechanics.workspace import runtime_workspace
 from tests.cases.mechanisms import (
     compliant_arm,
     filtered_flexor,
@@ -309,3 +311,75 @@ def test_straight_rod_jacobian(device: str) -> None:
         lambda m: m.prepare(backend="warp", device=device, dtype="float64"),
         lambda x: x.numpy(),
     )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize("copy", [False, True])
+def test_generalized_loads(device: str, solver: str, copy: bool) -> None:
+    """Compare accelerations for multiple loads with the dense inertia reference.
+
+    Args:
+        device: CPU or CUDA device.
+        solver: Factorization retained after the primal.
+        copy: Keep independent factors across reuse of the workspace.
+    """
+    model = compound_joint()
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = run.parameters()
+    state = run.state(params, q=run.import_arrays(np.array([[0.1, 0.3], [0.0, 0.2]])))
+    workspace = runtime_workspace(run, "forward_dynamics")
+    run.forward_dynamics(params, state, workspace=workspace)
+    factors = EffectiveInertiaFactors.from_workspace(workspace.groups[model], copy=copy)
+    if copy:
+        run.forward_dynamics(params, run.state(params), workspace=workspace)
+    loads = np.array([[[1.0, 0.0], [0.0, 1.0], [1.0, -2.0]]])
+    result = wp.empty((2, 3, 2), dtype=wp.float64, device=device)
+    factors.solve_generalized_loads(run.import_arrays(loads), result)
+    inertia = run.inertia_matrix(params, state).numpy()
+    np.testing.assert_allclose(
+        result.numpy() @ inertia, np.repeat(loads, 2, axis=0), atol=1e-12
+    )
+
+    inputs = run.import_arrays(loads)
+    for size in (1, 2, 4):
+        result.zero_()
+        factors.solve_generalized_loads(inputs, result, max_concurrent_loads=size)
+        np.testing.assert_allclose(
+            result.numpy() @ inertia, np.repeat(loads, 2, axis=0), atol=1e-12
+        )
+    with pytest.raises(ValueError, match="positive"):
+        factors.solve_generalized_loads(inputs, result, max_concurrent_loads=0)
+    single = wp.empty((2, 1, 2), dtype=wp.float64, device=device)
+    factors.solve_generalized_loads(run.import_arrays(loads[:, :1].copy()), single)
+    np.testing.assert_allclose(single.numpy(), result.numpy()[:, :1], atol=1.0e-12)
+    with pytest.raises(ValueError, match="independent"):
+        factors.solve_generalized_loads(single, single)
+    destination = single.reshape((2, 2))
+    for shape in ((3, 2), (2, 1), (2, 1, 2), (0, 2)):
+        with pytest.raises(ValueError, match="matching"):
+            factors.solve_generalized_load(
+                wp.empty(shape, dtype=wp.float64, device=device), destination
+            )
+    with pytest.raises(ValueError, match="independent"):
+        factors.solve_generalized_load(destination, destination)
+    with pytest.raises(ValueError, match="matching"):
+        factors.solve_generalized_load(destination, destination[:1])
+    factors.solve_generalized_load(
+        wp.ones((1, 2), dtype=wp.float32, device=device), destination
+    )
+    np.testing.assert_allclose(
+        np.einsum("wij,wj->wi", inertia, destination.numpy()), 1.0, atol=1.0e-12
+    )
+    if device != "cpu":
+        inputs = run.import_arrays(loads)
+        with wp.ScopedCapture(device=device) as capture:
+            factors.solve_generalized_loads(inputs, result, max_concurrent_loads=2)
+        inputs.fill_(2.0)
+        wp.capture_launch(capture.graph)
+        np.testing.assert_allclose(result.numpy() @ inertia, 2.0, atol=1.0e-12)

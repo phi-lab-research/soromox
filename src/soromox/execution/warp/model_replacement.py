@@ -112,6 +112,7 @@ class _ModelReplacement:
             dtype=runtime.dtype,
             num_threads=runtime.num_threads,
             forward_dynamics_solver=runtime.forward_dynamics_solver,
+            max_concurrent_loads=runtime.max_concurrent_loads,
         )
         self._next._cpu_pool = runtime._cpu_pool
         # Preserve original physical rows even while a model has no active worlds.

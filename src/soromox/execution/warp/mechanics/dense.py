@@ -105,15 +105,15 @@ def factor_and_solve(
 @wp.func
 def solve_dense_load(
     factor: wp.array2d[wp.float64],
-    result: wp.array2d[wp.float64],
     world: int,
+    result: wp.array2d[wp.float64],
 ) -> None:
     """Apply a saved dense Cholesky factor.
 
     Args:
         factor: Packed lower triangles.
-        result: Generalized load overwritten by its response.
         world: Group row.
+        result: Right hand side overwritten by its solution.
 
     Returns:
         None. Update the specified row.
@@ -152,4 +152,4 @@ def solve_dense_load_kernel(
         result[world, i] = wp.float64(
             generalized_load[world % generalized_load.shape[0], i]
         )
-    solve_dense_load(factor, result, world)
+    solve_dense_load(factor, world, result)

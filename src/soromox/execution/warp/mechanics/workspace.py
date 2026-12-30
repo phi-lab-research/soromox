@@ -879,7 +879,12 @@ def _allocate_workspace(
             factors,
             cuda_dense_stages,
             cuda_recursive_stages,
-            allocate_impedance_workspace(impedance_decomposition, num_worlds, device)
+            allocate_impedance_workspace(
+                impedance_decomposition,
+                num_worlds,
+                factors.elimination_blocks.shape[0],
+                device,
+            )
             if impedance_decomposition is not None
             else None,
             None

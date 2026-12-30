@@ -283,14 +283,14 @@ def mechanical_properties(
     if dt:
         # Only internal coordinates enter the passive law, including at a free root.
         h = dt
-        passive_force, response, properties = jax.linearize(
+        passive_force, passive_force_jvp, properties = jax.linearize(
             loads, q + h * v, v, has_aux=True
         )
         if velocity_directions is None:
             velocity_directions = jnp.eye(v.size, dtype=v.dtype)
-        effective_inertia_correction = jax.vmap(response, in_axes=1, out_axes=1)(
-            (h * h) * velocity_directions, h * velocity_directions
-        )
+        effective_inertia_correction = jax.vmap(
+            passive_force_jvp, in_axes=1, out_axes=1
+        )((h * h) * velocity_directions, h * velocity_directions)
     else:
         passive_force, properties = loads(q, v)
     mass, com, inertia, joint_armature, valid = properties

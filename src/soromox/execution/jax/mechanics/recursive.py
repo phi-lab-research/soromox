@@ -124,10 +124,10 @@ def eval_recursive_dynamics(
     diagonal = jnp.append(joint_armature, 1)[indices]
     blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
     if effective_inertia_correction is not None:
-        local_response = jnp.pad(effective_inertia_correction, ((0, 1), (0, 0)))[
-            indices
-        ]
-        blocks = blocks.at[:, 6:, 6:].add(local_response)
+        local_inertia_correction = jnp.pad(
+            effective_inertia_correction, ((0, 1), (0, 0))
+        )[indices]
+        blocks = blocks.at[:, 6:, 6:].add(local_inertia_correction)
     levels = block_schedule.levels
     active_indices = np.flatnonzero(active)
     # A root has no incoming velocity. Give it its own anchor so the unused
