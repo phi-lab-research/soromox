@@ -7,7 +7,13 @@ from typing import Any
 import numpy as np
 import pytest
 
-from soromox import DynamicsTerms, ModelRuntime, NumericalError, SemiImplicitEuler
+from soromox import (
+    DynamicsTerms,
+    LinearlyImplicitEuler,
+    ModelRuntime,
+    NumericalError,
+    SemiImplicitEuler,
+)
 from soromox import model as sm
 from soromox.execution import StatusCode, UnsupportedQueryError
 from soromox.execution.status import OPERATION_IDS
@@ -1300,3 +1306,29 @@ def check_branch_failures(prepare: Prepare, host: ToHost) -> None:
     np.testing.assert_allclose(
         host(run.inverse_dynamics(params, state, acceleration)), 0, atol=1e-10
     )
+
+
+def check_inertia_rank(prepare: Prepare) -> None:
+    """Check the rank bound separately from runtime pivot diagnostics.
+
+    Args:
+        prepare: Bind a floating rod to a dynamics solver.
+    """
+    spec = sm.ModelSpec(uniform_rod("beam", 0.2), root_joint=sm.JointSpec.free())
+    run = prepare(spec.build(spatial_discretization=sm.GVS.legendre(order=4)))
+    params = run.parameters()
+    state = run.state(params)
+    assert run.inertia_matrix(params, state).shape[-2:] == (36, 36)
+    with pytest.raises(ValueError, match="rank at most 30.*quadrature"):
+        run.forward_dynamics(params, state)
+    # Stiffness can restore rank in the implicit equation.
+    run.integrator(LinearlyImplicitEuler(), dt=1e-4).step(params, state)
+    sampled = prepare(
+        spec.build(
+            spatial_discretization=sm.GVS.legendre(
+                order=4, quadrature=sm.GaussLegendre(points=6)
+            )
+        )
+    )
+    params = sampled.parameters()
+    sampled.forward_dynamics(params, sampled.state(params))

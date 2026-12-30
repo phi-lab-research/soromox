@@ -1,7 +1,6 @@
 // Body of eliminate_projected_block_cuda. Threads at the same lane in
 // adjacent worlds share a memory transaction for the projected site data.
 #ifdef __CUDA_ARCH__
-constexpr int groups = 32 / group_size;
 const int group = threadIdx.x % groups;
 const unsigned mask = (0xffffffffu / ((1u << groups) - 1u)) << group;
 auto publish = [&](int status) {

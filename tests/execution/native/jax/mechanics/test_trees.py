@@ -14,6 +14,7 @@ from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import (
     check_branch_failures,
     check_hinged_tree,
+    check_inertia_rank,
     check_mixed_tree,
     check_nested_tree,
 )
@@ -336,3 +337,21 @@ def test_translated_root(joint: sm.JointSpec) -> None:
         for value, reference in zip(mechanics, expected, strict=True):
             error = np.linalg.norm(np.asarray(value[1]) - reference)
             assert error < 0.004 * np.linalg.norm(reference)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_inertia_rank(solver: str) -> None:
+    """Reject insufficient quadrature before a positive pivot can hide it.
+
+    Args:
+        solver: Dense or recursive forward dynamics.
+    """
+    check_inertia_rank(
+        lambda model: model.prepare(
+            backend="jax",
+            device="cpu",
+            dtype="float32",
+            num_worlds=2,
+            forward_dynamics_solver=solver,
+        )
+    )

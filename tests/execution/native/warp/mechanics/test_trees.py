@@ -23,6 +23,7 @@ from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import (
     check_branch_failures,
     check_hinged_tree,
+    check_inertia_rank,
     check_mixed_tree,
     check_nested_tree,
 )
@@ -311,11 +312,13 @@ def test_block_site_projection(device: str) -> None:
 
 
 @pytest.mark.parametrize(("order", "threads"), [(0, 4), (1, 16), (5, 32), (6, 32)])
-def test_branch_elimination(device: str, order: int, threads: int) -> None:
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_branch_elimination(device: str, order: int, threads: int, dtype: str) -> None:
     """Compare sibling blocks with dense dynamics across storage boundaries.
 
     Args:
         device: Warp CPU or CUDA device.
+        dtype: Precision of public state and acceleration arrays.
         order: Polynomial degree on both children of the three-coordinate trunk.
         threads: Expected CUDA group size for the widest block.
     """
@@ -340,7 +343,7 @@ def test_branch_elimination(device: str, order: int, threads: int) -> None:
         model.prepare(
             backend="warp",
             device=device,
-            dtype="float64",
+            dtype=dtype if solver == "recursive" else "float64",
             num_worlds=worlds,
             forward_dynamics_solver=solver,
         )
@@ -348,18 +351,24 @@ def test_branch_elimination(device: str, order: int, threads: int) -> None:
     )
     params = recursive.parameters()
     reference_params = dense.parameters()
+    for key, value in params._leaves.items():
+        reference_params._leaves[key].assign(value.numpy().astype(float))
     shape = (worlds, model.num_generalized_velocities)
     rng = np.random.default_rng(53)
     state = recursive.state(
         params,
-        q=recursive.import_arrays(rng.normal(0, 0.001, shape)),
-        v=recursive.import_arrays(rng.normal(0, 0.03, shape)),
+        q=recursive.import_arrays(rng.normal(0, 0.001, shape).astype(dtype)),
+        v=recursive.import_arrays(rng.normal(0, 0.03, shape).astype(dtype)),
     )
-    reference_state = dense.state(reference_params, q=state.q, v=state.v)
+    reference_state = dense.state(
+        reference_params,
+        q=dense.import_arrays(state.q.numpy().astype(float)),
+        v=dense.import_arrays(state.v.numpy().astype(float)),
+    )
     work = api.allocate_workspace(recursive, "forward_dynamics")
     stages = work.groups[model].cuda_recursive_stages
     if device != "cpu":
-        assert stages.threads_per_group == threads
+        assert stages.elimination.threads_per_group == threads
         sites = stages.projected_sites
         if order == 6:
             # The two 42-coordinate blocks run concurrently in separate scratch.
@@ -375,6 +384,16 @@ def test_branch_elimination(device: str, order: int, threads: int) -> None:
     actual = recursive.forward_dynamics(params, state, workspace=work)
     expected = dense.forward_dynamics(reference_params, reference_state)
     np.testing.assert_allclose(actual.numpy(), expected.numpy(), rtol=1e-7, atol=1e-6)
+
+    # Check the physical balance with FP64 operands, allowing for rounding
+    # the returned acceleration before multiplying by the inertia.
+    acceleration = dense.import_arrays(actual.numpy().astype(float))
+    residual = dense.inverse_dynamics(reference_params, reference_state, acceleration)
+    inertia = dense.inertia_matrix(reference_params, reference_state).numpy()
+    scale = np.abs(inertia) @ np.abs(acceleration.numpy()[..., None])
+    assert np.all(
+        np.abs(residual.numpy()) <= np.finfo(dtype).eps * scale[..., 0] + 1e-9
+    )
 
     method = LinearlyImplicitEuler()
     solver = recursive.integrator(method, dt=1e-4)
@@ -392,5 +411,27 @@ def test_branch_elimination(device: str, order: int, threads: int) -> None:
             graph.launch()
             status.raise_if_failed()
         np.testing.assert_allclose(
-            state.v.numpy(), reference_state.v.numpy(), rtol=1e-7, atol=1e-9
+            state.v.numpy(),
+            reference_state.v.numpy(),
+            rtol=1e-5 if dtype == "float32" else 1e-7,
+            atol=1e-6 if dtype == "float32" else 1e-9,
         )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_inertia_rank(device: str, solver: str) -> None:
+    """Reject insufficient quadrature before a positive pivot can hide it.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        solver: Dense or recursive forward dynamics.
+    """
+    check_inertia_rank(
+        lambda model: model.prepare(
+            backend="warp",
+            device=device,
+            dtype="float32",
+            num_worlds=2,
+            forward_dynamics_solver=solver,
+        )
+    )

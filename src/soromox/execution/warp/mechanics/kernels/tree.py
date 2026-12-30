@@ -24,7 +24,12 @@ from ..recursive import (
     recover_block,
 )
 from ..strain_basis import strain_basis_column
-from .block_elimination import SHARED_BLOCK_CAPACITIES, make_block_elimination_cuda
+from .block_elimination import (
+    COOPERATIVE,
+    FUSED,
+    EliminationConfig,
+    make_block_elimination_cuda,
+)
 from .motion import compose_cuda_node_pose, initialize_cuda_motion
 
 wp.set_module_options({"enable_backward": False})
@@ -268,20 +273,21 @@ def recover_cuda_branch(
             )
 
 
-def _make_elimination_kernel(threads_per_group: int) -> wp.Kernel:
+def _make_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
     """Specialize the inward CUDA pass for the prepared site layout.
 
     Args:
-        threads_per_group: Threads per world, one for fused site assembly.
+        config: Launch and storage settings shared with workspace allocation.
 
     Returns:
         A branch kernel retaining only the applicable site assembly code.
     """
 
-    use_projected_sites = threads_per_group > 1
-    groups = 32 // threads_per_group
+    use_projected_sites = config.threads_per_group > 1
+    groups = config.groups
+    block_dim = config.block_dim
     eliminate_projected_block = (
-        make_block_elimination_cuda(threads_per_group) if use_projected_sites else None
+        make_block_elimination_cuda(config) if use_projected_sites else None
     )
 
     @wp.kernel(enable_backward=False, module="unique")
@@ -322,8 +328,8 @@ def _make_elimination_kernel(threads_per_group: int) -> wp.Kernel:
         lane = int(0)
         if wp.static(use_projected_sites):
             # Interleave worlds. A padded group exits with all its lanes.
-            lane = (world % 32) // groups
-            world = world // 32 * groups + world % groups
+            lane = (world % block_dim) // groups
+            world = world // block_dim * groups + world % groups
             if world >= result.shape[0]:
                 return
         branch = first_branch + task
@@ -413,8 +419,7 @@ def _make_elimination_kernel(threads_per_group: int) -> wp.Kernel:
 
 
 ELIMINATION_KERNELS = {
-    threads: _make_elimination_kernel(threads)
-    for threads in (1, *SHARED_BLOCK_CAPACITIES)
+    config: _make_elimination_kernel(config) for config in (FUSED, *COOPERATIVE)
 }
 
 

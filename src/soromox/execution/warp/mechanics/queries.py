@@ -322,13 +322,9 @@ def _launch_cuda_tree_dynamics(
             device=device,
             block_dim=32,
         )
-    threads = recursive_stages.threads_per_group
-    eliminate = tree_kernels.ELIMINATION_KERNELS[threads]
-    # Each warp belongs to one branch. Pad only the last set of worlds.
-    groups = 32 // threads
-    launch_width = (
-        (num_worlds + groups - 1) // groups * 32 if threads > 1 else num_worlds
-    )
+    config = recursive_stages.elimination
+    eliminate = tree_kernels.ELIMINATION_KERNELS[config]
+    launch_width = config.launch_width(num_worlds)
     for first_branch, count in reversed(recursive_stages.blocks.levels):
         submit.launch(
             eliminate,
@@ -345,7 +341,7 @@ def _launch_cuda_tree_dynamics(
                 recursive_stages.block_status_codes,
             ],
             device=device,
-            block_dim=32,
+            block_dim=config.block_dim,
         )
     # Root branches substitute immediately in the elimination kernel.
     for first_branch, count in recursive_stages.blocks.levels[1:]:
