@@ -1,4 +1,4 @@
-"""Shared trial state handling for fixed and adaptive integrators."""
+"""Project proposed configurations and velocities onto the model constraints."""
 
 from dataclasses import dataclass
 
@@ -10,7 +10,7 @@ from ..status import Status
 
 @dataclass(frozen=True, kw_only=True, eq=False)
 class ConstrainedIntegrator:
-    """Enforce geometry before evaluating rates and accepting a proposal.
+    """Enforce constraints at the start, intermediate stages and end of a step.
 
     Args:
         projection_max_iterations: Maximum position corrections at each projection.
@@ -20,7 +20,7 @@ class ConstrainedIntegrator:
     projection_max_iterations: int = 8
     projection_tolerance: float | None = None
 
-    def project_trial(
+    def project_trial_state(
         self,
         params: Parameters,
         trial_state: State,
@@ -28,16 +28,20 @@ class ConstrainedIntegrator:
         *,
         initial_state: State | None = None,
     ) -> tuple[State, Status | None]:
-        """Project mechanical fields and retain earlier diagnostics.
+        """Correct a proposed state to satisfy position and velocity constraints.
+
+        At a step endpoint, use the starting state to locate any unilateral
+        constraints that became active during the step. Projection preserves
+        the proposed time and actuator state.
 
         Args:
             params: Physical parameters at the current stage.
             trial_state: Candidate state, including stage time and actuator memory.
             status: Previous failures in this step.
-            initial_state: Accepted start for impact localization at an endpoint.
+            initial_state: Step start when correcting an endpoint, otherwise None.
 
         Returns:
-            Corrected state and sticky diagnostics.
+            Corrected state and diagnostics, preserving any earlier failure.
         """
         runtime = trial_state.runtime
         if not runtime.has_constraints:
@@ -56,7 +60,7 @@ class ConstrainedIntegrator:
                 (x.target for x in owners if x.relation != "lower"),
                 default=float("inf"),
             )
-            value, check = runtime._ops.constraints.project_interval(
+            value, check = runtime._ops.constraints.project_coordinate_limits(
                 trial_state,
                 initial_state,
                 lower_coordinate_limit,
@@ -67,12 +71,14 @@ class ConstrainedIntegrator:
             for rows in runtime.constraint_owners.values()
             for row in rows
         ):
-            impact, impulse_status = runtime._ops.constraints.resolve_impacts(
-                params, initial_state, trial_state
+            corrected_state, impulse_status = (
+                runtime._ops.constraints.resolve_constraint_activations(
+                    params, initial_state, trial_state
+                )
             )
             value, projected = runtime.project_state(
                 params,
-                impact,
+                corrected_state,
                 max_iterations=self.projection_max_iterations,
                 tolerance=self.projection_tolerance,
                 errors="return",

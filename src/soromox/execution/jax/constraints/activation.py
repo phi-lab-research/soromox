@@ -1,4 +1,4 @@
-"""Differentiate a variable number of impulses in constraint space."""
+"""Differentiate impulses at successive unilateral constraint activations."""
 
 from collections.abc import Callable
 
@@ -7,7 +7,7 @@ import jax.numpy as jnp
 from jax import Array
 
 
-def integrate_impacts(
+def differentiate_activations(
     accumulate_impulses: Callable[..., tuple], *inputs: Array
 ) -> tuple:
     """Differentiate accumulated impulses without storing a fixed event tape.

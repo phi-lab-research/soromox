@@ -17,7 +17,7 @@ from ....mechanics.strain import strain_map
 from ....queries import UnsupportedQueryError
 from ....runtime import ModelRuntime
 from ...actuation.expressions import eval_actuation
-from ...constraints.expressions import constrained_acceleration, project_trial
+from ...constraints.expressions import constrained_acceleration, project_trial_state
 from ...integration import expressions as integration
 from ...math.expressions import ExpressionGraph, linear_algebra
 from ...math.expressions.graph import Scalar
@@ -34,7 +34,7 @@ def eval_query(
     values: dict[str, Any],
     *,
     integrator: FixedStepIntegrator | None = None,
-    num_impacts: int = 0,
+    num_activation_times: int = 0,
     implicit_solve: Callable[
         [layout.DynamicsLayout, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
         np.ndarray,
@@ -49,7 +49,7 @@ def eval_query(
         name: Mechanical query or coupled step.
         values: Symbolic inputs and static query options.
         integrator: Proposal operator and time increment for a step.
-        num_impacts: Maximum number of impact times across the batch.
+        num_activation_times: Maximum number of distinct activation times in any world.
         implicit_solve: Supply the solved acceleration at each trial state.
             By default build the selected forward solve explicitly.
 
@@ -279,7 +279,7 @@ def eval_query(
 
     initial_state = (time, q, v, z)
     if runtime.has_constraints:
-        initial_state = project_trial(
+        initial_state = project_trial_state(
             runtime,
             graph,
             params,
@@ -300,7 +300,7 @@ def eval_query(
             Configuration, velocity and actuator rates.
         """
         if runtime.has_constraints and current is not initial_state:
-            current = project_trial(
+            current = project_trial_state(
                 runtime,
                 graph,
                 params,
@@ -319,7 +319,7 @@ def eval_query(
         trial=lambda index: None,
     )
     return (
-        project_trial(
+        project_trial_state(
             runtime,
             graph,
             params,
@@ -328,7 +328,7 @@ def eval_query(
             initial_state,
             max_iterations=integrator.projection_max_iterations,
             tolerance=integrator.projection_tolerance,
-            num_impacts=num_impacts,
+            num_activation_times=num_activation_times,
         )
         if runtime.has_constraints
         else candidate

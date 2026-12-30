@@ -29,15 +29,17 @@ from ..mechanics.inertia_solve import EffectiveInertiaFactors
 from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
 from ..operands import gather
 from ..status import WarpStatus
+from .activation import (
+    project_coordinate_limits_kernel,
+    resolve_constraint_activations_kernel,
+    select_activation_configuration_kernel,
+)
 from .kernels import (
     closure_kernel,
     coordinate_kernel,
     freeze_reactions_kernel,
-    impact_base_kernel,
     product_kernel,
-    project_interval_kernel,
     rates_kernel,
-    resolve_impacts_kernel,
     solve_kernel,
     transmission_kernel,
 )
@@ -48,8 +50,8 @@ if TYPE_CHECKING:
 
 # Eager derivative recordings need the observed number of events. Normal
 # integration and captured steps keep the counts entirely on the device.
-observe_impacts: ContextVar[Callable[[wp.array], None] | None] = ContextVar(
-    "observe_impacts", default=None
+observe_activation_counts: ContextVar[Callable[[wp.array], None] | None] = ContextVar(
+    "observe_activation_counts", default=None
 )
 
 
@@ -681,13 +683,13 @@ def force_response(
     return result.acceleration, apply
 
 
-def project_interval(
+def project_coordinate_limits(
     trial_state: State,
     initial_state: State | None,
     lower_coordinate_limit: float,
     upper_coordinate_limit: float,
 ) -> tuple[State, WarpStatus]:
-    """Resolve a scalar stop without assembling repeated constraint rows.
+    """Enforce the lower and upper bounds of a single coordinate.
 
     Args:
         trial_state: Trial state.
@@ -705,7 +707,7 @@ def project_interval(
     submit.zero(status.code)
     codes = wp.empty_like(status.code)
     submit.launch(
-        project_interval_kernel,
+        project_coordinate_limits_kernel,
         q.shape[0],
         inputs=[
             trial_state.q,
@@ -724,10 +726,13 @@ def project_interval(
     return shifted(trial_state, q, v), status
 
 
-def resolve_impacts(
+def resolve_constraint_activations(
     params: Parameters, initial_state: State, trial_state: State
 ) -> tuple[State, WarpStatus]:
-    """Resolve successive impacts using one initial inertia response.
+    """Apply impulses when unilateral constraints become active during a step.
+
+    Resolve constraints that activate together in one solve. Reuse the
+    initial inertia response for subsequent activations.
 
     Args:
         params: Mechanical inputs.
@@ -742,7 +747,7 @@ def resolve_impacts(
         status = runtime.status()
         fields = {}
         for group in _local_groups(initial_state):
-            corrected, check = resolve_impacts(
+            corrected, check = resolve_constraint_activations(
                 group.pack(params), group.pack(initial_state), group.pack(trial_state)
             )
             groups.transfer_status(check, status, gather=False)
@@ -768,13 +773,13 @@ def resolve_impacts(
     _, response, status = _response(params, initial_state, jacobian)
     worlds, rows = gap.shape
     codes = wp.empty(worlds, dtype=int, device=runtime.device)
-    impact_counts = wp.empty_like(codes)
+    activation_counts = wp.empty_like(codes)
     delta = wp.empty_like(trial_state.v)
     velocity = wp.empty_like(delta)
     zero = wp.empty_like(delta)
     submit.zero(zero)
     submit.launch(
-        resolve_impacts_kernel,
+        resolve_constraint_activations_kernel,
         worlds,
         inputs=[
             initial_state.time,
@@ -803,18 +808,18 @@ def resolve_impacts(
             wp.empty_like(delta),
             velocity,
             delta,
-            impact_counts,
+            activation_counts,
         ],
         device=runtime.device,
     )
-    if (observe := observe_impacts.get()) is not None:
-        observe(impact_counts)
+    if (observe := observe_activation_counts.get()) is not None:
+        observe(activation_counts)
     status.record(codes, OPERATION_IDS["constraint_dynamics"])
     base = wp.empty_like(trial_state.q)
     submit.launch(
-        impact_base_kernel,
+        select_activation_configuration_kernel,
         base.shape,
-        inputs=[initial_state.q, trial_state.q, impact_counts, base],
+        inputs=[initial_state.q, trial_state.q, activation_counts, base],
         device=runtime.device,
     )
     q = runtime.retract_configuration(base, delta)

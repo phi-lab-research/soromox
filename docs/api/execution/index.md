@@ -74,6 +74,23 @@ Individual matrices, forces and energies precede `dynamics_terms`, followed by
       show_source: false
       heading_level: 3
 
+## Derivatives near a constraint switch
+
+Use these methods on the differentiable query returned by
+`solver.query("step", wrt=("state",))`. See
+[Time integration](../../user-guide/integration.md#sensitivities-near-a-constraint-switch)
+for when to use each method.
+
+::: soromox.execution.derivatives.DifferentiableQuery
+    options:
+      show_root_heading: false
+      show_root_toc_entry: false
+      show_source: false
+      heading_level: 3
+      members:
+        - linearize_at_offset
+        - smoothed_directional_derivative
+
 ## Child modules
 
 - [`soromox.execution.config`](configuration.md) defines stable typed

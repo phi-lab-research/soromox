@@ -177,7 +177,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
             """
             nonlocal status
             if self.runtime.has_constraints and current is not initial_state:
-                current, status = self.project_trial(params, current, status)
+                current, status = self.project_trial_state(params, current, status)
             stage = None if scratch is None else scratch.stages[index]
             value, diagnostics = actuation.evaluate(
                 query,
@@ -208,12 +208,12 @@ class FixedStepIntegrator(ConstrainedIntegrator):
 
         initial_state = state
         if self.runtime.has_constraints:
-            initial_state, status = self.project_trial(params, state, status)
+            initial_state, status = self.project_trial_state(params, state, status)
         proposal = self.operator.propose(
             initial_state, self.dt, rates=rates, updates=ops.integration, trial=trial
         )
         if self.runtime.has_constraints:
-            proposal, status = self.project_trial(
+            proposal, status = self.project_trial_state(
                 params, proposal, status, initial_state=initial_state
             )
         return ops.integration.commit(state, proposal, status, out, scratch=scratch)

@@ -14,7 +14,7 @@ from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
 from ...status import OPERATION_IDS
 from .. import commands as submit
-from ..constraints import force_response, observe_impacts
+from ..constraints import force_response, observe_activation_counts
 from ..fields import describe_fields
 from ..math.expressions import graph as ops
 from ..math.expressions.evaluation import eval_operation
@@ -494,7 +494,7 @@ def linearize(
         return _force_products(binding, values, pack)
     arrays = tuple(selected.values())
     stages: list[ForwardDynamicsStage] = []
-    num_impacts = 0
+    num_activation_times = 0
     if (
         not runtime.has_constraints
         and binding.derivative_mode == "mixed"
@@ -516,13 +516,13 @@ def linearize(
             raise RuntimeError("Missing forward dynamics factors for mixed products")
     elif runtime.has_constraints and binding.name == "step":
         counts = []
-        token = observe_impacts.set(counts.append)
+        token = observe_activation_counts.set(counts.append)
         try:
             value = binding.operation(**values)
         finally:
-            observe_impacts.reset(token)
+            observe_activation_counts.reset(token)
         if counts:
-            num_impacts = int(counts[0].numpy().max())
+            num_activation_times = int(counts[0].numpy().max())
     else:
         value = binding.operation(**values)
     leaves = []
@@ -540,7 +540,7 @@ def linearize(
         signature,
         tuple(x.shape[1:] for x in leaves),
         tuple(selected),
-        num_impacts,
+        num_activation_times,
         wp.get_stream(device) if device.is_cuda else None,
     )
     cache = binding._cache

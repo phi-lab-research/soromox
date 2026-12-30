@@ -15,39 +15,29 @@ solver = runtime.integrator(smx.LinearlyImplicitEuler(), dt=0.0001)
 next_state = solver.step(params, state, control)
 ```
 
-Fixed methods and JAX Diffrax project the initial guess, intermediate stages
-and accepted endpoints automatically. To change the limit of eight position
-corrections or the [absolute tolerance](execution/runtime.md), pass
-`projection_max_iterations=12` or `projection_tolerance=1e-8` to
-`runtime.integrator(...)`. These settings apply separately to each projection.
-Projection keeps actuator memory and the clock. Position corrections use
-tangent coordinates. Velocity corrections apply an impulse through the
-inertia matrix. A failed fixed step preserves the last accepted state in
-that world.
+## Integrate a constrained model
 
-Scalar joint limits act as stops. For `CoordinateConstraint` and
-`TransmissionCoordinateConstraint`, set `relation="equal"` to hold a value,
-`relation="lower"` for a minimum or `relation="upper"` for a maximum.
-For a tendon with maximum length 0.2 m, use
-`TransmissionCoordinateConstraint("cable", drive, target=-0.2, relation="lower")`.
-The tendon coordinate is negative length. A slack cable exerts zero reaction.
+Fixed step methods and JAX Diffrax automatically correct positions and
+velocities to satisfy the constraints. You can pass the initial state
+directly to the solver. If a fixed step fails, the affected world keeps
+its last accepted state. For `NO_CONVERGENCE`, try a smaller `dt`. To allow
+more than eight position corrections per projection, pass
+`projection_max_iterations=12` to `runtime.integrator(...)`.
+Use `projection_tolerance` to set the [absolute tolerance](execution/runtime.md).
 
-Each transmission constraint compares one channel with a constant target.
-The channel can vary nonlinearly with configuration, as tendon length
-does when a rod bends.
+A unilateral constraint becomes active when a joint reaches a stop or
+a slack tendon becomes taut. The resulting impulse can change velocity
+within the step. For example, to limit the tendon of actuator `drive` to
+0.2 m, add this constraint to the model before preparing it.
 
-Within a step, the solver estimates impact times by interpolating relative
-velocities. It solves simultaneous impacts together. Each impulse changes
-the remaining motion and can cause or prevent another impact. The solver
-recomputes the sustained reactions after each event and
-reuses the inertia and constraint directions from the start of the step.
-Reduce the step size when these change rapidly.
+```python
+from soromox.model import TransmissionCoordinateConstraint
 
-A stop can be hit several times in one step. The solver continues until
-the interval ends or no further impact is predicted. If an arrival is too
-close to the previous one for the remaining time to decrease at the working
-precision, the solver reports `NO_CONVERGENCE`. Retry with a smaller `dt`
-or higher precision.
+cable = TransmissionCoordinateConstraint("cable", drive, target=-0.2, relation="lower")
+```
+
+The tendon coordinate is negative length, so the maximum length sets a
+lower bound. The constraint applies no tension while the tendon is slack.
 
 ## Choose a fixed step method
 
@@ -186,56 +176,15 @@ The reverse product differentiates half the summed squared velocity.
 A shared density has a single gradient row summed across worlds. Keep the
 inputs intact until the recording closes.
 
-### Sensitivities near impacts
+### Sensitivities near a constraint switch
 
-JAX and Warp differentiate the arrival times and impulses in a step.
-If two stops exchange order, even the final velocity can jump. At a tie,
-grazing impact or ambiguous release, `linearize` can report
-`INVALID_DERIVATIVE`. To inspect the two sides, choose a direction that
-separates the events. Here `dq` is a native array shaped like `state.q`.
-
-```python
-step = solver.query("step", wrt=("state",))
-direction = state.tangent(q=dq)
-for offset in (-1e-5, 1e-5):
-    nearby, linear = step.linearize_at_offset(
-        params, state, control, tangents={"state": direction}, offset=offset
-    )
-    with linear:
-        sensitivity = linear.jvp(state=direction)
-        print(nearby.v, sensitivity.v)
-```
-
-Each recording supports forward and reverse products at the displaced
-inputs in storage coordinates. Choose offsets large enough to resolve the
-two events at the working precision. Reduce their magnitude and compare
-both values and sensitivities. If the limiting values or slopes differ,
-there is no single derivative across the switch.
-
-To measure sensitivity over a range of inputs, choose a radius along
-the same direction. The following query evaluates two ordinary steps
-and returns the slope of the average output as the interval moves.
-
-```python
-slope = step.smoothed_directional_derivative(
-    params, state, control, tangents={"state": direction}, radius=1e-5
-)
-print(slope.v)
-```
-
-For output \(F(t)\) at offset \(t\), the slope of the uniform average
-over \([-r,r]\) is \((F(r)-F(-r))/(2r)\) when both endpoints are
-continuous. Choose \(r\) so that \(r\,dq\) represents a meaningful
-position uncertainty. A velocity jump of 1 m/s across a 0.2 mm interval
-contributes 5,000 s⁻¹ to the slope for a unit displacement direction.
-Halving the radius doubles that contribution. The simulation still
-enforces hard stops. The averaged slope depends on the direction and
-radius and cannot be reused as a linear map for other directions.
-
-For coupled impacts, JAX records sensitivities in constraint space.
-Warp reads the impact counts from the device when recording a step
-for derivative products. Ordinary steps and CUDA graph replay keep
-the counts on the device.
+Changing the initial state can change which joint reaches its stop first.
+If this changes the final velocity abruptly, a unique derivative may not
+exist and `linearize` can report `INVALID_DERIVATIVE`. Use
+`linearize_at_offset` to compare both sides of the switch, or
+`smoothed_directional_derivative` to measure how the average result
+changes over a chosen range of inputs. See the
+[query derivative reference](../api/execution/index.md#derivatives-near-a-constraint-switch).
 
 ### Derivative modes
 

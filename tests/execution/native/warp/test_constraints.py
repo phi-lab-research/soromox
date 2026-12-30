@@ -18,14 +18,14 @@ from tests.cases.mechanisms import (
     uniform_rod,
 )
 from tests.execution.constraint_cases import (
+    check_activation_order_products,
     check_constrained_steps,
     check_constraints,
     check_floating_pin,
     check_four_bar,
-    check_impact_order_products,
     check_projection_budget,
     check_projection_momentum,
-    check_repeated_impacts,
+    check_repeated_activations,
 )
 from tests.execution.integration_cases import rotor
 
@@ -364,8 +364,8 @@ def test_pinned_rod_rollout(device: str) -> None:
 
 @pytest.mark.parametrize("solver", ["recursive", "dense"])
 @pytest.mark.parametrize("mode", ["mixed", "autodiff"])
-def test_impact_products(device: str, solver: str, mode: str) -> None:
-    """Differentiate the time of a coupled impact in one of two worlds.
+def test_activation_products(device: str, solver: str, mode: str) -> None:
+    """Differentiate the activation time of a coupled constraint in one of two worlds.
 
     Args:
         device: Warp device.
@@ -453,8 +453,8 @@ def test_transmission_bias(device: str) -> None:
     assert np.all(np.abs(bias) > 1e-9)
 
 
-def test_simultaneous_impact(device: str) -> None:
-    """Check device replay and ambiguous arrival order for two stops.
+def test_simultaneous_activations(device: str) -> None:
+    """Check device replay and ambiguous activation order for two stops.
 
     Args:
         device: CPU or CUDA device.
@@ -545,13 +545,13 @@ def test_release_derivative(device: str) -> None:
             )
 
 
-def test_impact_order_products(device: str) -> None:
-    """Check derivatives for both orders of a pair of impacts.
+def test_activation_order_products(device: str) -> None:
+    """Check derivatives for both orders in which two constraints can activate.
 
     Args:
         device: CPU or CUDA device.
     """
-    check_impact_order_products(
+    check_activation_order_products(
         lambda m: m.prepare(
             backend="warp",
             device=device,
@@ -564,13 +564,13 @@ def test_impact_order_products(device: str) -> None:
     )
 
 
-def test_repeated_impacts(device: str) -> None:
-    """Check repeated impacts and their derivatives.
+def test_repeated_activations(device: str) -> None:
+    """Check repeated constraint activations and their derivatives.
 
     Args:
         device: CPU or CUDA device.
     """
-    check_repeated_impacts(
+    check_repeated_activations(
         lambda m: m.prepare(
             backend="warp",
             device=device,

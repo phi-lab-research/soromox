@@ -109,7 +109,7 @@ def _constraint_kinematics(
     return position, jacobian
 
 
-def project_trial(
+def project_trial_state(
     runtime: ModelRuntime,
     graph: ExpressionGraph,
     params: dict,
@@ -119,9 +119,9 @@ def project_trial(
     *,
     max_iterations: int,
     tolerance: float | None,
-    num_impacts: int = 0,
+    num_activation_times: int = 0,
 ) -> tuple[np.ndarray, ...]:
-    """Record the same tangent retractions and impact projection as the step.
+    """Record the same state corrections and constraint impulses as the step.
 
     Args:
         runtime: Runtime of the model group.
@@ -132,7 +132,7 @@ def project_trial(
         initial_state: Interval start when projecting a final proposal.
         max_iterations: Position correction budget.
         tolerance: Optional absolute position tolerance.
-        num_impacts: Most distinct impact times observed in any world.
+        num_activation_times: Maximum number of distinct activation times in any world.
 
     Returns:
         Feasible symbolic state.
@@ -140,7 +140,7 @@ def project_trial(
     time, q, v, z = trial_state
     owners = runtime.constraint_owners[runtime.models[0]]
     if len(v) == 1 and all(isinstance(x, CoordinateConstraint) for x in owners):
-        return _project_interval(
+        return _project_coordinate_limits(
             graph,
             owners,
             trial_state,
@@ -148,8 +148,14 @@ def project_trial(
             1e-11 if runtime.dtype == "float64" else 3e-5,
         )
     if initial_state is not None and is_unilateral(owners[-1]):
-        q, v = _resolve_impacts(
-            runtime, graph, params, trial_state, initial_state, response, num_impacts
+        q, v = _resolve_constraint_activations(
+            runtime,
+            graph,
+            params,
+            trial_state,
+            initial_state,
+            response,
+            num_activation_times,
         )
     threshold = tolerance or (1e-11 if runtime.dtype == "float64" else 3e-5)
     bilateral = sum(width(x) for x in owners if not is_unilateral(x))
@@ -261,7 +267,7 @@ def _correction(
         jacobian: Tangent rows.
         columns: Inertia response or the transpose of the position Jacobian.
         residual: Uncorrected errors.
-        gap: Signed gaps or impact eligibility.
+        gap: Signed gaps or eligibility for a constraint impulse.
         speed: Relative rates for the acceleration problem.
         position: Include all inequalities in position projection.
         position_tolerance: Absolute tolerance for position violations.
@@ -330,7 +336,7 @@ def _grazing(
         tolerance: Relative tolerance for cancellation at a double root.
 
     Returns:
-        One if the closing speed vanishes at impact, zero otherwise.
+        One if the bound is reached at zero speed, zero otherwise.
     """
     disc = speed * speed - 2.0 * change * gap
     threshold = tolerance * speed * speed
@@ -341,7 +347,7 @@ def _grazing(
     )
 
 
-def _arrival(
+def _activation_time(
     gap: Scalar, speed: Scalar, change: Scalar, dt: Scalar
 ) -> tuple[Scalar, Scalar]:
     """Compute a safe root for a closing gap.
@@ -353,7 +359,7 @@ def _arrival(
         dt: Interval length.
 
     Returns:
-        Crossing predicate and arrival time.
+        Crossing predicate and activation time.
     """
     discriminant = speed * speed - 2.0 * change * gap
     valid = step(discriminant)
@@ -370,14 +376,14 @@ def _arrival(
     return valid * closing * (1.0 - step(time - dt)), time
 
 
-def _project_interval(
+def _project_coordinate_limits(
     graph: ExpressionGraph,
     owners: tuple,
     trial_state: tuple[np.ndarray, ...],
     initial_state: tuple[np.ndarray, ...] | None,
     tol: float,
 ) -> tuple[np.ndarray, ...]:
-    """Differentiate the scalar interval projection and interior release.
+    """Differentiate enforcement and release of scalar coordinate limits.
 
     Args:
         graph: Scalar recording.
@@ -409,10 +415,10 @@ def _project_interval(
             change = (sign * v[0] - speed) / dt
             gap = sign * (initial_state[1][0] - bound)
             graph.invalid_derivative += _grazing(gap, speed, change, dt, tol)
-            hit, arrival = _arrival(gap, speed, change, dt)
+            hit, activation_time = _activation_time(gap, speed, change, dt)
             hit *= step(-speed)
             change *= step(change)
-            remaining = dt - arrival
+            remaining = dt - activation_time
             graph.invalid_derivative += hit * (1.0 - step(remaining - tol * dt))
             position += hit * (bound + sign * 0.5 * change * remaining**2 - position)
             rate += hit * (sign * change * remaining - rate)
@@ -422,16 +428,16 @@ def _project_interval(
     return time, np.array([position], object), np.array([rate], object), z
 
 
-def _resolve_impacts(
+def _resolve_constraint_activations(
     runtime: ModelRuntime,
     graph: ExpressionGraph,
     params: dict,
     trial_state: tuple[np.ndarray, ...],
     initial_state: tuple[np.ndarray, ...],
     response: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray],
-    num_impacts: int,
+    num_activation_times: int,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Differentiate each arrival time, impulse and remaining displacement.
+    """Differentiate each activation time, impulse and remaining displacement.
 
     Args:
         runtime: Homogeneous runtime.
@@ -440,7 +446,7 @@ def _resolve_impacts(
         trial_state: Proposed endpoint.
         initial_state: Projected start state.
         response: Apply the inverse initial inertia.
-        num_impacts: Maximum number of simultaneous groups in the batch.
+        num_activation_times: Maximum number of simultaneous groups in the batch.
 
     Returns:
         Corrected endpoint coordinates and velocities.
@@ -461,32 +467,36 @@ def _resolve_impacts(
     previous = np.zeros(len(v), object)
     remaining = dt
     displacement = (v0 + v) * (0.5 * dt)
-    impacted = 0.0
-    # Inspect the final free interval for a grazing impact as well.
-    for event in range(num_impacts + 1):
+    had_activation = 0.0
+    # Check whether the final free motion touches a bound at zero speed.
+    for event in range(num_activation_times + 1):
         first = remaining
         hit = 0.0
         crossing = np.zeros(len(gap), object)
         for i in range(bilateral, len(gap)):
             distance = gap[i] * step(gap[i])
-            crosses, arrival = _arrival(distance, start[i], change[i], remaining)
+            crosses, activation_time = _activation_time(
+                distance, start[i], change[i], remaining
+            )
             returns = step(start[i] - tol) * step(-change[i])
             separated = step(distance - tol)
             crossing[i] = (
-                crosses * step(arrival) * (separated + (1.0 - separated) * returns)
+                crosses
+                * step(activation_time)
+                * (separated + (1.0 - separated) * returns)
             )
-            earlier = crossing[i] * (1.0 - step(arrival - first))
-            first += earlier * (arrival - first)
+            earlier = crossing[i] * (1.0 - step(activation_time - first))
+            first += earlier * (activation_time - first)
             hit += earlier * (1.0 - hit)
         remaining -= first
-        impacted += hit * (1.0 - impacted)
+        had_activation += hit * (1.0 - had_activation)
         graph.invalid_derivative += hit * (1.0 - step(remaining - tol * dt))
         speed = start + change * first
         for i in range(bilateral, len(gap)):
             graph.invalid_derivative += _grazing(
                 gap[i], start[i], change[i], first, tol
             )
-        if event == num_impacts:
+        if event == num_activation_times:
             # A discrepancy in the replayed event sequence invalidates the map.
             graph.invalid_derivative += hit
             break
@@ -513,4 +523,4 @@ def _resolve_impacts(
         change = free_acceleration + jacobian @ sustained
         previous = sustained
     corrected = retract_configuration(q0, displacement, 1.0)
-    return q + (corrected - q) * impacted, v
+    return q + (corrected - q) * had_activation, v

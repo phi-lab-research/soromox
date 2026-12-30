@@ -22,7 +22,7 @@ from ..math.lie_algebra import so3
 from ..math.linear_algebra import least_squares_with_multipliers
 from ..mechanics.inertia_solve import solve_generalized_loads
 from ..status import make_status, merge_status
-from .impacts import integrate_impacts
+from .activation import differentiate_activations
 
 recording_derivatives = ContextVar("recording_derivatives", default=False)
 
@@ -561,13 +561,13 @@ def project(
     )
 
 
-def project_interval(
+def project_coordinate_limits(
     trial_state: State,
     initial_state: State | None,
     lower_coordinate_limit: float,
     upper_coordinate_limit: float,
 ) -> tuple[State, Status]:
-    """Project one scalar degree of freedom and locate an inelastic stop.
+    """Enforce the lower and upper bounds of a single coordinate.
 
     Args:
         trial_state: Trial state, including filter state.
@@ -582,7 +582,7 @@ def project_interval(
     ambiguous = jnp.zeros_like(q, dtype=bool)
     if initial_state is not None and lower_coordinate_limit < upper_coordinate_limit:
         # Interpolate normal velocity and solve the resulting quadratic gap.
-        # After impact, retain separating acceleration for the remaining time.
+        # After reaching a bound, allow acceleration away from it.
         dt = trial_state.time - initial_state.time
         speed = jnp.abs(initial_state.v)
         sign = jnp.sign(initial_state.v)
@@ -596,8 +596,8 @@ def project_interval(
         gap = jnp.where(finite, gap, 0.0)
         discriminant = speed**2 - 2 * acceleration * gap
         root = jnp.sqrt(jnp.where(discriminant > 0, discriminant, 1.0))
-        arrival = 2 * gap / (speed + root)
-        hit = finite & (speed > 0) & (discriminant > 0) & (arrival <= dt)
+        activation_time = 2 * gap / (speed + root)
+        hit = finite & (speed > 0) & (discriminant > 0) & (activation_time <= dt)
         if recording_derivatives.get():
             tolerance = 256 * jnp.finfo(q.dtype).eps
             grazing = (
@@ -606,10 +606,12 @@ def project_interval(
                 & (speed <= acceleration * dt)
                 & (jnp.abs(discriminant) <= tolerance * speed**2)
             )
-            ambiguous = grazing | (hit & (dt - arrival <= tolerance * dt))
-        rebound = jnp.maximum(acceleration, 0) * (dt - arrival)
+            ambiguous = grazing | (hit & (dt - activation_time <= tolerance * dt))
+        rebound = jnp.maximum(acceleration, 0) * (dt - activation_time)
         q = jnp.where(
-            hit, initial_state.q + sign * (gap - 0.5 * rebound * (dt - arrival)), q
+            hit,
+            initial_state.q + sign * (gap - 0.5 * rebound * (dt - activation_time)),
+            q,
         )
         v = jnp.where(hit, -sign * rebound, v)
     v = jnp.where(
@@ -631,10 +633,13 @@ def project_interval(
     )
 
 
-def resolve_impacts(
+def resolve_constraint_activations(
     params: Parameters, initial_state: State, trial_state: State
 ) -> tuple[State, Status]:
-    """Resolve successive groups of simultaneous impacts in a proposed interval.
+    """Apply impulses when unilateral constraints become active during a step.
+
+    Resolve constraints that activate together in one solve. Each impulse
+    changes the remaining motion and can activate or release other bounds.
 
     Args:
         params: Mechanical inputs.
@@ -642,7 +647,7 @@ def resolve_impacts(
         trial_state: Proposed endpoint before projection.
 
     Returns:
-        Trial with the impulse and its remaining displacement, and diagnostics.
+        Endpoint corrected for the impulses and remaining motion, and diagnostics.
     """
     runtime = initial_state.runtime
     owners = runtime.constraint_owners[runtime.models[0]]
@@ -673,11 +678,11 @@ def resolve_impacts(
             dt: Step duration per world.
 
         Returns:
-            Time weighted impulses, total impulses, impact flags and diagnostics.
+            Time weighted impulses, total impulses, activation flags and diagnostics.
         """
 
-        def arrival_time(carry: tuple) -> tuple:
-            """Find the earliest closing time in each world.
+        def next_activation(carry: tuple) -> tuple:
+            """Find the next unilateral constraint activation in each world.
 
             Args:
                 carry: Current relative motion and accumulated impulses.
@@ -691,7 +696,7 @@ def resolve_impacts(
             disc = rate**2 - 2 * change * distance
             root = jnp.sqrt(jnp.where(disc > 0, disc, 1))
             returning = (rate > 0) & (change < 0)
-            arrival = jnp.where(
+            activation_time = jnp.where(
                 returning,
                 -(rate + root) / jnp.where(returning, change, 1),
                 2 * distance / jnp.where(root > rate, root - rate, 1),
@@ -701,11 +706,11 @@ def resolve_impacts(
                 & ((distance > tolerance) | ((rate > tolerance) & returning))
                 & (disc > 0)
                 & (returning | (root > rate))
-                & (arrival > 0)
-                & (arrival <= remaining)
+                & (activation_time > 0)
+                & (activation_time <= remaining)
             )
             first = jnp.min(
-                jnp.where(crossing, arrival, remaining), axis=1, keepdims=True
+                jnp.where(crossing, activation_time, remaining), axis=1, keepdims=True
             )
             hit = jnp.any(crossing, axis=1, keepdims=True)
             grazing = (
@@ -717,7 +722,7 @@ def resolve_impacts(
             return first, hit, crossing, jnp.any(grazing, axis=1)
 
         def advance(carry: tuple) -> tuple:
-            """Apply all impulses at the next arrival time.
+            """Apply simultaneous impulses at the next activation time.
 
             Args:
                 carry: Relative motion, accumulated impulses and diagnostics.
@@ -731,12 +736,12 @@ def resolve_impacts(
                 rate,
                 motion,
                 impulses,
-                impacted,
+                had_activation,
                 codes,
                 previous,
                 acceleration,
             ) = carry
-            first, hit, crossing, grazing = arrival_time(carry)
+            first, hit, crossing, grazing = next_activation(carry)
             incident = rate + first * acceleration
             updated = distance + first * (rate + incident) * 0.5
             eligible = unilateral & (updated <= tolerance) & hit
@@ -777,7 +782,7 @@ def resolve_impacts(
                 outgoing,
                 motion + (jump + 0.5 * increment) * left,
                 impulses + jump + increment,
-                jnp.where(hit, 1, impacted),
+                jnp.where(hit, 1, had_activation),
                 jnp.where(codes != 0, codes, code.astype(codes.dtype)),
                 reaction,
                 change + _product(matrix, reaction),
@@ -794,20 +799,20 @@ def resolve_impacts(
             jnp.zeros_like(gap),
             change,
         )
-        # A perfectly inelastic impact leaves zero normal velocity. With
+        # The impulse cancels the closing speed at the bound. With
         # constant relative acceleration only another impulse can cause a return.
         if gap.shape[1] == 1:
             final = advance(carry)
         else:
             final = jax.lax.while_loop(
-                lambda x: jnp.any(arrival_time(x)[1]), advance, carry
+                lambda x: jnp.any(next_activation(x)[1]), advance, carry
             )
-        motion, impulses, impacted, codes = final[3:7]
+        motion, impulses, had_activation, codes = final[3:7]
         if diagnose:
-            codes = jnp.where((codes == 0) & arrival_time(final)[3], 5, codes)
-        return motion, impulses, impacted, codes
+            codes = jnp.where((codes == 0) & next_activation(final)[3], 5, codes)
+        return motion, impulses, had_activation, codes
 
-    motion, impulses, impacted, codes = integrate_impacts(
+    motion, impulses, had_activation, codes = differentiate_activations(
         accumulate_impulses,
         gap,
         start,
@@ -819,7 +824,7 @@ def resolve_impacts(
     status = merge_status(
         status, make_status(codes, OPERATION_IDS["constraint_dynamics"])
     )
-    hit = impacted != 0
+    hit = had_activation != 0
     displacement = 0.5 * dt * (initial_state.v + trial_state.v) + _product(
         response, motion
     )

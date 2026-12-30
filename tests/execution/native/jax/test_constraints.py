@@ -10,14 +10,14 @@ import soromox as smx
 from soromox import model as sm
 from tests.cases.mechanisms import compliant_arm, rotary_stage
 from tests.execution.constraint_cases import (
+    check_activation_order_products,
     check_constrained_steps,
     check_constraints,
     check_floating_pin,
     check_four_bar,
-    check_impact_order_products,
     check_projection_budget,
     check_projection_momentum,
-    check_repeated_impacts,
+    check_repeated_activations,
     floating_pin,
 )
 from tests.execution.integration_cases import rotor
@@ -155,7 +155,7 @@ def test_four_bar() -> None:
 
 
 def test_adaptive_stop_release() -> None:
-    """Check that dense output at the horizon uses the accepted impact state."""
+    """Check that dense output at the horizon uses the accepted state after reaching the stop."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         tree = rotor().spec
         bound = sm.CoordinateConstraint(
@@ -191,10 +191,10 @@ def test_adaptive_stop_release() -> None:
         np.testing.assert_allclose(result.state.v[:, -1], -2 * remaining, atol=1.0e-8)
 
 
-def test_impact_order_products() -> None:
-    """Check derivatives for both orders of a pair of impacts."""
+def test_activation_order_products() -> None:
+    """Check derivatives for both orders in which two constraints can activate."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
-        check_impact_order_products(
+        check_activation_order_products(
             lambda m: m.prepare(
                 backend="jax", device="cpu", num_worlds=2, dtype="float64"
             ),
@@ -203,8 +203,8 @@ def test_impact_order_products() -> None:
         )
 
 
-def test_diffrax_successive_impacts() -> None:
-    """Save samples before, between and after two impacts in one accepted step."""
+def test_diffrax_successive_activations() -> None:
+    """Save samples before, between and after two constraint activations in one accepted step."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         tree = rotary_stage()
         model = tree.with_constraints(
@@ -243,10 +243,10 @@ def test_diffrax_successive_impacts() -> None:
         )
 
 
-def test_repeated_impacts() -> None:
-    """Check repeated impacts and their derivatives."""
+def test_repeated_activations() -> None:
+    """Check repeated constraint activations and their derivatives."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
-        check_repeated_impacts(
+        check_repeated_activations(
             lambda m: m.prepare(
                 backend="jax", device="cpu", num_worlds=2, dtype="float64"
             ),
@@ -255,8 +255,8 @@ def test_repeated_impacts() -> None:
         )
 
 
-def test_batched_impact_products() -> None:
-    """Batch input and output directions through a variable number of arrivals."""
+def test_batched_activation_products() -> None:
+    """Batch input and output directions through a variable number of activations."""
     with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
         tree = rotary_stage()
         model = tree.with_constraints(

@@ -101,7 +101,7 @@ def check_constrained_steps(prepare: Callable, array: Callable, host: Callable) 
     before = runtime.state(params, v=array([[0.0, 1.0], [0.0, -1.0]]))
     after = runtime.project_state(params, before)
     # The impulse acts on the second coordinate only. The first momentum
-    # is .064*v0 + .004*v1, hence v0 becomes 1/16 in the impacting world.
+    # is .064*v0 + .004*v1, hence v0 becomes 1/16 in the world that reaches the stop.
     np.testing.assert_allclose(
         host(after.v), [[1.0 / 16, 0.0], [0.0, -1.0]], atol=1.0e-10
     )
@@ -379,10 +379,10 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
         )
 
 
-def check_impact_order_products(
+def check_activation_order_products(
     prepare: Callable, array: Callable, host: Callable
 ) -> None:
-    """Compare both sides of an impact order switch with momentum balance.
+    """Compare both sides of a change in activation order with momentum balance.
 
     Args:
         prepare: Bind two worlds with the selected backend.
@@ -488,8 +488,10 @@ def check_impact_order_products(
         step.linearize(params, grazing, runtime.control(motor=array([[-2.0]])))
 
 
-def check_repeated_impacts(prepare: Callable, array: Callable, host: Callable) -> None:
-    """Check three distinct impacts on two stops and both derivative products.
+def check_repeated_activations(
+    prepare: Callable, array: Callable, host: Callable
+) -> None:
+    """Check three distinct activations of two stops and both derivative products.
 
     Args:
         prepare: Bind two worlds with the selected backend.
@@ -504,7 +506,7 @@ def check_repeated_impacts(prepare: Callable, array: Callable, host: Callable) -
         "upper", tree.joints[1].coordinate(), 0.0, relation="upper"
     )
     # A negative base acceleration brings the first world back to its
-    # lower stop for a third impact.
+    # lower stop for a third activation.
     drives = tuple(
         sm.ActuatorSpec(
             joint.name,

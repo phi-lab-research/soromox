@@ -52,7 +52,7 @@ def _build_instructions(
     values: dict[str, Any],
     selected: tuple[tuple[str, tuple | None], ...],
     stages: list[ForwardDynamicsStage],
-    num_impacts: int,
+    num_activation_times: int,
 ) -> _DerivativeInstructions:
     """Resolve scalar dependencies once for the requested input and output layout.
 
@@ -61,7 +61,7 @@ def _build_instructions(
         values: Primal containers supplying shapes and static choices.
         selected: Active field keys in tangent order.
         stages: Primal accelerations and factors for this operation.
-        num_impacts: Number of impulse updates needed for this recording.
+        num_activation_times: Number of impulse updates needed for this recording.
 
     Returns:
         Instructions independent of primal values and buffer addresses.
@@ -79,7 +79,7 @@ def _build_instructions(
         else:
             args[name] = x
     boundaries = []
-    result = record(graph, binding, args, stages, boundaries, num_impacts)
+    result = record(graph, binding, args, stages, boundaries, num_activation_times)
     if len(boundaries) != len(stages):
         raise RuntimeError("Integration and derivative stages disagree")
     sources = [
@@ -161,7 +161,7 @@ class _DerivativeInstructionCache(local):
             """
             return None if x is None else (indices[id(x[1])], x[2])
 
-        signature, shapes, selected, num_impacts, stream = key
+        signature, shapes, selected, num_activation_times, stream = key
         fields = tuple(
             (
                 name,
@@ -191,7 +191,7 @@ class _DerivativeInstructionCache(local):
             binding.derivative_mode,
             binding.modes,
             method,
-            num_impacts,
+            num_activation_times,
             fields,
             shapes,
             tuple((name, field_id(x)) for name, x in selected),
@@ -201,12 +201,16 @@ class _DerivativeInstructionCache(local):
             hash(identity)
         except TypeError:
             # Custom methods may lack an immutable key. Keep query-local reuse.
-            return _build_instructions(binding, values, selected, stages, num_impacts)
+            return _build_instructions(
+                binding, values, selected, stages, num_activation_times
+            )
         if identity in self.entries:
             self.entries.move_to_end(identity)
             self.hits += 1
             return self.entries[identity]
-        result = _build_instructions(binding, values, selected, stages, num_impacts)
+        result = _build_instructions(
+            binding, values, selected, stages, num_activation_times
+        )
         self.misses += 1
         self.entries[identity] = result
         if len(self.entries) > 32:

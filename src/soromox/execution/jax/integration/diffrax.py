@@ -168,7 +168,7 @@ class _ProjectedSample(NamedTuple):
 
     Args:
         interpolate: Wrapped solver's local interpolation function.
-        project: Mechanical projection with impact handling.
+        project: Project the proposed state and resolve constraint activations.
         operands: Physical parameters and held commands.
         start: Time of the accepted interval start.
         initial_state: Consistent state at that time.
@@ -181,13 +181,13 @@ class _ProjectedSample(NamedTuple):
     initial_state: _State
 
     def evaluate(self, time: _Time) -> _State:
-        """Replay impacts up to the requested time.
+        """Account for constraints that activate before the requested time.
 
         Args:
             time: Sample time within the interval.
 
         Returns:
-            Projected sample including the motion since each impact.
+            Projected sample including motion after each impulse.
         """
         return self.project(
             time, self.interpolate(time), self.operands, self.start, self.initial_state
@@ -556,7 +556,7 @@ class DiffraxIntegrator(ConstrainedIntegrator):
                 if y0 is not None
                 else None
             )
-            corrected, check = self.project_trial(
+            corrected, check = self.project_trial_state(
                 args[0], trial_state, initial_state=initial_state
             )
             return tuple(
