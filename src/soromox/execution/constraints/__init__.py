@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any, NamedTuple
 
-from ...model import CoordinateConstraint
+from ...model import CoordinateConstraint, Model
 from ..arrays import Control, Parameters, State
-from ..queries import ErrorPolicy, UnsupportedQueryError
+from ..queries import ErrorPolicy
 from ..status import Status
 
 
@@ -50,10 +50,38 @@ class ConstraintRows:
     Args:
         owners: Constraints in row order.
         values: Packed equations or reaction multipliers.
+        operations: Backend implementing tangent and transpose products.
     """
 
     owners: tuple
     values: Any
+    operations: Any = None
+
+    def apply_jacobian(self, velocity: Any) -> Any:
+        """Apply the physical rows to generalized velocities.
+
+        Args:
+            velocity: Tangent vectors in model order.
+
+        Returns:
+            Relative speeds in packed equation order.
+        """
+        if self.operations is None:
+            raise TypeError("Request constraint equations for Jacobian products")
+        return self.operations.product(self.values.jacobian, velocity, False)
+
+    def apply_jacobian_transpose(self, multipliers: Any) -> Any:
+        """Map reaction multipliers into generalized efforts.
+
+        Args:
+            multipliers: Packed row forces.
+
+        Returns:
+            Generalized efforts in tangent order.
+        """
+        if self.operations is None:
+            raise TypeError("Request constraint equations for Jacobian products")
+        return self.operations.product(self.values.jacobian, multipliers, True)
 
     def __getitem__(self, owner: Any) -> Any:
         """Select all rows belonging to one declaration.
@@ -120,6 +148,45 @@ def shifted(state: State, q: Any, v: Any) -> State:
     )
 
 
+def collect_constraint_owners(model: Model) -> tuple:
+    """Resolve bilateral rows first and include declared joint stops.
+
+    Args:
+        model: Bound mechanism.
+
+    Returns:
+        Physical owners with inequalities last in stable order.
+    """
+    spec = model.spec
+    owners = [*spec.closures, *spec.constraints]
+    for joint in spec.joints:
+        for member in joint.motions or (joint,):
+            if member.limits is not None:
+                selector = joint.coordinate(motion=member if joint.motions else None)
+                for side, bound in zip(("lower", "upper"), member.limits, strict=True):
+                    owners.append(
+                        CoordinateConstraint(
+                            f"{joint.name}.{member.name}.{side}",
+                            selector,
+                            bound,
+                            relation=side,
+                        )
+                    )
+    return tuple(sorted(owners, key=is_unilateral))
+
+
+def is_unilateral(owner: Any) -> bool:
+    """Identify rows with nonnegative reaction multipliers.
+
+    Args:
+        owner: Physical declaration.
+
+    Returns:
+        Whether the row may release.
+    """
+    return getattr(owner, "relation", "equal") != "equal"
+
+
 class ConstrainedDynamics:
     """Share validation and enforcement between queries and integration stages."""
 
@@ -137,11 +204,14 @@ class ConstrainedDynamics:
         if params.runtime is not self or state.runtime is not self:
             raise ValueError("Expected operands on this runtime")
         if len(self.groups) != 1:
-            raise UnsupportedQueryError("Bind constraint equations per model group")
-        spec = next(iter(self.groups)).spec
-        return (*spec.closures, *spec.constraints)
+            return tuple(
+                row for rows in self.constraint_owners.values() for row in rows
+            )
+        return self.constraint_owners[next(iter(self.groups))]
 
-    def constraint_equations(self, params: Parameters, state: State) -> ConstraintRows:
+    def constraint_equations(
+        self, params: Parameters, state: State
+    ) -> ConstraintRows | dict[Model, ConstraintRows]:
         """Evaluate all rows, including redundant equations, away from closure.
 
         Args:
@@ -153,8 +223,12 @@ class ConstrainedDynamics:
             world metres and weld rotation errors are in first frame radians.
         """
         owners = self._constraints(params, state)
+        if len(self.groups) > 1:
+            return self._ops.constraints.group_equations(params, state)
         return ConstraintRows(
-            owners, self._ops.constraints.equations(params, state, owners)
+            owners,
+            self._ops.constraints.equations(params, state, owners),
+            self._ops.constraints,
         )
 
     def project_state(
@@ -207,7 +281,7 @@ class ConstrainedDynamics:
         regularization: float = 0.0,
         errors: ErrorPolicy = "raise",
     ) -> Any:
-        """Return the acceleration and reactions for simultaneous bilateral equations.
+        """Return acceleration and reactions for equalities and active bounds.
 
         Pass the same loads as for ``forward_dynamics``. The keyword-only
         ``regularization`` controls the diagonal compliance of the constraint solve.
@@ -258,4 +332,8 @@ class ConstrainedDynamics:
         result, status = self._ops.constraints.dynamics(
             params, state, self._constraints(params, state), 0.0, **options
         )
+        if isinstance(result, dict):
+            return {
+                model: value.acceleration for model, value in result.items()
+            }, status
         return result.acceleration, status

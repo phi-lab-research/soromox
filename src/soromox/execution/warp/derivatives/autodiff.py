@@ -91,7 +91,11 @@ def _independent_operations_kernel(
 
 
 def local_partials(
-    rows: wp.array, inputs: wp.array, *, modes: tuple[str, ...]
+    rows: wp.array,
+    inputs: wp.array,
+    *,
+    modes: tuple[str, ...],
+    values: wp.array | None = None,
 ) -> tuple[wp.array | None, wp.array | None]:
     """Prepare reusable local Jacobians for the requested products.
 
@@ -103,6 +107,7 @@ def local_partials(
         rows: Compacted instruction array.
         inputs: Current numerical inputs in world order.
         modes: Requested forward and reverse products.
+        values: Optional destination for intermediate values and switch checks.
 
     Returns:
         Jet and tape partials respectively. Each requested array has shape
@@ -113,7 +118,8 @@ def local_partials(
     shape = (inputs.shape[0], rows.shape[0])
     forward = "jvp" in modes
     reverse = "vjp" in modes
-    values = wp.zeros(shape, dtype=wp.float64, device=device)
+    if values is None:
+        values = wp.zeros(shape, dtype=wp.float64, device=device)
     partials = wp.empty(shape, dtype=wp.vec2d, device=device) if forward else None
     operands = (
         wp.empty(shape, dtype=wp.vec2d, device=device, requires_grad=True)

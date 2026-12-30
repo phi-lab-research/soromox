@@ -5,9 +5,11 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
+import soromox as smx
 from soromox import NumericalError
 from soromox import model as sm
 from tests.cases.mechanisms import compliant_arm, rotary_stage, uniform_rod
+from tests.execution.integration_cases import rotor
 
 
 def check_constraints(prepare: Callable, host: Callable) -> None:
@@ -82,6 +84,242 @@ def check_constraints(prepare: Callable, host: Callable) -> None:
     )
 
 
+def check_constrained_steps(prepare: Callable, array: Callable, host: Callable) -> None:
+    """Check activation, release and actuator memory with every fixed method.
+
+    Args:
+        prepare: Bind two worlds.
+        array: Create native inputs.
+        host: Convert outputs for independent checks.
+    """
+    tree = rotary_stage()
+    stop = sm.CoordinateConstraint(
+        "limit", tree.joints[1].coordinate(), 0.0, relation="upper"
+    )
+    runtime = prepare(tree.with_constraints(stop).build())
+    params = runtime.parameters()
+    before = runtime.state(params, v=array([[0.0, 1.0], [0.0, -1.0]]))
+    after = runtime.project_state(params, before)
+    # The impulse acts on the second coordinate only. The first momentum
+    # is .064*v0 + .004*v1, hence v0 becomes 1/16 in the world that reaches the stop.
+    np.testing.assert_allclose(
+        host(after.v), [[1.0 / 16, 0.0], [0.0, -1.0]], atol=1.0e-10
+    )
+    # The free coordinate starts moving when the stop is reached. At 40%
+    # of the step it receives 1/16 rad/s and travels for the remaining 60%.
+    approaching = runtime.state(
+        params, q=array([[0.0, -0.0004], [0.0, -0.002]]), v=array([[0.0, 1.0]])
+    )
+    for method in (smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler(), smx.RK4()):
+        solver = runtime.integrator(method, dt=0.001)
+        endpoint = solver.step(params, approaching)
+        np.testing.assert_allclose(
+            host(endpoint.v), [[1 / 16, 0.0], [0.0, 1.0]], atol=1e-10
+        )
+        np.testing.assert_allclose(
+            host(endpoint.q), [[0.0006 / 16, 0.0], [0.0, -0.001]], atol=1e-11
+        )
+    np.testing.assert_array_equal(
+        host(runtime.constraint_dynamics(params, before).num_dependent_rows), [0, 0]
+    )
+    first_stop = sm.CoordinateConstraint(
+        "first", tree.root_joint.coordinate(), 0.0, relation="upper"
+    )
+    coupled = prepare(tree.with_constraints(first_stop, stop).build())
+    physical = coupled.parameters()
+    together = coupled.state(
+        physical, q=array([[-0.0004, -0.0004]]), v=array([[1.0, 1.0]])
+    )
+    rest = coupled.integrator(smx.SemiImplicitEuler(), dt=0.001).step(
+        physical, together
+    )
+    np.testing.assert_allclose(host(rest.v), 0.0, atol=1e-10)
+    np.testing.assert_allclose(host(rest.q), 0.0, atol=1e-10)
+    # The second joint stops at 2 ms. Its sustained reaction accelerates
+    # the base by 1/16 rad/s² and brings it to its own stop before 10 ms.
+    drives = tuple(
+        sm.ActuatorSpec(
+            joint.name,
+            transmission=sm.FixedRatioTransmission(joint.coordinate()),
+            model=sm.DirectEffort(),
+        )
+        for joint in tree.joints
+    )
+    driven = prepare(
+        tree.with_constraints(first_stop, stop).with_actuators(*drives).build()
+    )
+    physical = driven.parameters()
+    initial = driven.state(
+        physical, q=array([[-7e-6, -2.2e-5]]), v=array([[0.0, 0.01]])
+    )
+    control = driven.control(spin=array([[0.004]]), index=array([[0.004]]))
+    rest = driven.integrator(smx.SemiImplicitEuler(), dt=0.01).step(
+        physical, initial, control
+    )
+    np.testing.assert_allclose(host(rest.q), 0.0, atol=1e-12)
+    np.testing.assert_allclose(host(rest.v), 0.0, atol=1e-12)
+    # Opposing stops release one another. Each world hits at 0.2 and 0.6 ms,
+    # in opposite orders. The second impulse acts for the last 0.4 ms.
+    lower = sm.CoordinateConstraint(
+        "lower", tree.root_joint.coordinate(), 0.0, relation="lower"
+    )
+    runtime = prepare(tree.with_constraints(lower, stop).build())
+    params = runtime.parameters()
+    initial = runtime.state(
+        params,
+        q=array([[0.0002, -0.0008], [0.00055, -0.0004]]),
+        v=array([[-1.0, 2.0], [-1.0, 2.0]]),
+    )
+    for method in (smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler(), smx.RK4()):
+        solver = runtime.integrator(method, dt=0.001)
+        end = solver.step(params, initial)
+        np.testing.assert_allclose(
+            host(end.v), [[1 / 16, 0.0], [0.0, -7 / 8]], atol=1e-10
+        )
+        np.testing.assert_allclose(
+            host(end.q), [[0.000025, 0.0], [0.0, -0.00035]], atol=1e-11
+        )
+    spec = rotor().spec
+    joint = spec.root_joint
+    stop = sm.CoordinateConstraint("stop", joint.coordinate(), 0.0, relation="upper")
+    runtime = prepare(spec.with_constraints(stop).build())
+    params = runtime.parameters()
+    x = runtime.state(params)
+    command = runtime.control(motor=array([[1.0], [-1.0]]))
+    for method in (
+        smx.SemiImplicitEuler(),
+        smx.LinearlyImplicitEuler(),
+        smx.RK4(),
+        smx.ExplicitRungeKutta(stages=((0.5,),), weights=(0.0, 1.0)),
+    ):
+        solver = runtime.integrator(method, dt=0.001)
+        result = solver.rollout(params, x, command, duration=0.003, save_dt=0.001)
+        end = result.continuation.state
+        np.testing.assert_allclose(host(result.state.q)[0], 0.0, atol=1e-12)
+        assert host(end.v)[1, 0] < 0
+        memory = host(end.actuator_state)
+        assert memory[0, 0] > 0
+        np.testing.assert_allclose(memory[1], -memory[0])
+        reaction = host(
+            runtime.constraint_dynamics(params, end, command).reactions[stop]
+        )
+        np.testing.assert_allclose(reaction[:, 0], [memory[0, 0], 0.0], atol=1e-10)
+        # A stop reached inside the step must release under separating torque.
+        approaching = runtime.state(
+            params,
+            q=array([[-0.0004], [-0.002]]),
+            v=array([[1.0]]),
+            actuator_state=array([[-2.0]]),
+        )
+        away = runtime.control(motor=array([[-2.0]]))
+        released = solver.step(params, approaching, away)
+        remaining = 0.001 - 0.0008 / (1 + np.sqrt(1 - 0.0016))
+        np.testing.assert_allclose(
+            host(released.v)[:, 0], [-2 * remaining, 0.998], atol=1.0e-11
+        )
+        np.testing.assert_allclose(
+            host(released.q)[0, 0], -(remaining**2), atol=1.0e-12
+        )
+        if runtime.backend == "warp" and runtime.device.is_cuda:
+            initial = runtime.state(params)
+            status = runtime.status()
+            graph = solver.capture(params, initial, command, steps=3, status=status)
+            graph.launch()
+            status.raise_if_failed()
+            for key, value in end._leaves.items():
+                np.testing.assert_allclose(
+                    host(initial._leaves[key]), host(value), atol=1e-12
+                )
+
+    for condition in (
+        stop,
+        sm.TransmissionCoordinateConstraint(
+            "stop", spec.actuators[0], 0.0, relation="upper"
+        ),
+    ):
+        runtime = prepare(spec.with_constraints(condition).build())
+        params = runtime.parameters()
+        x = runtime.state(params, actuator_state=array([[1.0], [-1.0]]))
+        result = runtime.constraint_dynamics(params, x)
+        np.testing.assert_allclose(
+            host(result.acceleration), [[0.0], [-1.0]], atol=1e-10
+        )
+        np.testing.assert_allclose(
+            host(result.reactions[condition]), [[1.0], [0.0]], atol=1e-10
+        )
+        # The first world violates the upper bound. The other moves freely.
+        trial_state = runtime.state(
+            params, q=array([[0.03], [-0.03]]), v=array([[0.3], [-0.3]])
+        )
+        projected = runtime.project_state(params, trial_state)
+        np.testing.assert_allclose(host(projected.q), [[0.0], [-0.03]], atol=1e-11)
+        np.testing.assert_allclose(host(projected.v), [[0.0], [-0.3]], atol=1e-11)
+
+
+def check_four_bar(prepare: Callable, array: Callable, host: Callable) -> None:
+    """Compare a planar four bar with independent reduced coordinates.
+
+    Args:
+        prepare: Bind two worlds.
+        array: Convert the applied force.
+        host: Convert the computed response.
+    """
+
+    def bar(name: str, tip: tuple[float, float, float]) -> sm.LinkSpec:
+        """Build a unit bar with its centre halfway between pivots.
+
+        Args:
+            name: Bar name.
+            tip: Distal pivot.
+
+        Returns:
+            Rigid link in the horizontal plane.
+        """
+        return sm.LinkSpec(
+            name,
+            mass=1.0,
+            com=tuple(0.5 * x for x in tip),
+            inertia_com=sm.diagonal_inertia(0.08, 0.08, 1.0 / 12),
+            tip=tip,
+        )
+
+    ground = bar("ground", (1.0, 0.0, 0.0))
+    left = bar("left", (0.0, 1.0, 0.0))
+    top = bar("top", (1.0, 0.0, 0.0))
+    right = bar("right", (0.0, 1.0, 0.0))
+    tree = sm.ModelSpec(ground)
+    for child, parent in ((left, ground.base), (top, left.tip), (right, ground.tip)):
+        tree = tree.attach(
+            child,
+            parent=parent,
+            joint=sm.JointSpec.revolute(child.name + "_pin", axis=(0, 0, 1)),
+        )
+    runtime = prepare(tree.constrain("pin", top.tip, right.tip, kind="point").build())
+    params = runtime.parameters()
+    state = runtime.state(params)
+    force = array([[1.0, 0.0, 0.0]])
+    result = runtime.constraint_dynamics(params, state, external_force=force)
+    # Both cranks rotate together and the top bar translates. The effective
+    # inertia is twice 1/3 for the cranks plus one for the translating bar.
+    np.testing.assert_allclose(
+        host(result.acceleration), [[0.6, -0.6, 0.6]] * 2, atol=1e-10
+    )
+    np.testing.assert_array_equal(host(result.rank), [2, 2])
+    rows = runtime.constraint_equations(params, state)
+    np.testing.assert_allclose(
+        host(rows.apply_jacobian_transpose(result.reactions.values)),
+        host(result.generalized_force),
+        atol=1.0e-11,
+    )
+    np.testing.assert_allclose(
+        host(rows.apply_jacobian(result.acceleration)), 0.0, atol=1.0e-11
+    )
+    velocity = np.array([1.0, -1.0, 1.0])
+    np.testing.assert_allclose(
+        host(result.generalized_force) @ velocity, 0.0, atol=1e-10
+    )
+
+
 def floating_pin() -> sm.Model:
     """Build a floating deformable rod with a pinned tip.
 
@@ -115,7 +353,7 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
     )
     state = runtime.state(params, v=runtime.import_arrays(velocity))
     rows = runtime.constraint_equations(params, state).values
-    jac = host(rows.jacobian)
+    jacobian = host(rows.jacobian)
     displaced = []
     for interval in (1e-5, -1e-5):
         q = runtime.retract_configuration(
@@ -134,11 +372,187 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
         for name in ("coriolis_force", "gravity_force", "passive_force")
     )
     for w in range(2):
-        matrix = np.block([[mass[w], -jac[w].T], [jac[w], np.zeros((3, 3))]])
+        matrix = np.block([[mass[w], -jacobian[w].T], [jacobian[w], np.zeros((3, 3))]])
         reference = np.linalg.solve(matrix, np.r_[force[w], -bias[w]])
         np.testing.assert_allclose(
             host(result.acceleration)[w], reference[:-3], rtol=1e-7, atol=3e-7
         )
+
+
+def check_activation_order_products(
+    prepare: Callable, array: Callable, host: Callable
+) -> None:
+    """Compare both sides of a change in activation order with momentum balance.
+
+    Args:
+        prepare: Bind two worlds with the selected backend.
+        array: Create native inputs.
+        host: Copy results for checking.
+    """
+    tree = rotary_stage()
+    limits = (
+        sm.CoordinateConstraint(
+            "first", tree.joints[0].coordinate(), 0.0, relation="lower"
+        ),
+        sm.CoordinateConstraint(
+            "second", tree.joints[1].coordinate(), 0.0, relation="upper"
+        ),
+    )
+    runtime = prepare(tree.with_constraints(*limits).build())
+    params = runtime.parameters()
+    initial = runtime.state(
+        params,
+        q=array([[0.0004, -0.0008], [0.0004, -0.0008]]),
+        v=array([[-1.0, 2.0], [-1.0, 2.0]]),
+    )
+    solver = runtime.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    query = solver.query("step", wrt=("state",))
+    with pytest.raises(NumericalError, match="INVALID_DERIVATIVE"):
+        query.linearize(params, initial)
+    direction = initial.tangent(q=array([[-1.0, 0.0], [1.0, 0.0]]))
+    for radius in (1e-5, 1e-6):
+        averaged = query.smoothed_directional_derivative(
+            params, initial, tangents={"state": direction}, radius=radius
+        )
+        # The velocity jump contributes its full magnitude, even though
+        # the velocity is locally constant on each side of the switch.
+        np.testing.assert_allclose(
+            2 * radius * host(averaged.v),
+            [[1 / 16, 7 / 8], [-1 / 16, -7 / 8]],
+            atol=1e-10,
+        )
+    with pytest.raises(ValueError, match="radius"):
+        query.smoothed_directional_derivative(
+            params, initial, tangents={"state": direction}, radius=0
+        )
+    for offset in (1e-5, 1e-6):
+        value, record = query.linearize_at_offset(
+            params, initial, tangents={"state": direction}, offset=offset
+        )
+        with record:
+            # The first stop changes the incident speed at the second.
+            # Swapping their order changes which joint leaves its stop.
+            np.testing.assert_allclose(
+                host(value.v), [[1 / 16, 0.0], [0.0, -7 / 8]], atol=1e-10
+            )
+            tangent = record.jvp(state=direction)
+            np.testing.assert_allclose(
+                host(tangent.q), [[-1 / 16, 0.0], [0.0, 1.0]], atol=1e-9
+            )
+            adjoint = record.vjp(value.tangent(q=array([[1.0, 1.0], [1.0, 1.0]])))
+            np.testing.assert_allclose(
+                host(adjoint.state.q)[:, 0], [1 / 16, 1.0], atol=1e-9
+            )
+
+    # An unloaded resting stop can either release or carry a positive force.
+    spec = rotor().spec
+    stop = sm.CoordinateConstraint(
+        "stop", spec.root_joint.coordinate(), 0.0, relation="upper"
+    )
+    runtime = prepare(spec.with_constraints(stop).build())
+    params = runtime.parameters()
+    rest = runtime.state(params)
+    load = array([[0.0], [0.0]])
+    force = runtime.query("forward_dynamics", wrt=("external_force",))
+    with pytest.raises(NumericalError, match="INVALID_DERIVATIVE"):
+        force.linearize(params, rest, external_force=load)
+    direction_load = array([[1.0], [-1.0]])
+    averaged_force = force.smoothed_directional_derivative(
+        params,
+        rest,
+        external_force=load,
+        tangents={"external_force": direction_load},
+        radius=1e-5,
+    )
+    np.testing.assert_allclose(host(averaged_force), [[0.5], [-0.5]], atol=1e-10)
+    _, record = force.linearize_at_offset(
+        params,
+        rest,
+        external_force=load,
+        tangents={"external_force": direction_load},
+        offset=-1e-5,
+    )
+    with record:
+        np.testing.assert_allclose(
+            host(record.jvp(external_force=direction_load)), [[1.0], [0.0]], atol=1e-10
+        )
+
+    # v(t) = 1 - 2t touches the stop at t = 1/2 with zero speed.
+    grazing = runtime.state(
+        params, q=array([[-0.25]]), v=array([[1.0]]), actuator_state=array([[-2.0]])
+    )
+    step = runtime.integrator(smx.SemiImplicitEuler(), dt=1.0).query(
+        "step", wrt=("state",)
+    )
+    with pytest.raises(NumericalError, match="INVALID_DERIVATIVE"):
+        step.linearize(params, grazing, runtime.control(motor=array([[-2.0]])))
+
+
+def check_repeated_activations(
+    prepare: Callable, array: Callable, host: Callable
+) -> None:
+    """Check three distinct activations of two stops and both derivative products.
+
+    Args:
+        prepare: Bind two worlds with the selected backend.
+        array: Create native input arrays.
+        host: Copy results for assertions.
+    """
+    tree = rotary_stage()
+    lower = sm.CoordinateConstraint(
+        "lower", tree.root_joint.coordinate(), 0.0, relation="lower"
+    )
+    stop = sm.CoordinateConstraint(
+        "upper", tree.joints[1].coordinate(), 0.0, relation="upper"
+    )
+    # A negative base acceleration brings the first world back to its
+    # lower stop for a third activation.
+    drives = tuple(
+        sm.ActuatorSpec(
+            joint.name,
+            transmission=sm.FixedRatioTransmission(joint.coordinate()),
+            model=sm.DirectEffort(),
+        )
+        for joint in tree.joints
+    )
+    runtime = prepare(
+        tree.with_constraints(lower, stop).with_actuators(*drives).build()
+    )
+    params = runtime.parameters()
+    initial = runtime.state(params, q=array([[0.2, -0.8]]), v=array([[-1.0, 2.0]]))
+    control = runtime.control(
+        spin=array([[-0.00768], [0.0]]), index=array([[-0.00048], [0.0]])
+    )
+    solver = runtime.integrator(smx.SemiImplicitEuler(), dt=2.0)
+    end, status = solver.step(params, initial, control, errors="return")
+    status.raise_if_failed()
+    # After the base hits the lower stop, its sustained reaction transfers
+    # the inward acceleration to the tool. The tool then releases the base.
+    t1 = (np.sqrt(1 + 0.24 * 0.2) - 1) / 0.12
+    speed = 1 - 0.12 * t1
+    incident = np.sqrt(speed**2 - 0.24 * (0.8 - 2 * t1))
+    t2 = t1 + (speed - incident) / 0.12
+    u = incident / 16
+    t3 = t2 + 2 * u / 0.12
+    assert 0 < t1 < t2 < t3 < 2
+    left = 2 - t3
+    np.testing.assert_allclose(
+        host(end.q), [[0, -u * left - 0.06 * left**2], [0.0875, 0.0]], atol=1e-10
+    )
+    np.testing.assert_allclose(
+        host(end.v), [[0, -u - 0.12 * left], [1 / 16, 0.0]], atol=1e-10
+    )
+    du = 0.12 / (16 * incident)
+    dt3 = -1 / incident + 2 * du / 0.12
+    derivative = -du * left + (u + 0.12 * left) * dt3
+    query = solver.query("step", wrt=("state",))
+    direction = initial.tangent(q=array([[0.0, 1.0], [0.0, 0.0]]))
+    value, linear = query.linearize(params, initial, control)
+    with linear:
+        tangent = linear.jvp(state=direction)
+        np.testing.assert_allclose(host(tangent.q)[:, 1], [derivative, 0], atol=1e-9)
+        gradient = linear.vjp(value.tangent(q=array([[0.0, 1.0], [0.0, 0.0]])))
+        np.testing.assert_allclose(host(gradient.state.q)[0, 1], derivative, atol=1e-9)
 
 
 def check_projection_momentum(prepare: Callable, host: Callable) -> None:

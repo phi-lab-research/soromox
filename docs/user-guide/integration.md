@@ -1,23 +1,47 @@
 # Time integration
 
 After [preparing the model](execution/runtime.md), bind an integration method
-to `run`. On both JAX and Warp, a fixed step advances the configuration,
+to `runtime`. On both JAX and Warp, a fixed step advances the configuration,
 velocity, continuous actuator state and clock together. Set the step duration
 once with `dt` in seconds. The control command stays constant during the step.
 
 ```python
 import soromox as smx
 
-params = run.parameters()
-state = run.state(params)
-control = run.control()
-solver = run.integrator(smx.LinearlyImplicitEuler(), dt=0.0001)
+params = runtime.parameters()
+state = runtime.state(params)
+control = runtime.control()
+solver = runtime.integrator(smx.LinearlyImplicitEuler(), dt=0.0001)
 next_state = solver.step(params, state, control)
 ```
 
+## Integrate a constrained model
+
+Fixed step methods and JAX Diffrax automatically correct positions and
+velocities to satisfy the constraints. You can pass the initial state
+directly to the solver. If a fixed step fails, the affected world keeps
+its last accepted state. For `NO_CONVERGENCE`, try a smaller `dt`. To allow
+more than eight position corrections per projection, pass
+`projection_max_iterations=12` to `runtime.integrator(...)`.
+Use `projection_tolerance` to set the [absolute tolerance](execution/runtime.md).
+
+A unilateral constraint becomes active when a joint reaches a stop or
+a slack tendon becomes taut. The resulting impulse can change velocity
+within the step. For example, to limit the tendon of actuator `drive` to
+0.2 m, add this constraint to the model before preparing it.
+
+```python
+from soromox.model import TransmissionCoordinateConstraint
+
+cable = TransmissionCoordinateConstraint("cable", drive, target=-0.2, relation="lower")
+```
+
+The tendon coordinate is negative length, so the maximum length sets a
+lower bound. The constraint applies no tension while the tendon is slack.
+
 ## Choose a fixed step method
 
-You can change the method in `run.integrator(...)` and use the same calls
+You can change the method in `runtime.integrator(...)` and use the same calls
 to step, record a trajectory and resume it.
 
 | Method | Force evaluation | Configuration update |
@@ -51,7 +75,7 @@ M a_{\mathrm{step}} &= f_n
 Semi-implicit and linearly implicit Euler give the same update when
 stiffness and damping are zero. Both retract the configuration by
 \(h v_{n+1}\), including the orientation of a floating base.
-`run.forward_dynamics(params, state, control)` evaluates the instantaneous acceleration.
+`runtime.forward_dynamics(params, state, control)` evaluates the instantaneous acceleration.
 
 For a light rod carrying heavy links, small changes in the inertia matrix
 can have a large effect on acceleration. If the result is sensitive to
@@ -93,7 +117,7 @@ continuation.
     Warp prepares two alternating steps on the first rollout and reuses their
     launch commands and temporary storage. Changing the stream or switching
     between an explicit control and no control prepares new steps. For repeated
-    calls to `step`, allocate a destination once with `out = run.allocate_state()`
+    calls to `step`, allocate a destination once with `out = runtime.allocate_state()`
     and pass `out=out` to each call.
 
     When distinct models share a Warp execution layout, `rollout` and `resume`
@@ -113,7 +137,7 @@ then uses the midpoint rates to advance the original state.
 
 ```python
 method = smx.ExplicitRungeKutta(stages=((0.5,),), weights=(0.0, 1.0))
-midpoint = run.integrator(method, dt=0.0001)
+midpoint = runtime.integrator(method, dt=0.0001)
 updated = midpoint.step(params, state, control)
 ```
 
@@ -152,7 +176,19 @@ The reverse product differentiates half the summed squared velocity.
 A shared density has a single gradient row summed across worlds. Keep the
 inputs intact until the recording closes.
 
-Use `derivative_mode` on either `run.query(...)` or `solver.query(...)` to
+### Sensitivities near a constraint switch
+
+Changing the initial state can change which joint reaches its stop first.
+If this changes the final velocity abruptly, a unique derivative may not
+exist and `linearize` can report `INVALID_DERIVATIVE`. Use
+`linearize_at_offset` to compare both sides of the switch, or
+`smoothed_directional_derivative` to measure how the average result
+changes over a chosen range of inputs. See the
+[query derivative reference](../api/execution/index.md#derivatives-near-a-constraint-switch).
+
+### Derivative modes
+
+Use `derivative_mode` on either `runtime.query(...)` or `solver.query(...)` to
 choose how the backend differentiates an operation. Use `modes=("jvp",)`
 or `modes=("vjp",)` to request only the products you need. Inspect the
 bound choices with `op.explain()`.
@@ -163,7 +199,7 @@ bound choices with `op.explain()`.
 | `"analytic"` | Reject queries without full analytical coverage. | Support forward dynamics with only `external_force` active. Reject incomplete coverage. |
 | `"autodiff"` | Differentiate the underlying operations with JAX. | Use Warp Jets for JVPs and `wp.Tape` for VJPs on the scalar operations of the query. |
 
-In mixed mode, each stage retains the acceleration and the factorization
+For unconstrained motion in mixed mode, each stage retains the acceleration and the factorization
 of the matrix used to compute it. For explicit methods and semi-implicit
 Euler this matrix is \(M\). For linearly implicit Euler it is
 \(M + hD + h^2K\). Both `"mixed"` and `"autodiff"` account for changes
@@ -242,7 +278,7 @@ method = smx.Diffrax(
     adjoint=dfx.RecursiveCheckpointAdjoint(),
     max_steps=4096,
 )
-adaptive = run.integrator(method, dt=0.0001)
+adaptive = runtime.integrator(method, dt=0.0001)
 first = adaptive.rollout(params, state, control, duration=0.015, save_at=[0.01])
 rest = adaptive.resume(first.continuation, params, control, duration=0.005)
 history = first.continuation.solver_state

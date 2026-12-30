@@ -67,6 +67,8 @@ def _integrate_tendon(
     projection_layout: _ProjectionLayout,
     params: wp.array[Any],
     q: wp.array2d[Any],
+    v: wp.array2d[Any],
+    acceleration_bias: wp.array2d[wp.float64],
     local_world_id: int,
     channel_index: int,
     column: int,
@@ -79,6 +81,8 @@ def _integrate_tendon(
         projection_layout: Quadrature, channel indices and local strain modes.
         params: Physical fields in layout order.
         q: Generalized coordinates.
+        v: Generalized velocities.
+        acceleration_bias: Optional convective acceleration output.
         local_world_id: Row within this model.
         channel_index: Effort column owned by the calling thread.
         column: Destination effort column or zero for direct projection.
@@ -173,6 +177,27 @@ def _integrate_tendon(
         if length <= wp.float64(0.0) or size <= wp.float64(0.0):
             weight = wp.float64(wp.nan)
         coordinate += weight * size
+        if acceleration_bias.shape[0] > 0:
+            # Strain is affine in the modal amplitudes. The transverse
+            # component of the tangent rate supplies the norm curvature.
+            angular = wp.vec3d()
+            linear = wp.vec3d()
+            for mode in range(num_modes):
+                rate = wp.float64(v[local_world_id, v_start + mode])
+                for axis in range(3):
+                    angular[axis] += (
+                        rate * scale * projection_layout.basis[node, mode, axis]
+                    )
+                    linear[axis] += rate * projection_layout.basis[node, mode, axis + 3]
+            change = linear + wp.cross(angular, offset)
+            unit = tangent / size
+            transverse = change - unit * wp.dot(unit, change)
+            acceleration_bias[local_world_id, channel_index] += (
+                weight
+                * wp.dot(transverse, transverse)
+                / size
+                * _conversion(projection_layout, params, local_world_id, channel_index)
+            )
         force = weight * direction * wp.normalize(tangent)
         moment = wp.cross(offset, force)
         for mode in range(num_modes):
@@ -193,6 +218,8 @@ def evaluate_actuation_kernel(
     projection_layout: _ProjectionLayout,
     params: wp.array[Any],
     q: wp.array2d[Any],
+    v: wp.array2d[Any],
+    acceleration_bias: wp.array2d[wp.float64],
     actuator_state: wp.array2d[Any],
     commands: wp.array[Any],
     has_control: bool,
@@ -208,6 +235,8 @@ def evaluate_actuation_kernel(
         projection_layout: Device layout with command and effort bounds.
         params: Gear, time constant, length and reference strain fields.
         q: Generalized coordinates.
+        v: Generalized velocities.
+        acceleration_bias: Optional convective acceleration output.
         actuator_state: Current filter values.
         commands: Command fields in channel order.
         has_control: Read commands when supplied.
@@ -280,6 +309,8 @@ def evaluate_actuation_kernel(
             projection_layout,
             params,
             q,
+            v,
+            acceleration_bias,
             local_world_id,
             channel_index,
             column,
@@ -405,6 +436,11 @@ def _chord_kernel(
     outlet_pose: wp.array3d[Any],
     inlet_jacobian: wp.array3d[Any],
     outlet_jacobian: wp.array3d[Any],
+    inlet_velocity: wp.array2d[wp.float64],
+    outlet_velocity: wp.array2d[wp.float64],
+    inlet_bias_acceleration: wp.array2d[wp.float64],
+    outlet_bias_acceleration: wp.array2d[wp.float64],
+    acceleration_bias: wp.array2d[wp.float64],
     projection_layout: _ProjectionLayout,
     params: wp.array[Any],
     accumulate_generalized_force: bool,
@@ -420,6 +456,11 @@ def _chord_kernel(
         outlet_pose: Exit poses.
         inlet_jacobian: Entrance Jacobians.
         outlet_jacobian: Exit Jacobians.
+        inlet_velocity: Entrance frame velocity.
+        outlet_velocity: Exit frame velocity.
+        inlet_bias_acceleration: Entrance frame convective acceleration.
+        outlet_bias_acceleration: Exit frame convective acceleration.
+        acceleration_bias: Optional signed transmission acceleration output.
         projection_layout: Static transmission tables.
         params: Physical fields.
         accumulate_generalized_force: Accumulate generalized forces.
@@ -439,6 +480,19 @@ def _chord_kernel(
     if length == wp.float64(0.0):
         length = wp.float64(wp.nan)
     coordinates[w, channel] -= type(coordinates[w, channel])(length)
+    if acceleration_bias.shape[0] > 0:
+        relative = wp.vec3d()
+        bias = wp.vec3d()
+        for i in range(3):
+            relative[i] = outlet_velocity[w, i + 3] - inlet_velocity[w, i + 3]
+            bias[i] = (
+                outlet_bias_acceleration[w, i + 3] - inlet_bias_acceleration[w, i + 3]
+            )
+        unit = delta / length
+        transverse = relative - unit * wp.dot(unit, relative)
+        acceleration_bias[w, channel] -= _conversion(
+            projection_layout, params, w, channel
+        ) * (wp.dot(unit, bias) + wp.dot(transverse, transverse) / length)
     multiplier = wp.float64(1.0)
     column = channel
     if accumulate_generalized_force:
@@ -674,6 +728,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
         *,
         compute_efforts: bool,
         stage: Any = None,
+        acceleration_bias: wp.array | None = None,
     ) -> ActuationTerms:
         """Launch the batched projection for this group.
 
@@ -685,6 +740,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             status_codes: Diagnostics in global world order.
             compute_efforts: Apply commands, filters and effort bounds.
             stage: Optional stage buffers reused across steps.
+            acceleration_bias: Optional per-channel convective acceleration output for a homogeneous group.
 
         Returns:
             Outputs in local world order.
@@ -751,6 +807,8 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                     projection_layout,
                     fields,
                     q,
+                    v,
+                    acceleration_bias,
                     actuator_state,
                     commands,
                     has_control,
@@ -797,9 +855,9 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             for channel, start, end in host.chords:
                 for frame in (start, end):
                     if frame not in poses:
-                        poses[frame] = frame_response(params, state, frame, model)[:2]
-                first, left = poses[start]
-                last, right = poses[end]
+                        poses[frame] = frame_response(params, state, frame, model)
+                first, left, va, ba = poses[start]
+                last, right, vb, bb = poses[end]
                 submit.launch(
                     _chord_kernel,
                     num_worlds,
@@ -808,6 +866,11 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                         last,
                         left,
                         right,
+                        va,
+                        vb,
+                        ba,
+                        bb,
+                        acceleration_bias,
                         projection_layout,
                         fields,
                         compute_efforts,
@@ -885,6 +948,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
         *,
         compute_efforts: bool,
         stage: Any = None,
+        acceleration_bias: wp.array | None = None,
     ) -> tuple[dict[Model, ActuationTerms], Status]:
         """Evaluate the projection once per distinct model.
 
@@ -895,6 +959,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
             external_force: Additional generalized force.
             compute_efforts: Apply commands, filters and effort bounds.
             stage: Optional stage buffers reused across steps.
+            acceleration_bias: Optional per-channel convective acceleration output for a homogeneous group.
 
         Returns:
             Per-model outputs and global diagnostics.
@@ -934,6 +999,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
                 status_codes,
                 compute_efforts=compute_efforts,
                 stage=stage,
+                acceleration_bias=acceleration_bias,
             )
             for model, launch in launchers.items()
         }

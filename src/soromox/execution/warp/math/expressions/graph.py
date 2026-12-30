@@ -31,6 +31,7 @@ class ExpressionGraph:
         Returns:
             None. New inputs start at column zero.
         """
+        self.invalid_derivative: Scalar = 0.0
         self.rows = []
         self.memo = {}
         self.input_width = 0

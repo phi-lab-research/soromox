@@ -18,6 +18,7 @@ from ..mechanics.coordinate_impedance import (
 from ..mechanics.layout import impedance_block_schedule
 from ..queries import ErrorPolicy, UnsupportedQueryError
 from ..status import Status
+from .projection import ConstrainedIntegrator
 from .protocols import StepOperator
 
 if TYPE_CHECKING:
@@ -74,7 +75,7 @@ def schedule(dt, duration, save_dt, save_at):
 
 
 @dataclass(frozen=True, eq=False)
-class FixedStepIntegrator:
+class FixedStepIntegrator(ConstrainedIntegrator):
     """Run one fixed step operator on the runtime's world layout.
 
     Args:
@@ -175,6 +176,8 @@ class FixedStepIntegrator:
                 Configuration, velocity and actuator rates.
             """
             nonlocal status
+            if self.runtime.has_constraints and current is not initial_state:
+                current, status = self.project_trial_state(params, current, status)
             stage = None if scratch is None else scratch.stages[index]
             value, diagnostics = actuation.evaluate(
                 query,
@@ -203,9 +206,16 @@ class FixedStepIntegrator:
             """
             return None if scratch is None else scratch.trials[index]
 
+        initial_state = state
+        if self.runtime.has_constraints:
+            initial_state, status = self.project_trial_state(params, state, status)
         proposal = self.operator.propose(
-            state, self.dt, rates=rates, updates=ops.integration, trial=trial
+            initial_state, self.dt, rates=rates, updates=ops.integration, trial=trial
         )
+        if self.runtime.has_constraints:
+            proposal, status = self.project_trial_state(
+                params, proposal, status, initial_state=initial_state
+            )
         return ops.integration.commit(state, proposal, status, out, scratch=scratch)
 
     def step(self, params, state, control=None, *, errors="raise", out=None):

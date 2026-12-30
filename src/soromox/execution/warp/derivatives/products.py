@@ -12,8 +12,9 @@ from ...arrays import Data, State
 from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, inputs
 from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
+from ...status import OPERATION_IDS
 from .. import commands as submit
-from ..constraints import force_response
+from ..constraints import force_response, observe_activation_counts
 from ..fields import describe_fields
 from ..math.expressions import graph as ops
 from ..math.expressions.evaluation import eval_operation
@@ -27,6 +28,102 @@ from .forward_dynamics import (
 
 zeros_like = wp.zeros_like
 _Result = State | DynamicsTerms[wp.array] | StateDerivative | wp.array
+
+
+@wp.kernel(enable_backward=False)
+def _add_offset_kernel(
+    value: wp.array[Any],
+    direction: wp.array[Any],
+    scale: wp.float64,
+    out: wp.array[Any],
+) -> None:
+    """Displace one input leaf on its device.
+
+    Args:
+        value: Primal storage.
+        direction: Selected direction.
+        scale: Signed magnitude.
+        out: Independent perturbed storage.
+
+    Returns:
+        None. Write the displaced values.
+    """
+    i = wp.tid()
+    out[i] = value[i] + type(value[i])(scale) * direction[i]
+
+
+def add_offset(value: wp.array, direction: wp.array, scale: float) -> wp.array:
+    """Select a neighboring evaluation point.
+
+    Args:
+        value: Primal storage.
+        direction: Input direction.
+        scale: Signed magnitude.
+
+    Returns:
+        An independent array at the displaced point.
+    """
+    out = wp.empty_like(value)
+    if value.size:
+        submit.launch(
+            _add_offset_kernel,
+            value.size,
+            inputs=[
+                value.flatten(),
+                direction.flatten(),
+                wp.float64(scale),
+                out.flatten(),
+            ],
+            device=value.device,
+        )
+    return out
+
+
+@wp.kernel(enable_backward=False)
+def _interval_slope_kernel(
+    lower: wp.array[Any],
+    upper: wp.array[Any],
+    inverse_width: wp.float64,
+    result: wp.array[Any],
+) -> None:
+    """Scale the difference between endpoint values on the device.
+
+    Args:
+        lower: Flattened output at the lower endpoint.
+        upper: Flattened output at the upper endpoint.
+        inverse_width: Reciprocal interval width.
+        result: Flattened derivative buffer.
+
+    Returns:
+        None. Write the slope for each entry.
+    """
+    i = wp.tid()
+    result[i] = type(lower[i])(
+        (wp.float64(upper[i]) - wp.float64(lower[i])) * inverse_width
+    )
+
+
+def interval_slope(lower: wp.array, upper: wp.array, radius: float) -> wp.array:
+    """Compute the derivative of a uniform interval average.
+
+    Args:
+        lower: Output at the lower endpoint.
+        upper: Output at the upper endpoint.
+        radius: Half the interval width.
+
+    Returns:
+        Derivative with respect to the interval center.
+    """
+    result = wp.empty_like(lower)
+    if result.size:
+        submit.launch(
+            _interval_slope_kernel,
+            result.size,
+            inputs=[lower.flatten(), upper.flatten(), wp.float64(0.5 / radius)],
+            outputs=[result.flatten()],
+            device=result.device,
+        )
+    return result
 
 
 def check(binding: DifferentiableQuery) -> None:
@@ -55,6 +152,24 @@ def check(binding: DifferentiableQuery) -> None:
         raise UnsupportedQueryError(
             f"{binding.name}: no complete {binding.derivative_mode} rule for {binding.modes}"
         )
+
+
+@wp.kernel
+def _check_switch_kernel(
+    values: wp.array2d[wp.float64], slot: int, codes: wp.array[int]
+) -> None:
+    """Flag worlds without a unique active set derivative.
+
+    Args:
+        values: Primal values for recorded expressions.
+        slot: Discontinuity indicator.
+        codes: Per-world derivative diagnostics.
+
+    Returns:
+        None. Write a numerical status per world.
+    """
+    w = wp.tid()
+    codes[w] = wp.where(values[w, slot] == wp.float64(0.0), 0, 5)
 
 
 @wp.kernel
@@ -286,16 +401,19 @@ def _force_products(
             device=runtime.device,
         )
         cache.stream = stream
-    value = binding.operation(**values, workspace=cache.workspace)
     force = values["external_force"]
+    project = None
+    if runtime.has_constraints:
+        params, state = values["params"], values["state"]
+        load = runtime.query(binding.name)._generalized_force(
+            params, state, values.get("control"), force
+        )
+        value, project = force_response(params, state, load, cache.workspace)
+    else:
+        value = binding.operation(**values, workspace=cache.workspace)
     group = cache.workspace.groups[runtime.models[0]]
     factors = EffectiveInertiaFactors.from_workspace(group, copy=True)
     indices = cache.indices
-    project = (
-        force_response(values["params"], values["state"], factors)
-        if runtime.has_constraints
-        else None
-    )
 
     def solve(seed: wp.array, target: wp.array) -> wp.array:
         """Solve all worlds, summing cotangents for shared external loads.
@@ -376,6 +494,7 @@ def linearize(
         return _force_products(binding, values, pack)
     arrays = tuple(selected.values())
     stages: list[ForwardDynamicsStage] = []
+    num_activation_times = 0
     if (
         not runtime.has_constraints
         and binding.derivative_mode == "mixed"
@@ -395,6 +514,15 @@ def linearize(
             observe_solve.reset(token)
         if runtime.models[0].num_generalized_velocities and not stages:
             raise RuntimeError("Missing forward dynamics factors for mixed products")
+    elif runtime.has_constraints and binding.name == "step":
+        counts = []
+        token = observe_activation_counts.set(counts.append)
+        try:
+            value = binding.operation(**values)
+        finally:
+            observe_activation_counts.reset(token)
+        if counts:
+            num_activation_times = int(counts[0].numpy().max())
     else:
         value = binding.operation(**values)
     leaves = []
@@ -412,6 +540,7 @@ def linearize(
         signature,
         tuple(x.shape[1:] for x in leaves),
         tuple(selected),
+        num_activation_times,
         wp.get_stream(device) if device.is_cuda else None,
     )
     cache = binding._cache
@@ -455,8 +584,11 @@ def linearize(
             for _ in range(2):
                 wp.copy(packed[:, offset : offset + width], stage.acceleration)
                 offset += width
+    recorded_values = wp.zeros(size, dtype=wp.float64, device=device)
     if binding.derivative_mode == "autodiff":
-        forward, transpose = local_partials(rows, packed, modes=binding.modes)
+        forward, transpose = local_partials(
+            rows, packed, modes=binding.modes, values=recorded_values
+        )
     else:
         forward = transpose = wp.empty(size, dtype=wp.vec2d, device=device)
         wp.launch(
@@ -465,11 +597,23 @@ def linearize(
             inputs=[
                 rows,
                 packed,
-                wp.zeros(size, dtype=wp.float64, device=device),
+                recorded_values,
                 forward,
             ],
             device=device,
         )
+
+    if instructions.invalid_slot is not None:
+        status = runtime.status()
+        codes = wp.empty_like(status.code)
+        wp.launch(
+            _check_switch_kernel,
+            num_worlds,
+            inputs=[recorded_values, instructions.invalid_slot, codes],
+            device=device,
+        )
+        status.record(codes, OPERATION_IDS["constraint_dynamics"])
+        status.raise_if_failed()
 
     def replay(data: Sequence[wp.array], is_reverse: bool) -> list[wp.array]:
         """Propagate a seed using the saved local derivatives.

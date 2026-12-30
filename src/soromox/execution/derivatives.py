@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from inspect import signature
+from math import isfinite
 from threading import local
 from typing import TYPE_CHECKING, Any, Self
 
@@ -283,6 +284,146 @@ class DifferentiableQuery:
                 or a backend cannot record this operation.
             NumericalError: If the primal evaluation fails in a world.
         """
+        return self._linearize(args, kwargs, None, 0.0)
+
+    def linearize_at_offset(
+        self, *args: Any, tangents: Mapping[str, Any], offset: float, **kwargs: Any
+    ) -> tuple[Any, Linearization]:
+        """Evaluate and differentiate a neighboring branch of a switching query.
+
+        Use positive and negative offsets to inspect both event orders. Reduce
+        the magnitude and check convergence of both the values and products.
+        Distinct limiting values indicate a jump in the evaluated operation.
+
+        Args:
+            *args: Primal operands at the switch.
+            tangents: Directions in input storage coordinates selecting the branch.
+            offset: Signed nonzero scale for those directions.
+            **kwargs: Named primal operands.
+
+        Returns:
+            Value and reusable derivative recording at the displaced inputs.
+
+        Raises:
+            ValueError: If the offset or directions are invalid.
+            UnsupportedQueryError: If the query uses manifold tangent coordinates.
+        """
+        if not tangents or not isfinite(offset) or offset == 0:
+            raise ValueError("Specify a direction and a finite nonzero offset")
+        if self.coordinates != "storage":
+            raise UnsupportedQueryError("Offset inputs require storage coordinates")
+        return self._linearize(args, kwargs, tangents, offset)
+
+    def smoothed_directional_derivative(
+        self, *args: Any, tangents: Mapping[str, Any], radius: float, **kwargs: Any
+    ) -> Any:
+        """Differentiate the uniform moving average along a specified direction.
+
+        For input x and direction d, average f(x + t d) over an interval
+        of radius r. The derivative with respect to its center at zero is
+        (f(x + r d) - f(x - r d)) / (2 r) when both endpoints are continuous.
+        This includes jumps inside the interval. Changing d changes the
+        averaging path, so the result is nonlinear in the supplied direction.
+
+        Args:
+            *args: Inputs at the center of the averaging interval.
+            tangents: Directions in storage coordinates, one per active input.
+            radius: Positive half width in units of the direction multiplier.
+            **kwargs: Additional arguments of the primal operation.
+
+        Returns:
+            Slope of the averaged output in native storage, with the same
+            structure as the primal output.
+
+        Raises:
+            ValueError: If the radius or directions are invalid.
+            UnsupportedQueryError: If manifold tangent coordinates are requested.
+            NumericalError: If an endpoint evaluation fails.
+        """
+        if not tangents or not isfinite(radius) or radius <= 0:
+            raise ValueError("Specify a direction and a finite positive radius")
+        if self.coordinates != "storage":
+            raise UnsupportedQueryError("Averaging requires storage coordinates")
+        left, _ = self._bind_inputs(args, kwargs, tangents, -radius)
+        right, _ = self._bind_inputs(args, kwargs, tangents, radius)
+
+        def slope(lower: Any, upper: Any) -> Any:
+            """Apply the endpoint formula to native result leaves.
+
+            Args:
+                lower: Value at the negative offset.
+                upper: Value at the positive offset.
+
+            Returns:
+                Derivative with the same output structure.
+            """
+            if isinstance(lower, storage.Data):
+                return type(lower)(
+                    lower.runtime,
+                    {
+                        key: slope(value, upper._leaves[key])
+                        for key, value in lower._leaves.items()
+                    },
+                )
+            if isinstance(lower, dict):
+                return {key: slope(value, upper[key]) for key, value in lower.items()}
+            if is_dataclass(lower):
+                return type(lower)(
+                    **{
+                        f.name: slope(getattr(lower, f.name), getattr(upper, f.name))
+                        for f in fields(lower)
+                    }
+                )
+            if isinstance(lower, tuple):
+                items = tuple(slope(a, b) for a, b in zip(lower, upper, strict=True))
+                return items if type(lower) is tuple else type(lower)(*items)
+            return self.runtime._ops.products.interval_slope(lower, upper, radius)
+
+        return slope(self.operation(**left), self.operation(**right))
+
+    def _linearize(
+        self,
+        args: tuple,
+        kwargs: dict,
+        tangents: Mapping[str, Any] | None,
+        offset: float,
+    ) -> tuple[Any, Linearization]:
+        """Bind the selected leaves and record at the requested inputs.
+
+        Args:
+            args: Positional operands.
+            kwargs: Named operands.
+            tangents: Optional directions for branch selection.
+            offset: Signed scale for the directions.
+
+        Returns:
+            Primal value and a recording at the same point.
+        """
+        values, active = self._bind_inputs(args, kwargs, tangents, offset)
+        value, record = self._record(values, active)
+        record._runtime = self.runtime
+        if self.runtime.backend == "warp":
+            self.runtime._recordings.add(record)
+        return value, record
+
+    def _bind_inputs(
+        self,
+        args: tuple,
+        kwargs: dict,
+        tangents: Mapping[str, Any] | None,
+        offset: float,
+    ) -> tuple[dict, dict]:
+        """Validate the selected leaves and optionally shift the input point.
+
+        Args:
+            args: Positional operands.
+            kwargs: Named operands.
+            tangents: Optional directions for branch selection.
+            offset: Signed scale for the directions.
+
+        Returns:
+            All primal inputs and the active subset at the requested point.
+        """
         self.runtime._check_live()
         values = signature(self.operation).bind(*args, **kwargs).arguments
         if any(k in values for k in ("status", "errors", "workspace", "out")):
@@ -297,11 +438,21 @@ class DifferentiableQuery:
             if not names <= active.keys():
                 raise ValueError("Requested derivative input missing")
             active = {k: v for k, v in active.items() if k in names}
-        value, record = self._record(values, active)
-        record._runtime = self.runtime
-        if self.runtime.backend == "warp":
-            self.runtime._recordings.add(record)
-        return value, record
+        if tangents is not None:
+            selected, pack, unpack = inputs(self, active)
+            directions = pack(tangents)
+            active = unpack(
+                tuple(
+                    self.runtime._ops.products.add_offset(x, dx, offset)
+                    if name in tangents
+                    else x
+                    for ((name, _), x), dx in zip(
+                        selected.items(), directions, strict=True
+                    )
+                )
+            )
+            values.update(active)
+        return values, active
 
     def _record(
         self, values: dict[str, Any], active: dict[str, Any]

@@ -1,9 +1,10 @@
-"""Bilateral conditions outside the primary kinematic tree."""
+"""Frame closures and constraints on generalized and transmission coordinates."""
 
 from dataclasses import dataclass, field
 from math import isfinite
 from typing import Literal
 
+from .actuation.actuators import ActuatorSpec
 from .frames import Frame
 from .specs import Coordinate
 
@@ -47,23 +48,60 @@ class Closure:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class CoordinateConstraint:
-    """Constrain a scalar joint motion or strain coefficient to equal a target.
+    """Prescribe or bound one scalar motion or strain coefficient.
 
     Args:
         name: Unique label within the mechanism.
         coordinate: Joint member or strain selector.
         target: Constant value in the coordinate's physical units.
-        relation: Use ``"equal"`` to enforce coordinate = target.
+        relation: Equality, lower bound or upper bound.
     """
 
     name: str
     coordinate: Coordinate
     target: float
-    relation: Literal["equal"] = field(kw_only=True)
+    relation: Literal["equal", "lower", "upper"] = field(kw_only=True)
 
     def __post_init__(self) -> None:
         """Validate the selector and target before binding."""
-        if self.relation != "equal":
-            raise ValueError("Expected an equality constraint")
+        if self.relation not in ("equal", "lower", "upper"):
+            raise ValueError("Invalid constraint relation")
         if not isinstance(self.coordinate, Coordinate) or not isfinite(self.target):
             raise ValueError("Expected a scalar coordinate and finite target")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class TransmissionCoordinateConstraint:
+    """Prescribe or bound one transmission coordinate against a constant target.
+
+    The residual is affine in the selected channel value. The value itself
+    can depend nonlinearly on configuration, as with a routed tendon.
+
+    Args:
+        name: Unique label.
+        actuator: Owner of the transmission.
+        target: Constant in the channel’s units. A tendon uses negative length.
+        channel: Local index in the actuator's effort order.
+        relation: Equality, lower bound or upper bound.
+    """
+
+    name: str
+    actuator: ActuatorSpec
+    target: float
+    channel: int = 0
+    relation: Literal["equal", "lower", "upper"] = field(kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Check the channel and target declaration."""
+        if self.relation not in ("equal", "lower", "upper") or not isfinite(
+            self.target
+        ):
+            raise ValueError("Invalid transmission target")
+        if (
+            not isinstance(self.channel, int)
+            or not 0 <= self.channel < self.actuator.num_efforts
+        ):
+            raise ValueError("Invalid effort channel")
+
+
+Constraint = CoordinateConstraint | TransmissionCoordinateConstraint

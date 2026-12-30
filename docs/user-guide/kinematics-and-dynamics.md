@@ -427,8 +427,9 @@ assert terms[chain].inertia_matrix.shape == (2, 2, 2)
 For a constrained model, use `runtime.forward_dynamics(params, state, control)`
 for acceleration alone. If you also need reactions, a single call to
 `result = runtime.constraint_dynamics(params, state, control)` returns both
-`result.acceleration` and `result.reactions`. Bind a separate runtime for
-each constrained model.
+`result.acceleration` and `result.reactions`. For heterogeneous Warp worlds,
+`constraint_equations` and `constraint_dynamics` return a mapping keyed by
+model. Select `result[model]` to inspect that model's reactions.
 
 A positive `result.num_dependent_rows` means some equations repeat restrictions
 already imposed by other rows.

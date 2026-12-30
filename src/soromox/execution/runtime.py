@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from math import isfinite
 from threading import local
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
@@ -12,9 +13,11 @@ import numpy as np
 
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
-from .constraints import ConstrainedDynamics
+from .constraints import ConstrainedDynamics, collect_constraint_owners
+from .constraints import projection_tolerance as resolve_projection_tolerance
 from .derivatives import DifferentiableQuery
 from .integration import IntegrationMethod, Integrator
+from .integration.projection import ConstrainedIntegrator
 from .integration.protocols import SolverT
 from .model_replacement import ModelReplacementResult
 from .queries import ErrorPolicy, Query, UnsupportedQueryError
@@ -78,9 +81,10 @@ class ModelRuntime(ConstrainedDynamics):
         self.max_concurrent_loads = max_concurrent_loads
         self._forward_dynamics_solver = forward_dynamics_solver
         self.dtype = dtype
-        self.has_constraints = any(
-            m.spec.closures or m.spec.constraints for m in self.groups
-        )
+        self.constraint_owners = {
+            model: collect_constraint_owners(model) for model in self.groups
+        }
+        self.has_constraints = any(self.constraint_owners.values())
         self.backend = backend
         self._ops = backends.load_backend(backend)
         self.device = self._ops.select_device(device, dtype)
@@ -1289,12 +1293,22 @@ class ModelRuntime(ConstrainedDynamics):
             params, state, control, external_force=external_force, errors=errors
         )
 
-    def integrator(self, method: IntegrationMethod[SolverT], *, dt: float) -> SolverT:
+    def integrator(
+        self,
+        method: IntegrationMethod[SolverT],
+        *,
+        dt: float,
+        projection_max_iterations: int = 8,
+        projection_tolerance: float | None = None,
+    ) -> SolverT:
         """Bind a time integration method.
 
         Args:
             method: Numerical specification implementing the binding protocol.
             dt: Fixed step duration or first adaptive trial in seconds.
+            projection_max_iterations: Position correction budget per projection.
+            projection_tolerance: Absolute position tolerance in each row's units.
+                Defaults to the same precision dependent value as project_state.
 
         Returns:
             Integrator with step, rollout and resume operations.
@@ -1309,7 +1323,20 @@ class ModelRuntime(ConstrainedDynamics):
             raise ValueError("dt must be positive and finite")
         if not isinstance(method, IntegrationMethod) or not callable(method.bind):
             raise UnsupportedQueryError(f"Unsupported integration method {method!r}")
+        resolve_projection_tolerance(
+            self.dtype, projection_max_iterations, projection_tolerance
+        )
         solver = method.bind(self, dt=dt)
+        if projection_max_iterations != 8 or projection_tolerance is not None:
+            if not isinstance(solver, ConstrainedIntegrator):
+                raise UnsupportedQueryError(
+                    "This integrator does not support projection settings"
+                )
+            solver = replace(
+                solver,
+                projection_max_iterations=projection_max_iterations,
+                projection_tolerance=projection_tolerance,
+            )
         if not isinstance(solver, Integrator) or not all(
             callable(operation)
             for operation in (solver.step, solver.rollout, solver.resume)

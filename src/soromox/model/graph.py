@@ -11,7 +11,12 @@ from ._validation import _as_vector
 from .actuation.actuators import ActuatorSpec
 from .actuation.passive import PassiveElement
 from .actuation.validation import validate_loads
-from .constraints import Closure, CoordinateConstraint
+from .constraints import (
+    Closure,
+    Constraint,
+    CoordinateConstraint,
+    TransmissionCoordinateConstraint,
+)
 from .frames import Frame, FrameBinding, Vector3
 from .model import Model
 from .spatial_discretization import GVS
@@ -87,7 +92,7 @@ class ModelSpec:
     """Incoming joint of the root, including its world and body mounts."""
     connections: tuple[Connection, ...] = ()
     """Primary edges in declaration order."""
-    constraints: tuple[CoordinateConstraint, ...] = ()
+    constraints: tuple[Constraint, ...] = ()
     """Prescribed joint and strain coordinates."""
     closures: tuple[Closure, ...] = ()
     """Loop constraints outside the primary tree."""
@@ -110,7 +115,7 @@ class ModelSpec:
         for key, cls in (
             ("connections", Connection),
             ("closures", Closure),
-            ("constraints", CoordinateConstraint),
+            ("constraints", Constraint),
             ("inertias", InertiaSpec),
             ("actuators", ActuatorSpec),
             ("passive_elements", PassiveElement),
@@ -155,7 +160,15 @@ class ModelSpec:
         if len(set(names)) != len(names) or not all(names):
             raise ValueError("Constraint names must be nonempty and unique")
         for row in self.constraints:
-            if row.coordinate.owner not in owners:
+            if (
+                isinstance(row, TransmissionCoordinateConstraint)
+                and row.actuator not in self.actuators
+            ):
+                raise ValueError("Transmission is outside the mechanism")
+            if (
+                isinstance(row, CoordinateConstraint)
+                and row.coordinate.owner not in owners
+            ):
                 raise ValueError("Constraint coordinate belongs to another mechanism")
         for closure in self.closures:
             for frame in (closure.first, closure.second):
@@ -265,7 +278,7 @@ class ModelSpec:
         """
         return replace(self, passive_elements=elements)
 
-    def with_constraints(self, *constraints: CoordinateConstraint) -> ModelSpec:
+    def with_constraints(self, *constraints: Constraint) -> ModelSpec:
         """Append scalar conditions in declaration order.
 
         Args:

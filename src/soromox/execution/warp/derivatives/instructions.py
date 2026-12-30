@@ -27,6 +27,7 @@ class _DerivativeInstructions:
         targets: Slot indices for the output scalars.
         boundaries: Implicit solve sites between scalar instruction ranges.
         samples: Optional per-world material samples.
+        invalid_slot: Switch diagnostic expression, or None on smooth paths.
         input_width: Number of primal scalars packed per world.
     """
 
@@ -40,6 +41,8 @@ class _DerivativeInstructions:
     """Solve boundaries in chronological order, with compact slot indices."""
     samples: tuple[wp.array, ...]
     """Device sample grids in graph input order."""
+    invalid_slot: int | None
+    """Recorded discontinuity check for active constraints."""
     input_width: int
     """Packed row width including inactive primal inputs."""
 
@@ -49,6 +52,7 @@ def _build_instructions(
     values: dict[str, Any],
     selected: tuple[tuple[str, tuple | None], ...],
     stages: list[ForwardDynamicsStage],
+    num_activation_times: int,
 ) -> _DerivativeInstructions:
     """Resolve scalar dependencies once for the requested input and output layout.
 
@@ -57,6 +61,7 @@ def _build_instructions(
         values: Primal containers supplying shapes and static choices.
         selected: Active field keys in tangent order.
         stages: Primal accelerations and factors for this operation.
+        num_activation_times: Number of impulse updates needed for this recording.
 
     Returns:
         Instructions independent of primal values and buffer addresses.
@@ -74,7 +79,7 @@ def _build_instructions(
         else:
             args[name] = x
     boundaries = []
-    result = record(graph, binding, args, stages, boundaries)
+    result = record(graph, binding, args, stages, boundaries, num_activation_times)
     if len(boundaries) != len(stages):
         raise RuntimeError("Integration and derivative stages disagree")
     sources = [
@@ -82,6 +87,13 @@ def _build_instructions(
     ]
     targets = [graph.scalar(a).index for x in result for a in np.ravel(x)]
     roots = [slot for pair in boundaries for indices in pair for slot in indices]
+    invalid = (
+        graph.scalar(graph.invalid_derivative).index
+        if graph.invalid_derivative != 0.0
+        else None
+    )
+    if invalid is not None:
+        roots.append(invalid)
     rows, slots = graph.compact(sources + targets + roots)
     device = binding.runtime.device
     return _DerivativeInstructions(
@@ -98,6 +110,7 @@ def _build_instructions(
         tuple(
             binding.runtime._ops.array(binding.runtime, grid) for grid in graph.samples
         ),
+        None if invalid is None else slots[invalid],
         graph.input_width,
     )
 
@@ -127,7 +140,7 @@ class _DerivativeInstructionCache(local):
         Args:
             binding: Local query with one mechanical layout.
             values: Primal argument containers.
-            key: Local field order, shapes, derivative selection and stream.
+            key: Local field order, shapes, derivative selection, event count and stream.
             stages: Captured solve stages for this evaluation.
 
         Returns:
@@ -148,7 +161,7 @@ class _DerivativeInstructionCache(local):
             """
             return None if x is None else (indices[id(x[1])], x[2])
 
-        signature, shapes, selected, stream = key
+        signature, shapes, selected, num_activation_times, stream = key
         fields = tuple(
             (
                 name,
@@ -161,7 +174,12 @@ class _DerivativeInstructionCache(local):
         method = None
         if binding.name == "step":
             owner = binding.operation.__self__
-            method = owner.operator, owner.dt
+            method = (
+                owner.operator,
+                owner.dt,
+                owner.projection_max_iterations,
+                owner.projection_tolerance,
+            )
         identity = (
             layout_signature(model),
             run.num_worlds,
@@ -173,6 +191,7 @@ class _DerivativeInstructionCache(local):
             binding.derivative_mode,
             binding.modes,
             method,
+            num_activation_times,
             fields,
             shapes,
             tuple((name, field_id(x)) for name, x in selected),
@@ -182,12 +201,16 @@ class _DerivativeInstructionCache(local):
             hash(identity)
         except TypeError:
             # Custom methods may lack an immutable key. Keep query-local reuse.
-            return _build_instructions(binding, values, selected, stages)
+            return _build_instructions(
+                binding, values, selected, stages, num_activation_times
+            )
         if identity in self.entries:
             self.entries.move_to_end(identity)
             self.hits += 1
             return self.entries[identity]
-        result = _build_instructions(binding, values, selected, stages)
+        result = _build_instructions(
+            binding, values, selected, stages, num_activation_times
+        )
         self.misses += 1
         self.entries[identity] = result
         if len(self.entries) > 32:

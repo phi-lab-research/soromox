@@ -17,7 +17,7 @@ from ....mechanics.strain import strain_map
 from ....queries import UnsupportedQueryError
 from ....runtime import ModelRuntime
 from ...actuation.expressions import eval_actuation
-from ...constraints.expressions import constrained_acceleration
+from ...constraints.expressions import constrained_acceleration, project_trial_state
 from ...integration import expressions as integration
 from ...math.expressions import ExpressionGraph, linear_algebra
 from ...math.expressions.graph import Scalar
@@ -34,6 +34,7 @@ def eval_query(
     values: dict[str, Any],
     *,
     integrator: FixedStepIntegrator | None = None,
+    num_activation_times: int = 0,
     implicit_solve: Callable[
         [layout.DynamicsLayout, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
         np.ndarray,
@@ -48,6 +49,7 @@ def eval_query(
         name: Mechanical query or coupled step.
         values: Symbolic inputs and static query options.
         integrator: Proposal operator and time increment for a step.
+        num_activation_times: Maximum number of distinct activation times in any world.
         implicit_solve: Supply the solved acceleration at each trial state.
             By default build the selected forward solve explicitly.
 
@@ -246,6 +248,47 @@ def eval_query(
     if integrator is None:
         raise ValueError("A step requires a fixed step integrator")
 
+    def inertia_response(
+        configuration: np.ndarray, velocity: np.ndarray, row: np.ndarray
+    ) -> np.ndarray:
+        """Apply physical inertia for velocity projection.
+
+        Args:
+            configuration: Retracted configuration.
+            velocity: Current tangent velocity.
+            row: Constraint load.
+
+        Returns:
+            Velocity response.
+        """
+        if runtime.forward_dynamics_solver == "recursive":
+            return record_recursive_dynamics(
+                graph,
+                dynamics_layout,
+                packed,
+                configuration,
+                velocity,
+                np.zeros_like(velocity),
+                inertia_only=True,
+                effort=row,
+            )
+        inertia = assembly.assemble(
+            graph, dynamics_layout, packed, configuration, velocity
+        )[0]
+        return linear_algebra.record_linear_solve(inertia, row)
+
+    initial_state = (time, q, v, z)
+    if runtime.has_constraints:
+        initial_state = project_trial_state(
+            runtime,
+            graph,
+            params,
+            initial_state,
+            inertia_response,
+            max_iterations=integrator.projection_max_iterations,
+            tolerance=integrator.projection_tolerance,
+        )
+
     def rates(current: tuple[np.ndarray, ...], index: int) -> tuple[np.ndarray, ...]:
         """Build the coupled rates for one symbolic state.
 
@@ -256,12 +299,37 @@ def eval_query(
         Returns:
             Configuration, velocity and actuator rates.
         """
+        if runtime.has_constraints and current is not initial_state:
+            current = project_trial_state(
+                runtime,
+                graph,
+                params,
+                current,
+                inertia_response,
+                max_iterations=integrator.projection_max_iterations,
+                tolerance=integrator.projection_tolerance,
+            )
         return rhs(*current[1:])
 
-    return integrator.operator.propose(
-        (time, q, v, z),
+    candidate = integrator.operator.propose(
+        initial_state,
         integrator.dt,
         rates=rates,
         updates=integration,
         trial=lambda index: None,
+    )
+    return (
+        project_trial_state(
+            runtime,
+            graph,
+            params,
+            candidate,
+            inertia_response,
+            initial_state,
+            max_iterations=integrator.projection_max_iterations,
+            tolerance=integrator.projection_tolerance,
+            num_activation_times=num_activation_times,
+        )
+        if runtime.has_constraints
+        else candidate
     )
