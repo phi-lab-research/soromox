@@ -416,11 +416,13 @@ def test_projection_derivatives_are_independent_across_worlds() -> None:
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
-def test_inertia_response_products(solver: str) -> None:
+@pytest.mark.parametrize("solve_extra", [None, False, True])
+def test_inertia_response_products(solver: str, solve_extra: bool | None) -> None:
     """Compare mixed products for load columns against an independent dense solve.
 
     Args:
         solver: Mechanical factorization used to solve the load rows.
+        solve_extra: Whether additional responses are needed, or None for unconditional execution.
     """
     with jax.enable_x64(True):
         model = compliant_arm().build()
@@ -446,6 +448,8 @@ def test_inertia_response_products(solver: str) -> None:
             rhs = loads.at[:, 0].add(
                 -terms.gravity_force - terms.coriolis_force - terms.passive_force
             )
+            if solve_extra is False:
+                rhs = rhs.at[:, 1:].set(0.0)
             return jnp.linalg.solve(terms.inertia_matrix, rhs.swapaxes(1, 2))
 
         def evaluate(q: jax.Array, loads: jax.Array) -> jax.Array:
@@ -460,7 +464,10 @@ def test_inertia_response_products(solver: str) -> None:
             """
             state = runtime.state(params, q=q)
             return runtime.query("forward_dynamics").evaluate(
-                params, state, generalized_input=loads
+                params,
+                state,
+                generalized_input=loads,
+                solve_extra=None if solve_extra is None else jnp.asarray(solve_extra),
             )[0]
 
         direction = (q * 0.5, jnp.cos(loads))

@@ -49,6 +49,7 @@ def _evaluate_world(
     dt: float,
     impedance_decomposition: CoordinateImpedanceDecomposition | None,
     include_pose: bool = False,
+    solve_extra: Array | None = None,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
@@ -65,6 +66,7 @@ def _evaluate_world(
         dt: Implicit interval in seconds or zero for ordinary queries.
         impedance_decomposition: Coupled coordinate loads, if present.
         include_pose: Retain the primal transform when computing a constraint Jacobian.
+        solve_extra: Optional scalar predicate for additional load columns.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -114,6 +116,7 @@ def _evaluate_world(
                 q,
                 v,
                 name=query_name,
+                solve_extra=solve_extra,
                 generalized_input=generalized_operand,
                 reference_abscissas=reference_abscissas,
                 dt=dt,
@@ -144,7 +147,9 @@ def _evaluate_world(
             code = jnp.where(singular, int(StatusCode.SINGULAR), 0)
         elif query_name == "forward_dynamics":
             valid &= jnp.isfinite(generalized_operand).all()
-            result, singular = eval_forward_dynamics(terms, generalized_operand)
+            result, singular = eval_forward_dynamics(
+                terms, generalized_operand, solve_extra
+            )
             code = jnp.where(singular, int(StatusCode.SINGULAR), 0)
         else:
             raise UnsupportedQueryError(f"Unknown mechanical query: {query_name}")
@@ -197,6 +202,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         out: object | None = None,
         status: Status | None = None,
         include_pose: bool = False,
+        solve_extra: Array | None = None,
         inertia_only: bool = False,
     ) -> tuple[_Result, Status]:
         """Validate operands and map the query across homogeneous worlds.
@@ -210,8 +216,9 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             workspace: Must be None on JAX.
             out: Must be None on JAX.
             status: Must be None on JAX.
-            inertia_only: Solve physical load rows without evaluating a free acceleration.
             include_pose: Return the primal transform with the frame Jacobian.
+            solve_extra: Optional scalar predicate for additional load columns.
+            inertia_only: Solve physical load rows without evaluating a free acceleration.
 
         Returns:
             Query arrays, paired frame data or dynamics terms and diagnostics in world order.
@@ -337,6 +344,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 dt,
                 impedance_decomposition,
                 include_pose,
+                solve_extra,
             )
 
         result, code = map_worlds(

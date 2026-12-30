@@ -2,7 +2,6 @@
 
 from typing import Any
 
-import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -154,28 +153,13 @@ def _response(
         else jnp.broadcast_to(force, state.v.shape)
     )
 
-    def combined() -> tuple[Array, Array, Status]:
-        """Solve free and constraint loads together.
-
-        Returns:
-            Free acceleration, response columns and diagnostics.
-        """
-        loads = jnp.concatenate((load[:, None], jacobian), axis=1)
-        values, status = query.evaluate(
-            params, state, generalized_input=loads, **options
-        )
-        return values[:, :, 0], values[:, :, 1:], status
-
-    if unilateral_gaps is None or not guard_response(state, jacobian):
-        return combined()
-
-    def free_only() -> tuple[Array, Array, Status]:
-        """Skip responses when all bounds are separated.
-
-        Returns:
-            Free acceleration, unused zero columns and diagnostics.
-        """
-        free, status = query.evaluate(params, state, generalized_input=load, **options)
-        return free, jnp.zeros_like(jacobian.swapaxes(1, 2)), status
-
-    return jax.lax.cond(separated(unilateral_gaps), free_only, combined)
+    # Only substitution depends on separation. Keep assembly and elimination
+    # outside the conditional, including under differentiation.
+    solve_extra = None
+    if unilateral_gaps is not None and guard_response(state, jacobian):
+        solve_extra = ~separated(unilateral_gaps)
+    loads = jnp.concatenate((load[:, None], jacobian), axis=1)
+    values, status = query.evaluate(
+        params, state, generalized_input=loads, solve_extra=solve_extra, **options
+    )
+    return values[:, :, 0], values[:, :, 1:], status

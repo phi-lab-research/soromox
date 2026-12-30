@@ -226,20 +226,24 @@ def eval_increment(
                 col = Vec6d()
                 if j < count:
                     col[shift + j] = wp.float64(1.0)
-                    base_speed[shift + j] = packed_params[
-                        local_world_id, offset + num_dofs + j
-                    ]
+                    if compute_bias_acceleration:
+                        base_speed[shift + j] = packed_params[
+                            local_world_id, offset + num_dofs + j
+                        ]
                 motion_workspace.motion_columns[local_world_id, node, j] = transport(
                     base, point_column(col, -position)
                 )
-            root_motion.velocity = transport(base, point_column(base_speed, -position))
-            root_motion.bias_acceleration = transport(
-                base,
-                spatial_vector(
-                    wp.vec3d(),
-                    -wp.cross(angular_part(base_speed), linear_part(base_speed)),
-                ),
-            )
+            if compute_bias_acceleration:
+                root_motion.velocity = transport(
+                    base, point_column(base_speed, -position)
+                )
+                root_motion.bias_acceleration = transport(
+                    base,
+                    spatial_vector(
+                        wp.vec3d(),
+                        -wp.cross(angular_part(base_speed), linear_part(base_speed)),
+                    ),
+                )
         motion_workspace.poses[local_world_id, node] = root_motion
         return valid
     if kind == traversal.FIXED:

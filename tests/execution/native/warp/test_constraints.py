@@ -15,6 +15,7 @@ from soromox.execution.warp.constraints.independent_blocks import (
     identify_independent_blocks,
 )
 from soromox.execution.warp.mechanics.frame_response import frame_response
+from soromox.execution.warp.mechanics.workspace import allocate_workspace
 from tests.cases.mechanisms import (
     compliant_arm,
     filtered_flexor,
@@ -881,3 +882,20 @@ def test_projected_frame_reuse(device: str, solver: str) -> None:
         actual = history.continuation.state
         np.testing.assert_allclose(actual.q.numpy(), reference.q.numpy(), atol=1e-10)
         np.testing.assert_allclose(actual.v.numpy(), reference.v.numpy(), atol=1e-9)
+
+
+def test_foreign_workspace(device: str) -> None:
+    """Reject incompatible storage before looking up a constrained model.
+
+    Args:
+        device: CPU or CUDA test device.
+    """
+    other = floating_pin().prepare(backend="warp", device=device)
+    runtime = floating_pin().prepare(backend="warp", device=device)
+    params = runtime.parameters()
+    with pytest.raises(ValueError, match="Workspace does not match the query"):
+        runtime.forward_dynamics(
+            params,
+            runtime.state(params),
+            workspace=allocate_workspace(other, "forward_dynamics"),
+        )

@@ -8,13 +8,14 @@ from ..math.linear_algebra import cholesky_solve, implicit_solve, solve_policy
 
 
 def eval_forward_dynamics(
-    terms: DynamicsTerms[Array], tau: Array
+    terms: DynamicsTerms[Array], tau: Array, solve_extra: Array | None = None
 ) -> tuple[Array, Array]:
     """Solve for generalized acceleration using a Cholesky factorization.
 
     Args:
         terms: Inertia and compensation forces in generalized coordinates.
         tau: Applied effort, optionally followed by extra load rows.
+        solve_extra: Optional scalar predicate for additional load columns.
 
     Returns:
         Acceleration, optional response columns and a singularity flag.
@@ -24,20 +25,23 @@ def eval_forward_dynamics(
     rhs = effort - terms.coriolis_force - terms.gravity_force - terms.passive_force
     if tau.ndim == 2:
         rhs = jnp.concatenate((rhs[:, None], tau[1:].T), axis=1)
-    return solve_inertia(terms.inertia_matrix, rhs)
+    return solve_inertia(terms.inertia_matrix, rhs, solve_extra)
 
 
-def solve_inertia(matrix: Array, rhs: Array) -> tuple[Array, Array]:
+def solve_inertia(
+    matrix: Array, rhs: Array, solve_extra: Array | None = None
+) -> tuple[Array, Array]:
     """Factor physical or effective inertia once for all requested loads.
 
     Args:
         matrix: Symmetric inertia in velocity coordinates.
         rhs: One net effort or a matrix of load columns.
+        solve_extra: Optional scalar predicate for additional load columns.
 
     Returns:
         Solution and the singularity flag for this world.
     """
     if solve_policy.get() == "mixed":
-        result = implicit_solve(matrix, rhs)
+        result = implicit_solve(matrix, rhs, solve_extra)
         return result, ~jnp.isfinite(result).all()
-    return cholesky_solve(matrix, rhs)
+    return cholesky_solve(matrix, rhs, solve_extra)

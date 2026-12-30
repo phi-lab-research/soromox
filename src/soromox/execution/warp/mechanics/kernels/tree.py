@@ -92,6 +92,7 @@ def compose_branches_cuda_kernel(
     nodes: wp.array[int],
     ranges: wp.array[int],
     first_branch: int,
+    compute_bias_acceleration: bool,
 ) -> None:
     """Advance each independent branch from its already composed parent.
 
@@ -102,6 +103,7 @@ def compose_branches_cuda_kernel(
         nodes: Motion indices in branch order.
         ranges: Half-open offsets for each branch.
         first_branch: First branch in the current level.
+        compute_bias_acceleration: Propagate velocity and convective acceleration.
 
     Returns:
         None. Store world motions and block-local columns for the next level.
@@ -114,7 +116,9 @@ def compose_branches_cuda_kernel(
             continue
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         base = motion_workspace.poses[world, parent]
-        compose_cuda_node_pose(motion_workspace, world, node, base)
+        compose_cuda_node_pose(
+            motion_workspace, world, node, base, compute_bias_acceleration
+        )
         start, stop = active_columns(motion_workspace, node)
         for j in range(motion_workspace.motion_columns.shape[2]):
             column = Vec6d()

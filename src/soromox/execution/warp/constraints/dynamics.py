@@ -45,6 +45,7 @@ def _solve_acceleration(
     out: wp.array | None = None,
     speed: wp.array | None = None,
     fixed_rows: bool = False,
+    batch: submit.WorldBatch | None = None,
 ) -> ConstraintResult:
     """Solve a batched response problem and record inconsistent rows.
 
@@ -61,6 +62,7 @@ def _solve_acceleration(
         out: Optional caller storage.
         speed: Relative speeds at the current configuration.
         fixed_rows: Hold the selected reactions fixed during differentiation.
+        batch: Optional CPU operations completed with the row solve.
 
     Returns:
         Correction result with forces and rank.
@@ -82,6 +84,7 @@ def _solve_acceleration(
         regularization,
         out,
         speed,
+        batch=batch,
     )
     status.record(codes, OPERATION_IDS["constraint_dynamics"])
     return ConstraintResult(
@@ -135,7 +138,13 @@ def _solve_dynamics(
     Returns:
         Constrained acceleration diagnostics, physical equations and response columns.
     """
-    block = evaluate_equations(params, state, owners)
+    # Only bilateral rows can be submitted without first testing the gaps.
+    batch = (
+        submit.WorldBatch(state.runtime)
+        if state.runtime._cpu_pool is not None and not any(map(is_unilateral, owners))
+        else None
+    )
+    block = evaluate_equations(params, state, owners, batch=batch)
     initial_response = options.pop("initial_response", None)
     retain_physical = (
         initial_response is not None and options.get("implicit_integrator") is None
@@ -146,7 +155,7 @@ def _solve_dynamics(
         else None
     )
     free, response, status = _response(
-        params, state, block.jacobian, unilateral_gaps=gaps, **options
+        params, state, block.jacobian, unilateral_gaps=gaps, batch=batch, **options
     )
     if initial_response is not None:
         initial_response.equations = block
@@ -164,6 +173,7 @@ def _solve_dynamics(
             status,
             options.get("out"),
             block.velocity_error,
+            batch=batch,
         ),
         status,
         block,

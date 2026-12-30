@@ -222,6 +222,7 @@ def _launch_cuda_tree_stages(
                 recursive_stages.motion.nodes,
                 recursive_stages.motion.ranges,
                 first_branch,
+                not group.dynamics_workspace.inertia_only,
             ],
             device=device,
             block_dim=32,

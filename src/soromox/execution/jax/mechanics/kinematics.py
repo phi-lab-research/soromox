@@ -93,6 +93,7 @@ def eval_node_motion(
     packed_params: Array,
     q: Array,
     reference_abscissas: Array,
+    targets: np.ndarray | None = None,
 ) -> tuple[Array, Array]:
     """Compose relative increments in parent order.
 
@@ -101,20 +102,22 @@ def eval_node_motion(
         packed_params: Physical fields in one world.
         q: One configuration.
         reference_abscissas: Endpoints for the world.
+        targets: Optional node indices in requested order.
 
     Returns:
-        Homogeneous poses in traversal order and a scalar validity flag.
+        Homogeneous poses in traversal or target order and a scalar validity flag.
     """
     increments, valid = eval_relative_motion(
         motion_traversal, packed_params, q, reference_abscissas
     )
-    return compose_tree(motion_traversal, increments, jnp.matmul), valid
+    return compose_tree(motion_traversal, increments, jnp.matmul, targets), valid
 
 
 def compose_tree(
     motion_traversal: traversal.Traversal,
     local: Array,
     compose: Callable[[Array, Array], Array],
+    targets: np.ndarray | None = None,
 ) -> Array:
     """Compose internal frames in order and evaluate terminal samples together.
 
@@ -122,14 +125,15 @@ def compose_tree(
         motion_traversal: Static parent indices, with the world at node zero.
         local: Local pose or motion data at each node.
         compose: Combine the parent value with a child increment.
+        targets: Optional node indices in the order requested by a frame query.
 
     Returns:
-        World motion in traversal order, including every mass sample.
+        World motion in target order or full traversal order.
     """
     parents = motion_traversal.steps[:, traversal.PARENT].astype(np.int32)
     internal, indices = np.unique(parents, return_inverse=True)
     if len(internal) == 1:
-        return local
+        return local if targets is None else local[targets]
     incoming = indices[internal]
     if np.array_equal(incoming[1:], np.arange(len(internal) - 1)):
         # A serial scan needs neither a batch dimension nor a parent gather.
@@ -152,15 +156,47 @@ def compose_tree(
             # Compose two increments per loop to amortize scan overhead while
             # keeping the compiled loop body bounded for long chains.
             _, chain = jax.lax.scan(advance, local[1], local[2:], unroll=2)
-            return jnp.concatenate((local[:2], chain))
+            nodes = jnp.concatenate((local[:2], chain))
+            return nodes if targets is None else nodes[targets]
+        if (
+            targets is not None
+            and np.array_equal(parents[targets], internal[1:])
+            and not np.any(np.isin(targets, internal))
+        ):
+            # Each internal pose has one terminal sample. CPUs benefit from
+            # consuming the pose immediately. GPUs can batch all samples.
+            def sample(parent: Array, pair: tuple[Array, Array]) -> tuple[Array, Array]:
+                """Advance the chain and sample its side branch.
+
+                Args:
+                    parent: Previous chain pose.
+                    pair: Chain increment and relative sample.
+
+                Returns:
+                    Next chain pose and its terminal sample.
+                """
+                child = compose(parent, pair[0])
+                return child, compose(child, pair[1])
+
+            return jax.lax.platform_dependent(
+                local,
+                cpu=lambda steps: jax.lax.scan(
+                    sample, steps[0], (steps[internal[1:]], steps[targets]), unroll=4
+                )[1],
+                default=lambda steps: compose_tree(motion_traversal, steps, compose)[
+                    targets
+                ],
+            )
         _, chain = jax.lax.scan(advance, local[0], local[internal[1:]])
         nodes = jnp.concatenate((local[:1], chain))
     else:
         nodes = _compose_levels(incoming, internal, local, compose)
+    if targets is not None and not np.any(np.isin(targets, internal)):
+        return jax.vmap(compose)(nodes[indices[targets]], local[targets])
     leaves = np.setdiff1d(np.arange(len(parents)), internal)
     tips = jax.vmap(compose)(nodes[indices[leaves]], local[leaves])
     order = np.argsort(np.concatenate((internal, leaves)))
-    return jnp.concatenate((nodes, tips))[order]
+    return jnp.concatenate((nodes, tips))[order if targets is None else order[targets]]
 
 
 def _compose_levels(
@@ -238,10 +274,13 @@ def eval_frame_motion(
     Returns:
         Homogeneous poses in site order and a scalar validity flag.
     """
-    poses, valid = eval_node_motion(
-        motion_traversal, packed_params, q, reference_abscissas
+    return eval_node_motion(
+        motion_traversal,
+        packed_params,
+        q,
+        reference_abscissas,
+        np.asarray(motion_traversal.targets, dtype=np.int32),
     )
-    return poses[jnp.asarray(motion_traversal.targets)], valid
 
 
 def point_jacobians(poses: Array, derivatives: Array) -> Array:

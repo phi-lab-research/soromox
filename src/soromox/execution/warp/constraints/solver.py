@@ -407,13 +407,13 @@ def _response(
             if method
             else runtime_workspace(runtime, "forward_dynamics")
         )
-    group = options["workspace"].groups[model]
     if inertia_only:
         free, status = None, options["status"]
     else:
         free, status = runtime.query("forward_dynamics").evaluate(
             params, state, **options
         )
+    group = options["workspace"].groups[model]
     response = wp.empty_like(jacobian)
 
     def solve_rows() -> None:
