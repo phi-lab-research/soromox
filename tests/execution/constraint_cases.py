@@ -135,6 +135,29 @@ def check_constrained_steps(prepare: Callable, array: Callable, host: Callable) 
     )
     np.testing.assert_allclose(host(rest.v), 0.0, atol=1e-10)
     np.testing.assert_allclose(host(rest.q), 0.0, atol=1e-10)
+    # The second joint stops at 2 ms. Its sustained reaction accelerates
+    # the base by 1/16 rad/s² and brings it to its own stop before 10 ms.
+    drives = tuple(
+        sm.ActuatorSpec(
+            joint.name,
+            transmission=sm.JointTransmission(joint),
+            model=sm.DirectEffort(),
+        )
+        for joint in tree.joints
+    )
+    driven = prepare(
+        tree.with_constraints(first_stop, stop).with_actuators(*drives).build()
+    )
+    physical = driven.parameters()
+    initial = driven.state(
+        physical, q=array([[-7e-6, -2.2e-5]]), v=array([[0.0, 0.01]])
+    )
+    control = driven.control(spin=array([[0.004]]), index=array([[0.004]]))
+    rest = driven.integrator(smx.SemiImplicitEuler(), dt=0.01).step(
+        physical, initial, control
+    )
+    np.testing.assert_allclose(host(rest.q), 0.0, atol=1e-12)
+    np.testing.assert_allclose(host(rest.v), 0.0, atol=1e-12)
     # Opposing stops release one another. Each world hits at 0.2 and 0.6 ms,
     # in opposite orders. The second impulse acts for the last 0.4 ms.
     lower = sm.CoordinateConstraint(
@@ -515,36 +538,36 @@ def check_repeated_impacts(prepare: Callable, array: Callable, host: Callable) -
     control = runtime.control(
         spin=array([[-0.00768], [0.0]]), index=array([[-0.00048], [0.0]])
     )
-    solver = runtime.integrator(smx.SemiImplicitEuler(), dt=1.0)
+    solver = runtime.integrator(smx.SemiImplicitEuler(), dt=2.0)
     end, status = solver.step(params, initial, control, errors="return")
     status.raise_if_failed()
-    # The base stops at t1. Conservation of tool momentum gives its
-    # speed until t2. Stopping the tool releases the base at speed u.
+    # After the base hits the lower stop, its sustained reaction transfers
+    # the inward acceleration to the tool. The tool then releases the base.
     t1 = (np.sqrt(1 + 0.24 * 0.2) - 1) / 0.12
     speed = 1 - 0.12 * t1
-    t2 = t1 + (0.8 - 2 * t1) / speed
-    u = speed / 16 - 0.12 * (t2 - t1)
+    incident = np.sqrt(speed**2 - 0.24 * (0.8 - 2 * t1))
+    t2 = t1 + (speed - incident) / 0.12
+    u = incident / 16
     t3 = t2 + 2 * u / 0.12
-    assert 0 < t1 < t2 < t3 < 1
+    assert 0 < t1 < t2 < t3 < 2
+    left = 2 - t3
     np.testing.assert_allclose(
-        host(end.q), [[0, -u * (1 - t3)], [0.025, 0.0]], atol=1e-10
+        host(end.q), [[0, -u * left - 0.06 * left**2], [0.0875, 0.0]], atol=1e-10
     )
-    # Endpoint velocity projection transfers the remaining base impulse to the tool.
     np.testing.assert_allclose(
-        host(end.v), [[0, -u - 0.12 * (1 - t3)], [1 / 16, 0.0]], atol=1e-10
+        host(end.v), [[0, -u - 0.12 * left], [1 / 16, 0.0]], atol=1e-10
     )
+    du = 0.12 / (16 * incident)
+    dt3 = -1 / incident + 2 * du / 0.12
+    derivative = -du * left + (u + 0.12 * left) * dt3
     query = solver.query("step", wrt=("state",))
     direction = initial.tangent(q=array([[0.0, 1.0], [0.0, 0.0]]))
     value, linear = query.linearize(params, initial, control)
     with linear:
         tangent = linear.jvp(state=direction)
-        np.testing.assert_allclose(
-            host(tangent.q)[:, 1], [(u - 0.12 * (1 - t3)) / speed, 0], atol=1e-9
-        )
+        np.testing.assert_allclose(host(tangent.q)[:, 1], [derivative, 0], atol=1e-9)
         gradient = linear.vjp(value.tangent(q=array([[0.0, 1.0], [0.0, 0.0]])))
-        np.testing.assert_allclose(
-            host(gradient.state.q)[0, 1], (u - 0.12 * (1 - t3)) / speed, atol=1e-9
-        )
+        np.testing.assert_allclose(host(gradient.state.q)[0, 1], derivative, atol=1e-9)
 
 
 def check_projection_momentum(prepare: Callable, host: Callable) -> None:

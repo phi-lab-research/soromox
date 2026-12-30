@@ -37,6 +37,7 @@ Set `normal_speed` in m/s to translate the plane along its normal.
 Within a step, the solver estimates contact times by interpolating relative
 velocities. It solves simultaneous impacts together. Each impulse changes
 the remaining motion and can cause or prevent another impact. The solver
+recomputes the sustained reactions after each event and
 reuses the inertia and constraint directions from the start of the step.
 Reduce the step size when these change rapidly.
 

@@ -812,6 +812,8 @@ def resolve_impact(
             gap,
             speed,
             end_speed,
+            wp.empty_like(gap),
+            wp.empty(delta.shape, dtype=wp.float64, device=runtime.device),
             jac,
             response,
             sum(width(row) for row in owners if not is_unilateral(row)),

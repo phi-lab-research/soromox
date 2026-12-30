@@ -693,6 +693,7 @@ def resolve_impact(
                 Time increment, hit mask, crossing rows and grazing flags.
             """
             remaining, distance, rate = carry[:3]
+            change = carry[-1]
             distance = jnp.maximum(distance, 0)
             disc = rate**2 - 2 * change * distance
             root = jnp.sqrt(jnp.where(disc > 0, disc, 1))
@@ -731,25 +732,46 @@ def resolve_impact(
             Returns:
                 Updated per-world fields.
             """
-            remaining, distance, rate, motion, impulses, impacted, codes = carry
+            (
+                remaining,
+                distance,
+                rate,
+                motion,
+                impulses,
+                impacted,
+                codes,
+                previous,
+                acceleration,
+            ) = carry
             first, hit, crossing, grazing = arrival_time(carry)
-            incident = rate + first * change
+            incident = rate + first * acceleration
             updated = distance + first * (rate + incident) * 0.5
             eligible = unilateral & (updated <= tolerance) & hit
             # Solve directly for impulse multipliers in row space. Map back to
             # generalized velocities only once, after the last event.
+            identity = jnp.broadcast_to(
+                jnp.eye(matrix.shape[1], dtype=matrix.dtype), matrix.shape
+            )
+            mask = jnp.where(eligible, 0, 1).astype(distance.dtype)
             jump, _, _, check, _ = _enforce(
+                owners, mask, matrix, identity, jnp.where(eligible, incident, 0), 0.0
+            )
+            outgoing = incident + _product(matrix, jump)
+            left = remaining - first
+            # Recompute sustained reactions from the original interpolant.
+            # Replace the old reaction over the remaining interval so a later
+            # impulse can also release a previously binding stop.
+            resting = eligible & (outgoing <= tolerance) & (left > 0)
+            reaction, _, _, sustained, _ = _enforce(
                 owners,
-                jnp.where(eligible, 0, 1).astype(distance.dtype),
+                jnp.where(resting, 0, 1).astype(distance.dtype),
                 matrix,
-                jnp.broadcast_to(
-                    jnp.eye(matrix.shape[1], dtype=matrix.dtype), matrix.shape
-                ),
-                jnp.where(eligible, incident, 0),
+                identity,
+                jnp.where(resting, change, 0),
                 0.0,
             )
-            code = check.code
-            left = remaining - first
+            increment = (reaction - previous) * left
+            code = merge_status(check, sustained).code
             if diagnose:
                 tied = jnp.sum(eligible & crossing, axis=1) > 1
                 ambiguous = tied | (hit & (left <= tolerance * dt))[:, 0] | grazing
@@ -759,11 +781,13 @@ def resolve_impact(
             return (
                 jnp.where(code[:, None] != 0, 0, left),
                 updated,
-                incident + _product(matrix, jump),
-                motion + jump * left,
-                impulses + jump,
+                outgoing,
+                motion + (jump + 0.5 * increment) * left,
+                impulses + jump + increment,
                 jnp.where(hit, 1, impacted),
                 jnp.where(codes != 0, codes, code.astype(codes.dtype)),
+                reaction,
+                change + _product(matrix, reaction),
             )
 
         carry = (
@@ -774,6 +798,8 @@ def resolve_impact(
             jnp.zeros_like(gap),
             jnp.zeros_like(dt),
             jnp.zeros(gap.shape[0], dtype=gap.dtype),
+            jnp.zeros_like(gap),
+            change,
         )
         # A perfectly inelastic impact leaves zero normal velocity. With
         # constant relative acceleration only another impulse can cause a return.
@@ -783,7 +809,7 @@ def resolve_impact(
             final = jax.lax.while_loop(
                 lambda x: jnp.any(arrival_time(x)[1]), advance, carry
             )
-        motion, impulses, impacted, codes = final[3:]
+        motion, impulses, impacted, codes = final[3:7]
         if diagnose:
             codes = jnp.where((codes == 0) & arrival_time(final)[3], 5, codes)
         return motion, impulses, impacted, codes

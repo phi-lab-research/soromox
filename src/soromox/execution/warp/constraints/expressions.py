@@ -454,7 +454,9 @@ def _impact(
     start = jac @ v0 + drift
     end = end_jac @ v + drift
     columns = np.stack([response(q0, v0, row) for row in jac], axis=1)
-    change = (end - start) / dt
+    free_acceleration = (end - start) / dt
+    change = free_acceleration
+    previous = np.zeros(len(v), object)
     remaining = dt
     displacement = (v0 + v) * (0.5 * dt)
     impacted = 0.0
@@ -498,7 +500,15 @@ def _impact(
         graph.invalid_derivative += step(simultaneous - 1.0)
         jump = _correction(runtime, graph, jac, columns, residual, mask)
         start = speed + jac @ jump
-        displacement += jump * remaining
-        v = v + jump
+        for i in range(bilateral, len(gap)):
+            resting = (1.0 - mask[i]) * (1.0 - step(start[i] - tol)) * step(remaining)
+            mask[i] = 1.0 - resting
+            residual[i] = resting * free_acceleration[i]
+        sustained = _correction(runtime, graph, jac, columns, residual, mask)
+        increment = (sustained - previous) * remaining
+        displacement += (jump + 0.5 * increment) * remaining
+        v = v + jump + increment
+        change = free_acceleration + jac @ sustained
+        previous = sustained
     corrected = retract_configuration(q0, displacement, 1.0)
     return q + (corrected - q) * impacted, v

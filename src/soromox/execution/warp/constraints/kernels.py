@@ -762,6 +762,8 @@ def resolve_impacts_kernel(
     gap: wp.array2d[wp.float64],
     speed: wp.array2d[wp.float64],
     end_speed: wp.array2d[wp.float64],
+    free_acceleration: wp.array2d[wp.float64],
+    sustained_acceleration: wp.array2d[wp.float64],
     jac: wp.array3d[wp.float64],
     response: wp.array3d[wp.float64],
     bilateral: int,
@@ -791,6 +793,8 @@ def resolve_impacts_kernel(
         gap: Signed distances updated at each event.
         speed: Relative normal speeds updated after each impulse.
         end_speed: Endpoint speeds converted to relative accelerations.
+        free_acceleration: Interpolated row accelerations before new events.
+        sustained_acceleration: Previous reaction contribution in generalized coordinates.
         jac: Initial constraint directions.
         response: Inverse inertia applied to each row.
         bilateral: Number of permanent rows.
@@ -822,12 +826,14 @@ def resolve_impacts_kernel(
     impact_counts[w] = 0
     codes[w] = 0
     for k in range(dofs):
+        sustained_acceleration[w, k] = zero
         velocity[w, k] = trial_v[w, k]
         displacement[w, k] = type(trial_v[w, k])(zero)
     if dt <= zero:
         return
     for i in range(bilateral, rows):
         end_speed[w, i] = (end_speed[w, i] - speed[w, i]) / dt
+        free_acceleration[w, i] = end_speed[w, i]
     remaining = dt
     while remaining > zero:
         first = remaining
@@ -892,6 +898,52 @@ def resolve_impacts_kernel(
         for i in range(bilateral, rows):
             for k in range(dofs):
                 speed[w, i] += jac[w, i, k] * wp.float64(jump[w, k])
+        if remaining <= zero:
+            break
+        # Keep only binding stops after the impulse. Reuse the response and
+        # scratch for the acceleration solve, including bilateral reactions.
+        for i in range(bilateral, rows):
+            incident[w, i] = zero
+            if gap[w, i] <= tolerance and speed[w, i] <= tolerance:
+                incident[w, i] = free_acceleration[w, i]
+                mask[w, i] = zero
+            else:
+                mask[w, i] = wp.float64(1.0)
+        _solve_world(
+            w,
+            jac,
+            response,
+            zero_load,
+            incident,
+            mask,
+            mask,
+            bilateral,
+            active,
+            3,
+            zero,
+            tolerance,
+            tolerance,
+            system,
+            reaction,
+            force,
+            rank,
+            dependent,
+            codes,
+            jump,
+        )
+        if codes[w] != 0:
+            return
+        for k in range(dofs):
+            increment = (
+                wp.float64(jump[w, k]) - sustained_acceleration[w, k]
+            ) * remaining
+            sustained_acceleration[w, k] = wp.float64(jump[w, k])
+            velocity[w, k] += type(trial_v[w, k])(increment)
+            displacement[w, k] += type(trial_v[w, k])(half * increment * remaining)
+        for i in range(bilateral, rows):
+            end_speed[w, i] = free_acceleration[w, i]
+            for k in range(dofs):
+                end_speed[w, i] += jac[w, i, k] * sustained_acceleration[w, k]
 
 
 @wp.kernel
