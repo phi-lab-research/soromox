@@ -337,6 +337,7 @@ class _MechanicsBuffers:
         cuda_recursive_stages: Optional CUDA schedules for recursive forward dynamics.
         impedance_workspace: Reduced impedance factors for coupled recursive steps.
         dof_indices: Model columns for a compact frame query, otherwise None.
+        cuda_frame_valid: Per-increment validity for a single deformable frame path.
         coupled_blocks: Whether implicit impedance changes the recursive partition.
         bound_commands: Cached execution on stable internal arrays.
     """
@@ -369,6 +370,8 @@ class _MechanicsBuffers:
     """Impedance directions and per-world reduced solve scratch."""
     dof_indices: wp.array | None
     """Velocity column map for frame gathering and Jacobian scatter."""
+    cuda_frame_valid: wp.array | None = None
+    """Flags for parallel frame evaluation on CUDA, indexed by increment and world."""
     coupled_blocks: bool = False
     """Implicit coupling changes the partition used by physical projection."""
     bound_commands: dict[int, Callable[[], None]] = field(
@@ -933,6 +936,26 @@ def _allocate_workspace(
                 dynamics_workspace.site_inertia_corrections = wp.empty(
                     (entry_count, num_worlds), dtype=wp.float64, device=device
                 )
+        cuda_frame_valid = None
+        if (
+            device.is_cuda
+            and only_model is not None
+            and name == "jacobian"
+            and _use_cuda_projection(num_active_dofs, motion_traversal)
+        ):
+            # A frame path accumulates into one set of columns. A traversal
+            # with side branches must keep separate columns for each node.
+            steps = motion_traversal.steps
+            if (
+                len(motion_traversal.targets) == 1
+                and motion_traversal.targets[0] == len(steps) - 1
+                and np.array_equal(
+                    steps[1:, traversal.PARENT], np.arange(len(steps) - 1)
+                )
+            ):
+                cuda_frame_valid = wp.empty(
+                    (len(steps) - 1, num_worlds), dtype=int, device=device
+                )
         groups[model] = _MechanicsBuffers(
             layout,
             bind_fields(runtime, layout.fields),
@@ -969,6 +992,7 @@ def _allocate_workspace(
             None
             if motion_traversal.dof_indices is None
             else wp.array(motion_traversal.dof_indices, dtype=wp.int32, device=device),
+            cuda_frame_valid=cuda_frame_valid,
             coupled_blocks=bool(
                 recursive_forward
                 and implicit_integrator is not None

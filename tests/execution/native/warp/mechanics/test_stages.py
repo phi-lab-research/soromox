@@ -23,6 +23,7 @@ _FORWARD = "forward_dynamics"
 _STAGES = (
     kernels.evaluate_increments_cuda_kernel,
     kernels.compose_motion_cuda_kernel,
+    kernels.compose_motion_columns_cuda_kernel,
     kernels.project_sites_cuda_kernel,
     kernels.assemble_terms_cuda_kernel,
     kernels.solve_forward_dynamics_cuda_kernel,

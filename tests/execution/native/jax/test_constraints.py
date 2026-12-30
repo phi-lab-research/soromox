@@ -575,3 +575,71 @@ def test_projected_impedance(solver: str) -> None:
             ),
             np.asarray,
         )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_floating_pin_rollout_products(solver: str) -> None:
+    """Compare length and velocity sensitivities across a projected endpoint.
+
+    Args:
+        solver: Factorization used in both projection and the implicit step.
+    """
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        model = floating_pin()
+        runtime = model.prepare(
+            backend="jax",
+            device="cpu",
+            num_worlds=1,
+            dtype="float64",
+            forward_dynamics_solver=solver,
+        )
+        method = runtime.integrator(smx.LinearlyImplicitEuler(), dt=1e-4)
+        params = runtime.parameters()
+        rod = model.spec.root
+        length = jnp.array([0.201])
+        velocity = jnp.linspace(-0.2, 0.3, model.num_generalized_velocities)[None, :]
+
+        def endpoint(
+            length: jax.Array, velocity: jax.Array, *, reuse: bool
+        ) -> jax.Array:
+            """Advance a moving rod whose initial tip needs projection.
+
+            Args:
+                length: Rod length in metres.
+                velocity: Initial generalized velocities.
+                reuse: Share physical inertia across steps in a rollout.
+
+            Returns:
+                Terminal configuration and velocity.
+            """
+            fields = params.at[rod].set(length=length)
+            state = runtime.state(fields, v=velocity)
+            if reuse:
+                result, _ = method.rollout(
+                    fields, state, duration=2e-4, errors="return"
+                )
+                state = result.continuation.state
+            else:
+                state = jax.lax.fori_loop(
+                    0, 2, lambda _, x: method.step(fields, x, errors="return")[0], state
+                )
+            return jnp.concatenate((state.q, state.v), axis=1)
+
+        def products(reuse: bool) -> tuple[jax.Array, ...]:
+            """Differentiate the endpoint with respect to both inputs.
+
+            Args:
+                reuse: Evaluate the rollout or fresh steps.
+
+            Returns:
+                Endpoint, directional derivative and gradients of an endpoint loss.
+            """
+            fn = jax.jit(lambda size, v: endpoint(size, v, reuse=reuse))
+            value, push = jax.linearize(fn, length, velocity)
+            direction = (jnp.array([0.01]), jnp.flip(velocity, axis=1))
+            adjoint = jax.linear_transpose(push, length, velocity)(jnp.ones_like(value))
+            return value, push(*direction), *adjoint
+
+        for actual, expected in zip(products(True), products(False), strict=True):
+            assert jnp.all(jnp.isfinite(actual))
+            np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-9)

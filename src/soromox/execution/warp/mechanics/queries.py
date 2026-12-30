@@ -83,10 +83,46 @@ def launch_pack_operands(
     )
 
 
+def launch_cuda_increments(
+    group: _MechanicsBuffers,
+    configuration_offset: int,
+    num_dofs: int,
+    valid: wp.array,
+    *,
+    compute_bias: bool,
+) -> None:
+    """Evaluate independent increments for dynamics or a single frame path.
+
+    Args:
+        group: Reusable storage for the traversal.
+        configuration_offset: Velocity-aligned offset in the packed inputs.
+        num_dofs: Velocity width of this traversal after any column compaction.
+        valid: One flag per increment and world.
+        compute_bias: Include velocity and convective acceleration.
+
+    Returns:
+        None. Write local motion and validity before spatial composition.
+    """
+    submit.launch(
+        kernels.evaluate_increments_cuda_kernel,
+        dim=valid.shape,
+        inputs=[
+            group.packed_params,
+            configuration_offset,
+            num_dofs,
+            group.motion_workspace,
+            compute_bias,
+            valid,
+        ],
+        device=group.packed_params.device,
+        block_dim=32,
+    )
+
+
 def _launch_cuda_dense_stages(
     group: _MechanicsBuffers, configuration_offset: int, num_dofs: int
 ) -> None:
-    """Submit the five dense forward dynamics passes on the caller's CUDA stream.
+    """Submit the dense forward dynamics stages on the caller's CUDA stream.
 
     Args:
         group: Bound descriptors, operands, stage storage and destinations.
@@ -103,17 +139,24 @@ def _launch_cuda_dense_stages(
     num_worlds = len(group.layout.world_ids)
     operands = [group.packed_params, configuration_offset, num_dofs]
     motion = [*operands, group.motion_workspace]
-    submit.launch(
-        kernels.evaluate_increments_cuda_kernel,
-        dim=dense_stages.valid.shape,
-        inputs=[*motion, not dynamics_workspace.inertia_only, dense_stages.valid],
-        device=device,
-        block_dim=32,
+    launch_cuda_increments(
+        group,
+        configuration_offset,
+        num_dofs,
+        dense_stages.valid,
+        compute_bias=not dynamics_workspace.inertia_only,
     )
     submit.launch(
         kernels.compose_motion_cuda_kernel,
         dim=num_worlds,
         inputs=[*motion, dynamics_workspace, dense_stages.valid, group.status_codes],
+        device=device,
+        block_dim=32,
+    )
+    submit.launch(
+        kernels.compose_motion_columns_cuda_kernel,
+        dim=(num_worlds, num_dofs),
+        inputs=[group.motion_workspace],
         device=device,
         block_dim=32,
     )
@@ -187,16 +230,12 @@ def _launch_cuda_tree_stages(
         num_dofs,
         group.motion_workspace,
     ]
-    submit.launch(
-        kernels.evaluate_increments_cuda_kernel,
-        dim=recursive_stages.valid.shape,
-        inputs=[
-            *motion,
-            not group.dynamics_workspace.inertia_only,
-            recursive_stages.valid,
-        ],
-        device=device,
-        block_dim=32,
+    launch_cuda_increments(
+        group,
+        configuration_offset,
+        num_dofs,
+        recursive_stages.valid,
+        compute_bias=not group.dynamics_workspace.inertia_only,
     )
     submit.launch(
         tree_kernels.initialize_tree_cuda_kernel,

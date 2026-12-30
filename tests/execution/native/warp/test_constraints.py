@@ -14,11 +14,13 @@ from soromox.execution.warp import commands
 from soromox.execution.warp.constraints.independent_blocks import (
     identify_independent_blocks,
 )
+from soromox.execution.warp.mechanics import kernels
 from soromox.execution.warp.mechanics.frame_response import frame_response
 from soromox.execution.warp.mechanics.workspace import allocate_workspace
 from tests.cases.mechanisms import (
     compliant_arm,
     filtered_flexor,
+    mixed_rod_tree,
     rotary_stage,
     uniform_rod,
 )
@@ -865,8 +867,15 @@ def test_projected_frame_reuse(device: str, solver: str) -> None:
             history, status = method.rollout(
                 params, initial, duration=3e-4, errors="return"
             )
-    for length, scale in ((0.2, 0.1), (0.201, -0.4), (0.2, 0.6)):
+    # Change mass at identical coordinates and rates before changing geometry.
+    for length, density, scale in (
+        (0.2, 1000.0, 0.1),
+        (0.2, 1250.0, 0.1),
+        (0.201, 1250.0, -0.4),
+        (0.2, 1000.0, 0.6),
+    ):
         params[model.spec.root].length.fill_(length)
+        params[model.spec.root].density.fill_(density)
         initial.v.assign(
             np.linspace(-scale, scale, initial.v.size).reshape(initial.v.shape)
         )
@@ -920,3 +929,112 @@ def test_projected_impedance(device: str, solver: str) -> None:
         ),
         lambda value: value.numpy(),
     )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_projected_inertia_lifetime(device: str, solver: str) -> None:
+    """Check per-world reuse, rollback and restart in a prepared rollout.
+
+    Args:
+        device: CPU or CUDA test device.
+        solver: Factorization for physical and implicit inertia.
+    """
+    model = floating_pin()
+    runtime = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    q = state.q.numpy().copy()
+    # One Newton correction suffices only in the first world.
+    q[1, -1] = 14.0
+    state.q.assign(q)
+    method = runtime.integrator(
+        smx.LinearlyImplicitEuler(), dt=1e-4, projection_max_iterations=1
+    )
+    reuse = wp.empty(2, dtype=int, device=device)
+    constraints = runtime._ops.constraints
+    forward = constraints.forward_dynamics
+
+    def observe(*args: object, **kwargs: object) -> tuple:
+        """Read the match before endpoint projection overwrites the flag.
+
+        Args:
+            *args: Forward dynamics inputs.
+            **kwargs: Stage and solver options.
+
+        Returns:
+            The original response and diagnostics.
+        """
+        result = forward(*args, **kwargs)
+        projected = commands.current_tables().projected_inertia
+        commands.copy(reuse, projected.dynamics_workspace.reuse_inertia)
+        return result
+
+    with patch.object(constraints, "forward_dynamics", observe):
+        result, status = method.rollout(params, state, duration=2e-4, errors="return")
+    np.testing.assert_array_equal(status.code.numpy(), [0, 3])
+    np.testing.assert_array_equal(reuse.numpy(), [1, 0])
+    accepted = result.continuation.state.q.numpy()
+    np.testing.assert_array_equal(accepted[1], q[1])
+    projected = method._scratch.rollout.tables.projected_inertia
+    keys = projected.dynamics_workspace.projected_configuration
+    np.testing.assert_array_equal(keys.numpy()[0], accepted[0])
+    assert np.isnan(keys.numpy()[1, 0])
+
+    # Resuming a failed world must preserve its rejected status.
+    resumed, status = method.resume(
+        result.continuation, params, duration=2e-4, errors="return"
+    )
+    np.testing.assert_array_equal(resumed.continuation.valid.numpy(), [True, False])
+    assert np.isnan(keys.numpy()[1, 0])
+    if runtime.device.is_cuda:
+        with wp.ScopedCapture(device=device) as capture:
+            _, status = method.rollout(params, state, duration=2e-4, errors="return")
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(reuse.numpy(), [1, 0])
+        state.q.assign(np.repeat(q[:1], 2, axis=0))
+        wp.capture_launch(capture.graph)
+        status.raise_if_failed()
+        np.testing.assert_array_equal(reuse.numpy(), [1, 1])
+
+
+def test_parallel_frame_response(device: str) -> None:
+    """Compare compact CUDA paths to fused CPU motion across a fork.
+
+    Args:
+        device: Warp device alias.
+    """
+    if device == "cpu":
+        pytest.skip("Parallel frame evaluation requires CUDA")
+    model = mixed_rod_tree()
+    _, spacer, branch = model.spec.links
+    frames = (spacer.tip, branch.frame(fraction=0.65, offset_yz=(0.002, -0.001)))
+    rng = np.random.default_rng(123)
+    shape = (5, model.num_generalized_velocities)
+    q = rng.normal(size=shape)
+    v = rng.normal(size=shape)
+    results = []
+    for target in ("cpu", device):
+        runtime = model.prepare(
+            backend="warp", device=target, num_worlds=shape[0], dtype="float64"
+        )
+        params = runtime.parameters()
+        state = runtime.state(
+            params, q=runtime.import_arrays(q), v=runtime.import_arrays(v)
+        )
+        with patch.object(wp, "launch", wraps=wp.launch) as launches:
+            values = [frame_response(params, state, frame) for frame in frames]
+        if target == device:
+            increment_launches = sum(
+                call.args[0] is kernels.evaluate_increments_cuda_kernel
+                for call in launches.call_args_list
+            )
+            assert increment_launches == len(frames)
+        results.append([x.numpy() for rows in values for x in rows])
+    for expected, actual in zip(*results, strict=True):
+        np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-11)

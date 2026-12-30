@@ -80,6 +80,7 @@ def _copy_row(values: wp.array2d[Any], out: wp.array2d[Any], row: int) -> None:
 def _commit_kernel(
     world_ids: wp.array[int],
     status_codes: wp.array[int],
+    projected_configuration: wp.array2d[wp.float64],
     q: wp.array2d[Any],
     v: wp.array2d[Any],
     actuator_state: wp.array2d[Any],
@@ -99,6 +100,7 @@ def _commit_kernel(
     Args:
         world_ids: Local to global row map.
         status_codes: Earlier failures in global order.
+        projected_configuration: Optional keys for the next physical inertia lookup.
         q: Last accepted configuration.
         v: Last accepted velocity.
         actuator_state: Last accepted actuator values.
@@ -128,6 +130,10 @@ def _commit_kernel(
         _copy_row(trial_actuator_state, out_actuator_state, row)
         _copy_row(trial_time, out_time, row)
     else:
+        # Projection published the trial configuration before validation.
+        # Use the same invalid key as a consumed entry, only for this row.
+        if projected_configuration.shape[1] > 0:
+            projected_configuration[row, 0] = wp.float64(wp.nan)
         _copy_row(q, out_q, row)
         _copy_row(v, out_v, row)
         _copy_row(actuator_state, out_actuator_state, row)
@@ -205,6 +211,14 @@ def commit(state, proposal, status, out, *, scratch=None):
         if scratch is None
         else scratch.stages[0].validation_codes
     )
+    projected = (
+        submit.current_tables().projected_inertia if run.has_constraints else None
+    )
+    configuration = (
+        projected.dynamics_workspace.projected_configuration
+        if projected is not None
+        else None
+    )
     for model, ids in run.groups.items():
         rows = (
             wp.array(ids, dtype=int, device=run.device)
@@ -219,7 +233,7 @@ def commit(state, proposal, status, out, *, scratch=None):
         submit.launch(
             _commit_kernel,
             len(ids),
-            inputs=[rows, status.code, *fields[:8]],
+            inputs=[rows, status.code, configuration, *fields[:8]],
             outputs=[*fields[8:], validation_codes],
             device=run.device,
         )

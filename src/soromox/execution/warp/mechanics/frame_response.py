@@ -7,9 +7,117 @@ from ....model import Frame, Model
 from ...arrays import Parameters, State
 from .. import commands as submit
 from ..math.spatial import angular_part, linear_part
-from .kinematics import MotionWorkspace, eval_frame_motion, point_column
-from .queries import launch_pack_operands
+from .kernels.motion import (
+    compose_cuda_node_pose,
+    initialize_motion_root,
+)
+from .kinematics import (
+    MotionWorkspace,
+    active_columns,
+    eval_frame_motion,
+    point_column,
+    transport,
+)
+from .queries import launch_cuda_increments, launch_pack_operands
 from .workspace import _allocate_workspace
+
+
+@wp.func
+def _write_frame_response(
+    w: int,
+    motion: MotionWorkspace,
+    indices: wp.array[int],
+    column_node: int,
+    valid: bool,
+    pose: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
+    velocity: wp.array2d[wp.float64],
+    bias: wp.array2d[wp.float64],
+) -> None:
+    """Express the target motion and its Jacobian at the frame origin.
+
+    Args:
+        w: Local world index.
+        motion: Composed frame motion.
+        indices: Full velocity columns for a compact path.
+        column_node: Node holding the accumulated spatial columns.
+        valid: Whether every increment on the path was valid.
+        pose: Rotation and translation rows.
+        jacobian: Angular and point velocity columns.
+        velocity: Angular and origin velocity.
+        bias: Angular and origin acceleration at zero generalized acceleration.
+
+    Returns:
+        None. Scatter compact columns and store the frame outputs.
+    """
+    count = motion.strain_basis.components.shape[0]
+    node = motion.targets[0]
+    frame = motion.poses[w, node]
+    speed = point_column(frame.velocity, frame.position)
+    acceleration = point_column(frame.bias_acceleration, frame.position)
+    linear = linear_part(acceleration) + wp.cross(
+        angular_part(speed), linear_part(speed)
+    )
+    for i in range(3):
+        pose[w, i, 3] = wp.where(valid, frame.position[i], wp.float64(wp.nan))
+        for j in range(3):
+            pose[w, i, j] = frame.rotation[i, j]
+        velocity[w, i] = speed[i]
+        velocity[w, i + 3] = speed[i + 3]
+        bias[w, i] = acceleration[i]
+        bias[w, i + 3] = wp.where(valid, linear[i], wp.float64(wp.nan))
+    for j in range(count):
+        column = point_column(motion.motion_columns[w, column_node, j], frame.position)
+        index = j
+        if count < jacobian.shape[2]:
+            index = indices[j]
+        for i in range(6):
+            jacobian[w, i, index] = column[i]
+
+
+@wp.kernel(enable_backward=False)
+def _compose_frame_response_cuda_kernel(
+    motion: MotionWorkspace,
+    indices: wp.array[int],
+    increment_valid: wp.array2d[int],
+    compute_bias: bool,
+    pose: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
+    velocity: wp.array2d[wp.float64],
+    bias: wp.array2d[wp.float64],
+) -> None:
+    """Compose one path of independently evaluated increments per world.
+
+    Args:
+        motion: Local poses and velocity columns for the target path.
+        indices: Full velocity columns for a compact path.
+        increment_valid: One flag per increment and world.
+        compute_bias: Include velocity and convective acceleration.
+        pose: Rotation and translation rows.
+        jacobian: Angular and point velocity columns.
+        velocity: Angular and origin velocity.
+        bias: Angular and origin acceleration at zero generalized acceleration.
+
+    Returns:
+        None. Write the frame outputs using the root row as column scratch.
+    """
+    world = wp.tid()
+    initialize_motion_root(motion, world)
+    valid = bool(True)  # noqa: UP018 - Warp requires a mutable loop variable.
+    for node in range(1, motion.steps.shape[0]):
+        if increment_valid[node - 1, world] == 0:
+            valid = False
+        base = motion.poses[world, node - 1]
+        compose_cuda_node_pose(motion, world, node, base, compute_bias)
+        # Only this increment's active coordinates contribute new columns.
+        start, stop = active_columns(motion, node)
+        for j in range(start, stop):
+            motion.motion_columns[world, 0, j] += transport(
+                base, motion.motion_columns[world, node, j]
+            )
+    _write_frame_response(
+        world, motion, indices, 0, valid, pose, jacobian, velocity, bias
+    )
 
 
 @wp.kernel(enable_backward=False)
@@ -64,28 +172,9 @@ def _frame_response_kernel(
             configuration[w, j] = wp.where(
                 valid, packed[w, first + j], wp.float64(wp.nan)
             )
-    node = motion.targets[0]
-    frame = motion.poses[w, node]
-    speed = point_column(frame.velocity, frame.position)
-    acceleration = point_column(frame.bias_acceleration, frame.position)
-    linear = linear_part(acceleration) + wp.cross(
-        angular_part(speed), linear_part(speed)
+    _write_frame_response(
+        w, motion, indices, motion.targets[0], valid, pose, jacobian, velocity, bias
     )
-    for i in range(3):
-        pose[w, i, 3] = wp.where(valid, frame.position[i], wp.float64(wp.nan))
-        for j in range(3):
-            pose[w, i, j] = frame.rotation[i, j]
-        velocity[w, i] = speed[i]
-        velocity[w, i + 3] = speed[i + 3]
-        bias[w, i] = acceleration[i]
-        bias[w, i + 3] = wp.where(valid, linear[i], wp.float64(wp.nan))
-    for j in range(count):
-        column = point_column(motion.motion_columns[w, node, j], frame.position)
-        index = j
-        if count < jacobian.shape[2]:
-            index = indices[j]
-        for i in range(6):
-            jacobian[w, i, index] = column[i]
 
 
 def frame_response(
@@ -155,27 +244,43 @@ def frame_response(
     columns = wp.empty((worlds, 6, dofs), dtype=wp.float64, device=runtime.device)
     bias = wp.empty((worlds, 6), dtype=wp.float64, device=runtime.device)
     velocity = wp.empty_like(bias)
-    if group.motion_workspace.strain_basis.components.shape[0] < dofs:
+    motion = group.motion_workspace
+    num_active_dofs = motion.strain_basis.components.shape[0]
+    if num_active_dofs < dofs:
         submit.zero(columns)
+    offset = group.config_start + model.num_generalized_coordinates - dofs
+    outputs = [pose, columns, velocity, bias]
+    if group.cuda_frame_valid is not None:
+        valid = group.cuda_frame_valid
+        launch_cuda_increments(
+            group, offset, num_active_dofs, valid, compute_bias=compute_bias
+        )
+        submit.launch(
+            _compose_frame_response_cuda_kernel,
+            dim=worlds,
+            inputs=[motion, group.dof_indices, valid, compute_bias],
+            outputs=outputs,
+            device=runtime.device,
+            block_dim=32,
+        )
+        return pose, columns, velocity, bias
     configurations = submit.current_tables().frame_configurations
     configuration = None
     if configurations is not None:
         if key not in configurations:
-            width = group.motion_workspace.strain_basis.components.shape[0]
-            width += model.num_generalized_coordinates - dofs
+            width = num_active_dofs + model.num_generalized_coordinates - dofs
             configurations[key] = wp.empty(
                 (worlds, width), dtype=wp.float64, device=runtime.device
             )
         configuration = configurations[key]
     inputs = [
-        group.motion_workspace,
+        motion,
         group.packed_params,
-        group.config_start + model.num_generalized_coordinates - dofs,
+        offset,
         group.dof_indices,
         configuration,
         compute_bias,
     ]
-    outputs = [pose, columns, velocity, bias]
     if world_batch is not None:
         world_batch.launch(
             _frame_response_kernel, inputs=inputs, outputs=outputs, block_dim=32
