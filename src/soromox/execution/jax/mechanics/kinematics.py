@@ -149,7 +149,9 @@ def compose_tree(
         if len(internal) == len(parents) - 1:
             # A single leaf means every node is already in chain order.
             # Node zero is the world identity, so the first increment is global.
-            _, chain = jax.lax.scan(advance, local[1], local[2:])
+            # Compose two increments per loop to amortize scan overhead while
+            # keeping the compiled loop body bounded for long chains.
+            _, chain = jax.lax.scan(advance, local[1], local[2:], unroll=2)
             return jnp.concatenate((local[:2], chain))
         _, chain = jax.lax.scan(advance, local[0], local[internal[1:]])
         nodes = jnp.concatenate((local[:1], chain))
