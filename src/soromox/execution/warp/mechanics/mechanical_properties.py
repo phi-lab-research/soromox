@@ -47,6 +47,8 @@ class DynamicsWorkspace:
     Attributes:
         recursive: Whether to use spatial force recursion.
         supports_planar_inertia: Whether planar projection preserves the complete system inertia.
+        force_only: Project one generalized force without inertia or passive terms.
+        gravity_only: Omit velocity and acceleration during gravity projection.
         inertia_only: Factor physical inertia without computing free acceleration.
         compute_stiffness: Whether to assemble elastic stiffness terms.
         dt: Step duration for implicit passive loads, or zero.
@@ -83,6 +85,8 @@ class DynamicsWorkspace:
 
     recursive: bool
     supports_planar_inertia: bool
+    force_only: bool
+    gravity_only: bool
     inertia_only: bool
     compute_stiffness: bool
     dt: wp.float64

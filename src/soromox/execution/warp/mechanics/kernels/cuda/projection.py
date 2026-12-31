@@ -78,12 +78,14 @@ def eval_cuda_projection_site(
 class CudaSiteContributions:
     """Per site and world, store point columns, angular momenta and loads.
 
-    The last axis of loads holds Coriolis, gravity and passive efforts in
-    velocity order, followed by one scalar mass. Negative mass flags failure.
+    The final column of loads stores mass. A negative mass flags failure.
+    Inertia queries need only this column. A force query stores its vector
+    before the mass. Full assembly stores Coriolis, gravity and passive forces
+    in that order. Adjacent worlds are contiguous in all three arrays.
 
     Attributes:
-        columns: Angular and linear point columns per site, world and velocity.
-        moments: Inertia times each angular column in world axes.
+        columns: Point motion by site, world and velocity, omitted for force queries.
+        moments: Inertia times each angular column, omitted for force queries.
         loads: Per-site effort contributions and mass in kilograms.
     """
 
@@ -92,8 +94,10 @@ class CudaSiteContributions:
     loads: wp.array3d[wp.float64]
 
 
-@wp.kernel
-def project_sites_cuda_kernel(
+@wp.func
+def project_site(
+    site: int,
+    world: int,
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -107,6 +111,8 @@ def project_sites_cuda_kernel(
     owns one site and world pair in the projection buffers.
 
     Args:
+        site: Local work index.
+        world: Row within this model.
         packed_params: Packed group inputs.
         configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
@@ -117,7 +123,6 @@ def project_sites_cuda_kernel(
     Returns:
         None. Overwrite all contributions, including inactive passive entries.
     """
-    site, world = wp.tid()
     physical_site = resolve_cuda_site_index(dynamics_workspace, site)
     body, stress, ds = eval_cuda_projection_site(
         dynamics_workspace,
@@ -128,7 +133,7 @@ def project_sites_cuda_kernel(
         num_dofs,
         physical_site,
     )
-    sites.loads[site, world, 3 * num_dofs] = body.mass
+    sites.loads[site, world, sites.loads.shape[2] - 1] = body.mass
     node = motion_workspace.targets[physical_site]
     position, tensor, acceleration, moment = point_dynamics(
         dynamics_workspace,
@@ -136,7 +141,7 @@ def project_sites_cuda_kernel(
         world,
         node,
         body,
-        not dynamics_workspace.inertia_only,
+        not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
     )
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
@@ -146,6 +151,14 @@ def project_sites_cuda_kernel(
         column = point_column(load_column(motion_workspace, world, node, j), position)
         angular = angular_part(column)
         linear = linear_part(column)
+        if dynamics_workspace.force_only:
+            effort = -body.mass * wp.dot(linear, gravity)
+            if not dynamics_workspace.gravity_only:
+                effort = body.mass * wp.dot(linear, acceleration) + wp.dot(
+                    angular, moment
+                )
+            sites.loads[site, world, j] = effort
+            continue
         if not reuse:
             sites.columns[site, world, j] = column
             sites.moments[site, world, j] = tensor * angular
@@ -176,3 +189,41 @@ def project_sites_cuda_kernel(
             sites.loads[site, world, 2 * num_dofs + j] = ds * wp.dot(
                 strain_column, stress
             )
+
+
+@wp.kernel
+def project_sites_cuda_kernel(
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
+    sites: CudaSiteContributions,
+) -> None:
+    """Project each quadrature sample or attached mass independently.
+
+    Launch (sites, worlds) threads after motion composition. Each thread
+    owns one site and world pair in the projection buffers.
+
+    Args:
+        packed_params: Packed group inputs.
+        configuration_offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+        motion_workspace: Composed poses and columns at material points.
+        dynamics_workspace: Material, geometry and mass descriptors.
+        sites: Private contributions indexed by site and group row.
+
+    Returns:
+        None. Overwrite all contributions, including inactive passive entries.
+    """
+    site, world = wp.tid()
+    project_site(
+        site,
+        world,
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        sites,
+    )

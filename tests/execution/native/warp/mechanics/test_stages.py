@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 import warp as wp
 
+from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution import NumericalError
 from soromox.execution.mechanics import layout
@@ -315,3 +316,88 @@ def test_rigid_aggregate_replay(device: str, solver: str) -> None:
         np.testing.assert_allclose(out.numpy()[1], expected, rtol=1e-10, atol=1e-10)
         if length != 0.1:
             assert not np.allclose(out.numpy()[1], initial[1])
+
+
+def test_mixed_assembly_replay(device: str) -> None:
+    """Capture unequal layouts and check the four exported term buffers.
+
+    Args:
+        device: Warp device alias.
+    """
+    if device == "cpu":
+        pytest.skip("Mixed CUDA assembly requires CUDA")
+    planar = bending_rod(rolling=False)
+    spatial = serial_model()
+    run = ModelRuntime.from_models(
+        [planar, spatial, planar], backend="warp", device=device, dtype="float64"
+    )
+    params = run.parameters()
+    state = run.state(params)
+    work = api.allocate_workspace(run, "dynamics_terms")
+    out = api.allocate_output(run, "dynamics_terms")
+    status = run.status()
+    assert work._assembly.num_terms == 2 * 4 + 8**2 + 3 * 8
+
+    def evaluate() -> None:
+        """Reset diagnostics before each captured evaluation."""
+        status.clear()
+        run.dynamics_terms(
+            params, state, out=out, status=status, workspace=work, errors="return"
+        )
+
+    evaluate()
+    with wp.ScopedCapture(device=device) as capture:
+        evaluate()
+    for value in (0.2, np.nan, 0.3):
+        state[planar].q.assign(np.array([[0.1], [value]]))
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(
+            status.code.numpy(),
+            [0, 0, StatusCode.INVALID_INPUT if np.isnan(value) else 0],
+        )
+        for name in (
+            "inertia_matrix",
+            "coriolis_force",
+            "gravity_force",
+            "passive_force",
+        ):
+            standalone, _ = getattr(run, name)(params, state, errors="return")
+            for model in (spatial, planar):
+                np.testing.assert_allclose(
+                    getattr(out[model], name).numpy(),
+                    standalone[model].numpy(),
+                    atol=1e-12,
+                    equal_nan=True,
+                )
+
+
+@pytest.mark.parametrize("name", ["inertia_matrix", "gravity_force", "coriolis_force"])
+def test_component_storage(device: str, name: str) -> None:
+    """Check CUDA storage and individual projections against all terms.
+
+    Args:
+        device: Warp device alias.
+        name: Requested inertia or force component.
+    """
+    if device == "cpu":
+        pytest.skip("Staged projection requires CUDA")
+    model = serial_model()
+    run = ModelRuntime.from_models(
+        [model] * 3, backend="warp", device=device, dtype="float64"
+    )
+    params = run.parameters()
+    state = run.state(params)
+    n = model.num_generalized_velocities
+    state[model].v.assign(np.arange(3 * n, dtype=float).reshape(3, n) * 0.01)
+    work = api.allocate_workspace(run, name)
+    group = work.groups[model]
+    sites = group.cuda_dense_stages.sites
+    inertia = name == "inertia_matrix"
+    assert group.dynamics_workspace.terms.shape == (3, n**2 if inertia else n)
+    assert sites.loads.shape[2] == (1 if inertia else n + 1)
+    assert sites.loads.strides[1] == 8
+    assert (sites.columns is None) == (not inertia)
+    assert (sites.moments is None) == (not inertia)
+    expected = getattr(run.dynamics_terms(params, state), name)
+    actual = getattr(run, name)(params, state, workspace=work)
+    np.testing.assert_allclose(actual.numpy(), expected.numpy(), atol=1e-12)

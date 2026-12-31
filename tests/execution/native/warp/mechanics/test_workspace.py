@@ -13,6 +13,9 @@ from soromox.execution.warp import api
 from soromox.execution.warp.actuation import queries as actuation
 from soromox.execution.warp.mechanics import kernels, recursive
 from soromox.execution.warp.mechanics import workspace as mechanics_workspace
+from soromox.execution.warp.mechanics.kernels.cuda.assembly import (
+    export_terms_cuda_kernel,
+)
 from soromox.execution.warp.status import _record_kernel
 from tests.cases.mechanisms import compliant_arm, filtered_flexor, uniform_rod
 from tests.cases.references import pinned_rod_inertia
@@ -120,7 +123,7 @@ def test_terms_storage(device: str, dtype: str) -> None:
 @pytest.mark.parametrize(
     "name", ["dynamics_terms", "inverse_dynamics", "forward_dynamics"]
 )
-def test_fused_evaluation(device: str, name: str) -> None:
+def test_mechanics_launches(device: str, name: str) -> None:
     """Count mechanical launches separately from data transfers and diagnostics.
 
     Args:
@@ -175,6 +178,22 @@ def test_fused_evaluation(device: str, name: str) -> None:
             if kernel not in auxiliary:
                 assert call.kwargs["block_dim"] == 32
                 evaluations.append((kernel, call.kwargs["dim"]))
+        if run.device.is_cuda and name == "dynamics_terms":
+            stages = work.groups[rod].cuda_dense_stages
+            assert stages is not None
+            assert evaluations == [
+                (kernels.evaluate_mechanics_kernel, 2),
+                (kernels.evaluate_increments_cuda_kernel, stages.valid.shape),
+                (kernels.compose_motion_cuda_kernel, 1),
+                (
+                    kernels.compose_motion_columns_cuda_kernel,
+                    (1, rod.num_generalized_velocities),
+                ),
+                (kernels.project_sites_cuda_kernel, stages.sites.loads.shape[:2]),
+                (kernels.assemble_terms_cuda_kernel, (stages.term_count, 1)),
+                (export_terms_cuda_kernel, 1),
+            ]
+            continue
         expected = (
             recursive.generalized_effort_kernel
             if name == "inverse_dynamics"
