@@ -15,7 +15,6 @@ from .assembly import (
     initialize_armature_and_passive_terms,
     match_projection,
     point_dynamics,
-    update_cached_params,
 )
 from .kinematics import (
     MotionWorkspace,
@@ -24,6 +23,7 @@ from .kinematics import (
     point_column,
     spatial_vector,
 )
+from .mechanical_properties import update_cached_params
 
 wp.set_module_options({"enable_backward": False})
 _PRODUCT = wp.constant(OPERATION_IDS["inertia_product"])

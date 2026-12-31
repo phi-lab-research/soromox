@@ -18,9 +18,9 @@ from ..math.linear_algebra import (
     solve_block,
     solve_with_factors,
 )
-from .assembly import mechanical_properties
 from .coordinate_impedance import solve_with_coordinate_impedance
 from .inertia import RecursiveInertia
+from .mechanical_properties import mechanical_properties
 from .motion import attachment_motion_maps, eval_motion
 
 

@@ -292,3 +292,16 @@ def test_rigid_tool_inertia_after_length_edits(device: str, solver: str) -> None
         )
         actual = run.forward_dynamics(params, state, workspace=work)
         np.testing.assert_allclose(actual.numpy()[0], expected, rtol=1e-10)
+
+
+def test_site_cache_strides(device: str) -> None:
+    """Check the physical stride used by the inner loop on each device.
+
+    Args:
+        device: Warp device alias.
+    """
+    values = mechanics_workspace._allocate_site_cache(
+        5, 3, wp.float64, wp.get_device(device)
+    )
+    assert values.shape == (5, 3)
+    assert values.strides == ((8, 40) if device == "cpu" else (24, 8))

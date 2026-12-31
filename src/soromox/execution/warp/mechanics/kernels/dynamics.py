@@ -10,10 +10,10 @@ from ..assembly import (
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
     match_projection,
-    update_cached_params,
 )
 from ..dense import eval_forward_dynamics, factor_and_solve
 from ..kinematics import MotionWorkspace, eval_frame_motion
+from ..mechanical_properties import update_cached_params
 
 wp.set_module_options({"enable_backward": False})
 _INERTIA_MATRIX = wp.constant(OPERATION_IDS["inertia_matrix"])
