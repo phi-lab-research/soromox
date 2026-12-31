@@ -40,25 +40,25 @@ class BlockSchedule:
             first, stop - first
         )
 
-    def column_targets(self, num_sites: int) -> np.ndarray:
+    def block_targets(self, num_sites: int) -> np.ndarray:
         """Trace active block boundaries from each site to the root.
 
         Args:
             num_sites: Number of mass targets, including stationary ones.
 
         Returns:
-            Last moving node by site and velocity. Inactive columns select
+            Last moving node by site and block. Inactive columns select
             the identity node, whose motion is zero.
         """
-        outgoing = np.zeros((num_sites, len(self.local_columns)), dtype=np.int32)
+        outgoing = np.zeros((num_sites, len(self.blocks)), dtype=np.int32)
         for owner, (*_, begin, end) in enumerate(self.blocks):
             for node, site, _ in self.sources[begin:end]:
                 if site < 0:
                     continue
                 block = owner
                 while block >= 0:
-                    first, stop, parent, anchor = self.blocks[block, :4]
-                    outgoing[site, first:stop] = node
+                    parent, anchor = self.blocks[block, 2:4]
+                    outgoing[site, block] = node
                     node, block = anchor, parent
         return outgoing
 

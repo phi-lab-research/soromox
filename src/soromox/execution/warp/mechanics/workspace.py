@@ -109,6 +109,7 @@ class _MechanicsBuffers:
         cuda_recursive_stages: Optional CUDA schedules for recursive forward dynamics.
         impedance_workspace: Reduced impedance factors for coupled recursive steps.
         dof_indices: Model columns for a compact frame query, otherwise None.
+        metric_grid_start: First shared interval for metric frames, or zero.
         closure_frames: Pose nodes and optional recursive column sources by frame.
         cuda_frame_valid: Per-increment validity for a single deformable frame path.
         coupled_blocks: Whether implicit impedance changes the recursive partition.
@@ -143,6 +144,8 @@ class _MechanicsBuffers:
     """Impedance directions and per-world reduced solve scratch."""
     dof_indices: wp.array | None
     """Velocity column map for frame gathering and Jacobian scatter."""
+    metric_grid_start: int = 0
+    """First shared interval for metric frames, or zero."""
     closure_frames: dict[sm.Frame, tuple[int, wp.array | None]] = field(
         default_factory=dict
     )
@@ -331,7 +334,7 @@ def _describe(
             )
             return Layout(model, world_ids, shape, fields), samples
         motion_traversal = traversal.kinematics(
-            model, num_worlds, target, frame_rows
+            model, num_worlds, target, frame_rows, share_metric=True
         ).compact()
         description: traversal.Traversal | offsets.DynamicsLayout = motion_traversal
     else:
@@ -919,6 +922,7 @@ def _allocate_workspace(
             None
             if motion_traversal.dof_indices is None
             else wp.array(motion_traversal.dof_indices, dtype=wp.int32, device=device),
+            metric_grid_start=motion_traversal.metric_grid_start,
             closure_frames=_closure_frames(
                 description, block_schedule if recursive_forward else None, device
             )

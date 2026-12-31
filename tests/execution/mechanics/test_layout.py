@@ -329,3 +329,17 @@ def test_impedance_rank_and_cancellation() -> None:
         np.asarray(pair.stiffness) @ pair.rest
         + np.asarray(opposing.stiffness) @ opposing.rest,
     )
+
+
+def test_shared_metric_intervals() -> None:
+    """Keep the same seven full intervals for all eight variable endpoints."""
+    link = uniform_rod("rod", 0.2)
+    gvs = sm.GVS.legendre(order=3, quadrature=sm.GaussLegendre(points=8))
+    model = sm.ModelSpec(link).build(spatial_discretization=gvs)
+    target = link.frame(s=[np.linspace(0.01, 0.19, 8).tolist()])
+    for shared, count in ((True, 15), (False, 64)):
+        motion = traversal.kinematics(model, 2, target, share_metric=shared)
+        assert (
+            np.count_nonzero(motion.steps[:, traversal.KIND] == traversal.BACKBONE)
+            == count
+        )

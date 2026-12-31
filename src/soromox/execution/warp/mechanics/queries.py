@@ -359,6 +359,7 @@ def _launch_packed(
                 configuration_offset,
                 num_dofs,
                 group.dof_indices,
+                group.metric_grid_start,
                 operation_id == OPERATION_IDS["jacobian"],
             ]
         else:

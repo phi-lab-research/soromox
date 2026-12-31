@@ -94,22 +94,16 @@ def _strain_columns(
     groups = motion_traversal.motion_groups
     steps = jnp.asarray(motion_traversal.steps, dtype=q.dtype)
 
-    def increments(configuration: Array) -> Array:
-        """Concatenate the groups in traversal packing order.
-
-        Args:
-            configuration: Generalized coordinates of one world.
-
-        Returns:
-            Six exponential coordinates for each spatial interval.
-        """
-        values, _ = eval_link_motion(
-            motion_traversal, steps, packed_params, configuration, reference_abscissas
-        )
-        return jnp.concatenate(values)
-
-    xi, push = jax.linearize(increments, q)
-    rates = jax.vmap(push, in_axes=1, out_axes=-1)(directions)
+    increments, variations, _ = eval_link_motion(
+        motion_traversal,
+        steps,
+        packed_params,
+        q,
+        reference_abscissas,
+        directions=directions,
+    )
+    xi = jnp.concatenate(increments)
+    rates = jnp.concatenate(variations)
     columns = jax.vmap(se3.exp_origin_jacobian)(xi) @ rates
     fixed = jnp.zeros((len(groups.fixed), 6, directions.shape[1]), dtype=q.dtype)
     return jnp.concatenate((fixed, columns))[groups.order]

@@ -229,6 +229,11 @@ def test_local_strain_columns() -> None:
             )
         assert evaluate.call_args.args[5].shape == (len(rows), 3)
         np.testing.assert_allclose(actual, dense @ q, atol=1e-13)
+        directions = jnp.stack((q, q[::-1], -q), axis=1)
+        columns = strain_basis.eval_strain_delta(
+            motion_traversal, rows, fraction, packed_params, directions, traversal.LEFT
+        )
+        np.testing.assert_allclose(columns, dense @ directions, atol=1e-13)
 
 
 @pytest.mark.parametrize("case", ["mixed", "serial", "floating", "rigid"])

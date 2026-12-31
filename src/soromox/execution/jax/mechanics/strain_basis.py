@@ -46,24 +46,24 @@ def eval_strain_delta(
     q: Array,
     slot: int,
 ) -> Array:
-    """Contract only the active strain modes at each material point.
+    """Apply active strain modes to one configuration or a batch of directions.
 
     Args:
         motion_traversal: Static basis tables.
         rows: Backbone intervals in sampling order.
         fraction: Normalized coordinates within the links.
         packed_params: Physical parameters of this world.
-        q: Coordinates in velocity order.
+        q: Coordinates (nv,) or compressed directions (nv, columns).
         slot: Sampling location within the integration interval.
 
     Returns:
-        Six strain variations per interval, without the reference strain.
+        Six strain variations per interval, retaining any trailing direction axis.
     """
     starts = rows[:, traversal.START].astype(int)
     widths = rows[:, traversal.STOP].astype(int) - starts
     width = int(widths.max())
     if not width:
-        return jnp.zeros((len(rows), 6), dtype=q.dtype)
+        return jnp.zeros((len(rows), 6, *q.shape[1:]), dtype=q.dtype)
     active = np.arange(width) < widths[:, None]
     columns = np.where(active, starts[:, None] + np.arange(width), 0)
     components = np.where(active, motion_traversal.strain_basis.components[columns], -1)
@@ -76,6 +76,12 @@ def eval_strain_delta(
         columns,
         components,
     )
+    if q.ndim == 2:
+        # Contract local basis columns directly. No interval needs a map
+        # with one column for every coordinate in the entire mechanism.
+        axes = np.arange(6)[:, None] == components[:, None, :]
+        basis = jnp.where(axes, weights[:, None, :], 0.0)
+        return basis @ q[columns]
     values = weights * q[columns]
     if np.all(components == components[:1]):
         # Homogeneous cells have the same compact component slices at every site.

@@ -272,7 +272,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         if dynamics_layout is None:
             assert target is not None
             frame_traversal = traversal.kinematics(
-                model, runtime.num_worlds, target
+                model, runtime.num_worlds, target, share_metric=True
             ).compact()
             motion_traversal = frame_traversal
         else:

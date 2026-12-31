@@ -1,5 +1,8 @@
 """Backbone increments at material sites and integration nodes."""
 
+from functools import partial
+
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
@@ -15,7 +18,10 @@ def eval_link_motion(
     packed_params: Array,
     q: Array,
     reference_abscissas: Array,
-) -> tuple[tuple[Array, ...], Array]:
+    *,
+    directions: Array | None = None,
+    metric_intervals: tuple[np.ndarray, Array] | None = None,
+) -> tuple[tuple[Array, ...], tuple[Array, ...], Array]:
     """Clip the last interval to each requested reference coordinate.
 
     Args:
@@ -24,9 +30,11 @@ def eval_link_motion(
         packed_params: Packed physical fields.
         q: Configuration.
         reference_abscissas: Endpoints in meters or link fractions.
+        directions: Optional compressed velocity columns in coordinate order.
+        metric_intervals: Sample rows and their lower bounds after length normalization.
 
     Returns:
-        Six-component increments per strain group in packing order and
+        Increments and optional direction columns per strain group, and
         a scalar validity flag. Constant strain
         integrates over the clipped length. Variable strain uses the two
         Gauss points of the clipped interval.
@@ -41,50 +49,50 @@ def eval_link_motion(
     )
     valid = jnp.all((length > 0) & (end >= 0) & (end <= 1))
     lo = steps[:, traversal.LOWER]
+    if metric_intervals is not None:
+        rows, lower = metric_intervals
+        lo = lo.at[rows].set(lower)
     span = jnp.clip(end, lo, steps[:, traversal.UPPER]) - lo
     reference = packed_params[field[:, None] + 1 + jnp.arange(6)]
     planar_indices = np.flatnonzero(motion_traversal.steps[:, traversal.IS_PLANAR])
     if len(planar_indices):
         valid &= jnp.all(reference[planar_indices][:, jnp.array([0, 1, 5])] == 0.0)
 
-    def integrate(indices: np.ndarray, variable: bool) -> Array:
-        """Evaluate one batch of constant or variable strain increments.
-
-        Args:
-            indices: Backbone rows in the batch.
-            variable: Whether to integrate using two Gauss points.
-
-        Returns:
-            Exponential coordinates for each clipped interval.
-        """
+    increments = []
+    columns = []
+    for group in motion_traversal.motion_groups.strain:
+        indices = group.indices
         rows = motion_traversal.steps[indices]
         start, width = lo[indices], span[indices]
         distance = length[indices] * width
         initial = reference[indices]
-        if not variable:
-            delta = eval_strain_delta(
-                motion_traversal, rows, start, packed_params, q, traversal.END
-            )
-            return (initial + delta) * distance[:, None]
-        left = initial + eval_strain_delta(
-            motion_traversal,
-            rows,
-            start + width * (0.5 - 3**0.5 / 6),
-            packed_params,
-            q,
-            traversal.LEFT,
-        )
-        right = initial + eval_strain_delta(
-            motion_traversal,
-            rows,
-            start + width * (0.5 + 3**0.5 / 6),
-            packed_params,
-            q,
-            traversal.RIGHT,
-        )
-        return increment(distance, left, right)
 
-    return tuple(
-        integrate(group.indices, group.variable)
-        for group in motion_traversal.motion_groups.strain
-    ), valid
+        strain = partial(
+            eval_strain_delta, motion_traversal, rows, packed_params=packed_params
+        )
+        if not group.variable:
+            delta = strain(start, q=q, slot=traversal.END)
+            increments.append((initial + delta) * distance[:, None])
+            if directions is not None:
+                columns.append(
+                    strain(start, q=directions, slot=traversal.END)
+                    * distance[:, None, None]
+                )
+            continue
+        first = start + width * (0.5 - 3**0.5 / 6)
+        second = start + width * (0.5 + 3**0.5 / 6)
+        left = initial + strain(first, q=q, slot=traversal.LEFT)
+        right = initial + strain(second, q=q, slot=traversal.RIGHT)
+        if directions is None:
+            increments.append(increment(distance, left, right))
+        else:
+            # Linearize the bracket once, independently of the basis width.
+            value, push = jax.linearize(partial(increment, distance), left, right)
+            increments.append(value)
+            columns.append(
+                jax.vmap(push, in_axes=-1, out_axes=-1)(
+                    strain(first, q=directions, slot=traversal.LEFT),
+                    strain(second, q=directions, slot=traversal.RIGHT),
+                )
+            )
+    return tuple(increments), tuple(columns), valid

@@ -136,6 +136,9 @@ class Traversal:
     root_translations: tuple[int, ...] = ()
     """Mount and joint increments translating the entire mechanism."""
 
+    metric_grid_start: int = 0
+    """First shared interval of a metric frame grid, or zero for static parents."""
+
     @cached_property
     def is_planar(self) -> bool:
         """Check whether every increment preserves the world xy plane.
@@ -225,6 +228,7 @@ class Builder:
         Returns:
             None. Initialize the identity node and physical fields.
         """
+        self.metric_grid_start = 0
         self.frame_rows = frame_rows
         self.model = model
         self.num_worlds = num_worlds
@@ -525,9 +529,13 @@ class Builder:
             for lo, hi in zip(points[:-1], points[1:], strict=True):
                 if not is_absolute_abscissa and np.max(endpoint) <= lo:
                     return parent
+                # For metric queries the containing interval depends on the
+                # current length. Keep complete intervals once and let each
+                # sample select its own incoming pose and final partial step.
+                shared = self.metric_grid_start > 0 and hi < 1.0
                 end = (
                     1.0
-                    if not is_absolute_abscissa and np.min(endpoint) >= hi
+                    if shared or (not is_absolute_abscissa and np.min(endpoint) >= hi)
                     else endpoint
                 )
                 parent = self.add(
@@ -541,7 +549,7 @@ class Builder:
                     cell=cell,
                     lower=lo,
                     upper=hi,
-                    is_absolute_abscissa=is_absolute_abscissa,
+                    is_absolute_abscissa=is_absolute_abscissa and not shared,
                     is_planar=link.link.strain_plane == "xy",
                     coordinate=end,
                 )
@@ -685,6 +693,8 @@ def kinematics(
     num_worlds: int,
     target: sm.Frame,
     frame_rows: tuple[int, ...] | None = None,
+    *,
+    share_metric: bool = False,
 ) -> Traversal:
     """Build the pose and Jacobian traversal for a frame grid.
 
@@ -693,6 +703,7 @@ def kinematics(
         num_worlds: Local world count.
         target: One frame or a sample grid.
         frame_rows: Source rows of physical mounts after regrouping.
+        share_metric: Use dynamic interval selection for native frame batches.
 
     Returns:
         One path per sample with common ancestors shared.
@@ -701,7 +712,23 @@ def kinematics(
         raise TypeError("Supply a target Frame")
     builder = Builder(model, num_worlds, frame_rows, target=target)
     grid = np.atleast_1d(target.coordinate if target.coordinate is not None else 1.0)
-    nodes = [
-        builder.frame(target, column) for column in grid.reshape(grid.shape[0], -1).T
-    ]
-    return builder.finish(nodes, grid.shape[1:])
+    columns = grid.reshape(grid.shape[0], -1).T
+    if share_metric and target.binding == sm.FrameBinding.ABSCISSA and len(columns) > 1:
+        link = model[target.owner].layout
+        gvs = link.spatial_discretization
+        # All potential intervals must use the same local mode indices.
+        # Multiple spans retain the general clipped traversal.
+        if (
+            gvs is not None
+            and not gvs.is_constant
+            and gvs.quadrature.points > 1
+            and link.quadrature is not None
+            and len(link.quadrature.boundaries) == 2
+            and np.any(columns != columns[:1])
+        ):
+            builder.metric_grid_start = len(builder.steps)
+    nodes = [builder.frame(target, column) for column in columns]
+    return replace(
+        builder.finish(nodes, grid.shape[1:]),
+        metric_grid_start=builder.metric_grid_start,
+    )

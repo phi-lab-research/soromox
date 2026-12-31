@@ -215,8 +215,20 @@ def eval_mass_motion(
             linear_columns = columns[nodes, 3:] - small_matrix_product(
                 jax.vmap(skew)(shift), angular
             )
+        elif np.all(schedule.blocks[:, 1] - schedule.blocks[:, 0] == schedule.width):
+            # Translate all columns of each block from the same origin once.
+            nodes = schedule.block_targets(len(com))
+            relative = columns[nodes]
+            shift = frames[:, None, :3, 3] - positions[nodes]
+            spin = relative[:, :, :3]
+            shifted = relative[:, :, 3:] - small_matrix_product(
+                jax.vmap(jax.vmap(skew))(shift), spin
+            )
+            angular = spin.swapaxes(1, 2).reshape(len(com), 3, v.size)
+            linear_columns = shifted.swapaxes(1, 2).reshape(len(com), 3, v.size)
         else:
-            nodes = schedule.column_targets(len(com))
+            widths = schedule.blocks[:, 1] - schedule.blocks[:, 0]
+            nodes = np.repeat(schedule.block_targets(len(com)), widths, axis=1)
             relative = columns.mT[nodes, local]
             shift = frames[:, None, :3, 3] - positions[nodes]
             angular = relative[:, :, :3].mT
