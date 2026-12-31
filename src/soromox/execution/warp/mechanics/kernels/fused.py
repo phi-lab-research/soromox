@@ -11,6 +11,7 @@ from ..assembly import (
     accumulate_point_inertia,
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
+    match_projection,
     update_cached_params,
 )
 from ..dense import eval_forward_dynamics, factor_and_solve
@@ -256,7 +257,10 @@ def evaluate_mechanics_kernel(
         operation_id == _DYNAMICS_TERMS  # noqa: SIM109 - Warp requires scalar comparisons.
         or operation_id == _FORWARD_DYNAMICS
     )
-    compute_inertia = combined or operation_id == _INERTIA_MATRIX
+    reuse = match_projection(
+        dynamics_workspace, packed_params, world, configuration_offset, num_dofs
+    )
+    compute_inertia = (combined or operation_id == _INERTIA_MATRIX) and not reuse
     if dynamics_workspace.inertia_only:
         combined = False
     compute_coriolis = combined or operation_id == _CORIOLIS_FORCE
@@ -274,6 +278,7 @@ def evaluate_mechanics_kernel(
         num_dofs,
         operation_id != _PASSIVE_FORCE,
         compute_coriolis,
+        reuse,
     )
     if (
         not initialize_armature_and_passive_terms(
@@ -320,6 +325,11 @@ def evaluate_mechanics_kernel(
                 compute_gravity,
             )
     if dynamics_workspace.inertia_only:
+        if dynamics_workspace.projected_matrix.shape[0] > 0:
+            for i in range(num_dofs * num_dofs):
+                dynamics_workspace.projected_matrix[world, i] = (
+                    dynamics_workspace.terms[world, i]
+                )
         solved = factor_and_solve(
             dynamics_workspace.terms, result, world, num_dofs, False
         )

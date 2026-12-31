@@ -9,7 +9,7 @@ import soromox as smx
 from soromox import NumericalError
 from soromox import model as sm
 from tests.cases.mechanisms import compliant_arm, rotary_stage, uniform_rod
-from tests.execution.integration_cases import rotor
+from tests.execution.integration_cases import coupled_joints, rotor
 
 
 def check_constraints(prepare: Callable, host: Callable) -> None:
@@ -659,3 +659,39 @@ def check_projection_budget(prepare: Callable, host: Callable) -> None:
     np.testing.assert_allclose(host(result.q), 0.0, atol=2.0e-11)
     np.testing.assert_allclose(host(result.v), 0.0, atol=2.0e-11)
     np.testing.assert_allclose(host(guess.q)[1, 0], 0.2)
+
+
+def check_projected_impedance(prepare: Callable, host: Callable) -> None:
+    """Check that projection retains armature once and adds fresh implicit terms.
+
+    Args:
+        prepare: Bind two double precision worlds.
+        host: Convert a native array to NumPy.
+    """
+    tree = coupled_joints().spec
+    lock = sm.CoordinateConstraint(
+        "lock", tree.joints[1].coordinate(), 0.2, relation="equal"
+    )
+    runtime = prepare(tree.with_constraints(lock).build())
+    params = runtime.parameters()
+    method = runtime.integrator(smx.LinearlyImplicitEuler(), dt=0.002)
+    initial = runtime.state(
+        params,
+        q=runtime.import_arrays(np.array([[0.2, 0.2], [0.5, 0.2]])),
+        v=runtime.import_arrays(np.array([[0.1, -0.2], [-0.8, 0.3]])),
+    )
+    for armature in (0.01, 0.08):
+        fields = params.at[tree.joints[0]].set(
+            armature=runtime.import_arrays(np.array([armature, armature * 2]))
+        )
+        rollout = method.rollout(fields, initial, duration=0.006)
+        expected = initial
+        for _ in range(3):
+            expected = method.step(fields, expected)
+        actual = rollout.continuation.state
+        np.testing.assert_allclose(
+            host(actual.q), host(expected.q), rtol=1e-10, atol=1e-11
+        )
+        np.testing.assert_allclose(
+            host(actual.v), host(expected.v), rtol=1e-10, atol=1e-11
+        )

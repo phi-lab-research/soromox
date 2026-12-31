@@ -10,6 +10,7 @@ from ..assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
+    match_projection,
     update_cached_params,
 )
 from ..kinematics import (
@@ -102,6 +103,24 @@ def compose_cuda_node_pose(
 
 
 @wp.func
+def initialize_motion_root(motion_workspace: MotionWorkspace, world: int) -> None:
+    """Set the world pose to identity and clear its velocity columns.
+
+    Args:
+        motion_workspace: Reusable motion buffers.
+        world: Local world index.
+
+    Returns:
+        None. Initialize node zero before composing local increments.
+    """
+    root = Motion()
+    root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
+    motion_workspace.poses[world, 0] = root
+    for j in range(motion_workspace.motion_columns.shape[2]):
+        motion_workspace.motion_columns[world, 0, j] = Vec6d()
+
+
+@wp.func
 def initialize_cuda_motion(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
@@ -125,13 +144,12 @@ def initialize_cuda_motion(
     Returns:
         Whether the inputs, joint parameters and increments are valid.
     """
-    root = Motion()
-    root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
-    motion_workspace.poses[world, 0] = root
-    for j in range(motion_workspace.motion_columns.shape[2]):
-        motion_workspace.motion_columns[world, 0, j] = Vec6d()
-    ok = initialize_armature_and_passive_terms(
+    initialize_motion_root(motion_workspace, world)
+    match_projection(
         dynamics_workspace, packed_params, world, configuration_offset, num_dofs
+    )
+    ok = initialize_armature_and_passive_terms(
+        dynamics_workspace, packed_params, world, configuration_offset, num_dofs, True
     )
     for j in range(packed_params.shape[1]):
         if not wp.isfinite(packed_params[world, j]):
@@ -181,18 +199,10 @@ def compose_motion_cuda_kernel(
     )
     for node in range(1, motion_workspace.steps.shape[0]):
         parent = int(motion_workspace.steps[node, traversal.PARENT])
-        start, stop = active_columns(motion_workspace, node)
         base = motion_workspace.poses[world, parent]
         compose_cuda_node_pose(
             motion_workspace, world, node, base, not dynamics_workspace.inertia_only
         )
-        for j in range(num_dofs):
-            column = motion_workspace.motion_columns[world, parent, j]
-            if j >= start and j < stop:
-                column += transport(
-                    base, motion_workspace.motion_columns[world, node, j]
-                )
-            motion_workspace.motion_columns[world, node, j] = column
     # Refresh each rigid aggregate once before parallel site projection.
     if update_cached_params(dynamics_workspace, packed_params, world):
         for site in range(dynamics_workspace.rigid_group_sizes.shape[0]):
@@ -208,3 +218,26 @@ def compose_motion_cuda_kernel(
                     True,
                 )
     status_codes[world] = wp.where(ok, 0, _INVALID_INPUT)
+
+
+@wp.kernel
+def compose_motion_columns_cuda_kernel(motion_workspace: MotionWorkspace) -> None:
+    """Propagate dense Jacobian columns independently after composing poses.
+
+    Args:
+        motion_workspace: World poses and the local columns of each increment.
+
+    Returns:
+        None. One thread owns a column throughout the tree in parent order.
+    """
+    world, column_index = wp.tid()
+    for node in range(1, motion_workspace.steps.shape[0]):
+        parent = int(motion_workspace.steps[node, traversal.PARENT])
+        start, stop = active_columns(motion_workspace, node)
+        column = motion_workspace.motion_columns[world, parent, column_index]
+        if start <= column_index and column_index < stop:
+            column += transport(
+                motion_workspace.poses[world, parent],
+                motion_workspace.motion_columns[world, node, column_index],
+            )
+        motion_workspace.motion_columns[world, node, column_index] = column

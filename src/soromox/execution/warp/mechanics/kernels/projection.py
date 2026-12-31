@@ -8,6 +8,7 @@ from ...math.spatial import Vec6d, angular_part, linear_part
 from ..assembly import (
     DynamicsWorkspace,
     eval_cuda_projection_site,
+    has_projection,
     point_dynamics,
     resolve_cuda_site_index,
 )
@@ -84,12 +85,14 @@ def project_sites_cuda_kernel(
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
+    reuse = has_projection(dynamics_workspace, world)
     for j in range(num_dofs):
         column = point_column(motion_workspace.motion_columns[world, node, j], position)
         angular = angular_part(column)
         linear = linear_part(column)
-        sites.columns[site, world, j] = column
-        sites.moments[site, world, j] = tensor * angular
+        if not reuse:
+            sites.columns[site, world, j] = column
+            sites.moments[site, world, j] = tensor * angular
         if dynamics_workspace.inertia_only:
             continue
         sites.loads[site, world, j] = body.mass * wp.dot(linear, acceleration) + wp.dot(

@@ -37,9 +37,11 @@ def eval_recursive_dynamics(
     generalized_input: Array,
     reference_abscissas: Array,
     solve_additional_loads: Array | None = None,
+    physical_inertia: Array | None = None,
+    retain_inertia: bool = False,
     dt: float = 0.0,
     impedance_decomposition: CoordinateImpedanceDecomposition | None = None,
-) -> tuple[Array, Array]:
+) -> tuple[Array | tuple[Array, Array], Array]:
     """Evaluate tree dynamics without materializing station Jacobians or M.
 
     Args:
@@ -52,11 +54,14 @@ def eval_recursive_dynamics(
         generalized_input: Prescribed acceleration or effort with optional extra load rows.
         reference_abscissas: Reference endpoints in meters or link fractions.
         solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
+        physical_inertia: Local blocks at this configuration before elimination and implicit terms.
+        retain_inertia: Return the physical blocks with the response.
         dt: Implicit passive interval in seconds, or zero.
         impedance_decomposition: Nonlocal impedance directions or None for independent blocks.
 
     Returns:
-        Generalized effort or acceleration and status code.
+        Generalized effort or acceleration and status code. When requested,
+        pair the response with its physical blocks before elimination.
     """
     compute_bias = name not in ("inertia_product", "inertia_response")
     uses_quaternion_base = q.size != v.size
@@ -121,13 +126,15 @@ def eval_recursive_dynamics(
     angular, linear = attachment_motion_maps(
         positions, columns, anchors[owners], targets, centers=poses[sites, :3, 3]
     )
-    kinetic = small_matrix_product(
-        small_matrix_product(angular.mT, tensor[sites]), angular
-    ) + mass[sites, None, None] * (small_matrix_product(linear.mT, linear))
-    blocks = _group_sum(kinetic, owners, count)
-    # Unit pivots on unused padding keep local solves independent of block width.
-    diagonal = jnp.append(joint_armature, 1)[indices]
-    blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
+    blocks = physical_inertia
+    if blocks is None:
+        kinetic = small_matrix_product(
+            small_matrix_product(angular.mT, tensor[sites]), angular
+        ) + mass[sites, None, None] * (small_matrix_product(linear.mT, linear))
+        blocks = _group_sum(kinetic, owners, count)
+        # Unit pivots on unused padding keep local solves independent of block width.
+        diagonal = jnp.append(joint_armature, 1)[indices]
+        blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
     if effective_inertia_correction is not None:
         local_inertia_correction = jnp.pad(
             effective_inertia_correction, ((0, 1), (0, 0))
@@ -413,7 +420,8 @@ def eval_recursive_dynamics(
         jnp.where(singular, int(StatusCode.SINGULAR), 0),
         int(StatusCode.INVALID_INPUT),
     )
-    return jnp.where(code == 0, value, jnp.nan), code
+    value = jnp.where(code == 0, value, jnp.nan)
+    return ((value, blocks) if retain_inertia else value), code
 
 
 def _group_sum(values: Array, owners: np.ndarray, count: int) -> Array:

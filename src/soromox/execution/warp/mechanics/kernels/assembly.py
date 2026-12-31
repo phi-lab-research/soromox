@@ -3,7 +3,7 @@
 import warp as wp
 
 from ...math.spatial import angular_part, linear_part
-from ..assembly import DynamicsWorkspace
+from ..assembly import DynamicsWorkspace, has_projection
 from .projection import CudaSiteContributions
 
 wp.set_module_options({"enable_backward": False})
@@ -43,14 +43,22 @@ def assemble_terms_cuda_kernel(
                 local_row = row - bounds[0]
                 slot = bounds[2] + local_row * (local_row + 1) // 2 + column - bounds[0]
                 value += dynamics_workspace.site_inertia_corrections[slot, world]
-        for site in range(sites.loads.shape[0]):
-            first = sites.columns[site, world, row]
-            second = sites.columns[site, world, column]
-            mass = sites.loads[site, world, 3 * num_dofs]
-            # Preserve the fused contraction order even on ill-conditioned rods.
-            value += mass * wp.dot(linear_part(first), linear_part(second)) + wp.dot(
-                angular_part(first), sites.moments[site, world, column]
-            )
+        if has_projection(dynamics_workspace, world):
+            value += dynamics_workspace.projected_matrix[world, index]
+        else:
+            for site in range(sites.loads.shape[0]):
+                first = sites.columns[site, world, row]
+                second = sites.columns[site, world, column]
+                mass = sites.loads[site, world, 3 * num_dofs]
+                # Preserve the fused contraction order even on ill-conditioned rods.
+                value += mass * wp.dot(
+                    linear_part(first), linear_part(second)
+                ) + wp.dot(angular_part(first), sites.moments[site, world, column])
+        if (
+            dynamics_workspace.inertia_only
+            and dynamics_workspace.projected_matrix.shape[0] > 0
+        ):
+            dynamics_workspace.projected_matrix[world, index] = value
         if row != column:
             terms[world, column * num_dofs + row] = value
         terms[world, index] = value

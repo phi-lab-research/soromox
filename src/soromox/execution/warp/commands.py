@@ -14,6 +14,7 @@ from ..arrays import Control, Data, Parameters
 
 if TYPE_CHECKING:
     from ..runtime import ModelRuntime
+    from .mechanics.workspace import _MechanicsBuffers
 
 
 class FieldTables:
@@ -23,6 +24,7 @@ class FieldTables:
         self.keep_alive: list[Any] = []
         self.tables: dict[Callable, wp.array] = {}
         self.sources: dict[Callable, Data] = {}
+        self.projected_inertia: _MechanicsBuffers | None = None
         self.frame_configurations: dict[tuple, wp.array] | None = None
 
     def bind(self, builder: Callable, source: Data) -> wp.array:
@@ -50,6 +52,10 @@ class FieldTables:
         Returns:
             None. Update device descriptors before their first use.
         """
+        if self.projected_inertia is not None:
+            self.projected_inertia.dynamics_workspace.projected_configuration.fill_(
+                float("nan")
+            )
         if self.frame_configurations:
             # A replay may edit physical fields in place without changing q.
             for configuration in self.frame_configurations.values():

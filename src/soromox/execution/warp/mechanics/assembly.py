@@ -36,6 +36,9 @@ class DynamicsWorkspace:
         site_stiffness_ranges: First coordinate, exclusive end and storage offset per
             CUDA site for material force and implicit stiffness projection.
         site_inertia_corrections: Packed lower triangles of the site corrections by world.
+        projected_configuration: Configuration saved by velocity projection, empty outside a bilateral rollout.
+        projected_matrix: Physical dense inertia including armature, before factorization.
+        reuse_inertia: Whether each world has a matching projected configuration.
         inertia_only: Factor physical inertia without computing free acceleration.
         compute_stiffness: Whether to assemble elastic stiffness terms.
         mass_sites: Quadrature and mass site descriptors in traversal order.
@@ -64,6 +67,9 @@ class DynamicsWorkspace:
     max_block_dofs: int
     site_stiffness_ranges: wp.array[wp.vec3i]
     site_inertia_corrections: wp.array2d[wp.float64]
+    projected_configuration: wp.array2d[wp.float64]
+    projected_matrix: wp.array2d[wp.float64]
+    reuse_inertia: wp.array[int]
     inertia_only: bool
     compute_stiffness: bool
     mass_sites: wp.array2d[wp.float64]
@@ -85,12 +91,67 @@ class DynamicsWorkspace:
 
 
 @wp.func
+def match_projection(
+    workspace: DynamicsWorkspace,
+    packed: wp.array2d[wp.float64],
+    world: int,
+    offset: int,
+    num_dofs: int,
+) -> bool:
+    """Publish a projection or consume it once at an identical configuration.
+
+    Args:
+        workspace: Rollout storage shared by projection and dynamics.
+        packed: Packed physical fields and stage inputs.
+        world: Local world index.
+        offset: Velocity aligned configuration offset.
+        num_dofs: Number of velocity columns.
+
+    Returns:
+        Whether the preceding physical projection can supply this stage.
+    """
+    q = workspace.projected_configuration
+    width = q.shape[1]
+    if width == 0:
+        return False
+    first = offset + num_dofs - width
+    reuse = not workspace.inertia_only
+    for i in range(width):
+        value = packed[world, first + i]
+        if workspace.inertia_only:
+            q[world, i] = value
+        elif q[world, i] != value:
+            reuse = False
+    if not workspace.inertia_only:
+        q[world, 0] = wp.float64(wp.nan)
+    workspace.reuse_inertia[world] = wp.where(reuse, 1, 0)
+    return reuse
+
+
+@wp.func
+def has_projection(workspace: DynamicsWorkspace, world: int) -> bool:
+    """Check the match recorded by the world initialization kernel.
+
+    Args:
+        workspace: Mechanical storage for this stage.
+        world: Local world index.
+
+    Returns:
+        Whether physical inertia is available for this world.
+    """
+    if workspace.reuse_inertia.shape[0] == 0:
+        return False
+    return workspace.reuse_inertia[world] != 0
+
+
+@wp.func
 def initialize_armature_and_passive_terms(
     dynamics_workspace: DynamicsWorkspace,
     packed_params: wp.array2d[wp.float64],
     world: int,
     configuration_offset: int,
     num_dofs: int,
+    parallel_assembly: bool = False,
 ) -> bool:
     """Initialize inertia and passive compensation in velocity order.
 
@@ -100,6 +161,7 @@ def initialize_armature_and_passive_terms(
         world: Group row.
         configuration_offset: Index of the first configuration coordinate.
         num_dofs: Velocity width.
+        parallel_assembly: Restore projected entries in the CUDA matrix kernel.
 
     Returns:
         True when scalar joint axes have unit length and planar reference
@@ -119,7 +181,17 @@ def initialize_armature_and_passive_terms(
     passive = num_dofs * num_dofs + 2 * num_dofs
     if dynamics_workspace.recursive:
         passive = 0
-    for j in range(dynamics_workspace.terms.shape[1]):
+    restore = not dynamics_workspace.recursive and has_projection(
+        dynamics_workspace, world
+    )
+    clear_from = int(0)
+    if restore and not parallel_assembly:
+        clear_from = num_dofs * num_dofs
+        for i in range(clear_from):
+            dynamics_workspace.terms[world, i] = dynamics_workspace.projected_matrix[
+                world, i
+            ]
+    for j in range(clear_from, dynamics_workspace.terms.shape[1]):
         dynamics_workspace.terms[world, j] = wp.float64(0.0)
     for j in range(dynamics_workspace.scalar_joint_offsets.shape[0]):
         index = dynamics_workspace.scalar_joint_offsets[j, 0]
@@ -135,9 +207,10 @@ def initialize_armature_and_passive_terms(
         slot = index * num_dofs + index
         if dynamics_workspace.recursive:
             slot = num_dofs + index
-        dynamics_workspace.terms[world, slot] = packed_params[
-            world, field + layout.ARMATURE
-        ]
+        if not restore:
+            dynamics_workspace.terms[world, slot] = packed_params[
+                world, field + layout.ARMATURE
+            ]
         if dynamics_workspace.inertia_only:
             continue
         stiffness = packed_params[world, field + layout.STIFFNESS]

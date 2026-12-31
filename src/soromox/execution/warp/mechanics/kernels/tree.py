@@ -10,6 +10,7 @@ from ..assembly import (
     DynamicsWorkspace,
     eval_cuda_projection_site,
     eval_site_mass_properties,
+    has_projection,
     resolve_cuda_site_index,
     update_cached_params,
 )
@@ -202,17 +203,21 @@ def project_block_sites_cuda_kernel(
     inertia, wrench = eval_site_inertia_and_wrench(
         dynamics_workspace, motion_workspace, world, physical_site, gravity
     )
+    reuse = has_projection(dynamics_workspace, world)
     boundary = sites.boundary_offsets[site]
     if boundary[0] >= 0:
-        sites.inertia[boundary[0], world] = inertia
+        if not reuse:
+            sites.inertia[boundary[0], world] = inertia
         sites.wrench[boundary[0], world] = wrench
     for a in range(width):
         screw = motion_workspace.motion_columns[world, node, a]
+        if not dynamics_workspace.inertia_only:
+            sites.effort[site_range[2] + a, world] = wp.dot(wrench, screw)
+        if reuse:
+            continue
         momentum = inertia * screw
         if boundary[1] >= 0:
             sites.momentum[boundary[1] + a, world] = momentum
-        if not dynamics_workspace.inertia_only:
-            sites.effort[site_range[2] + a, world] = wp.dot(wrench, screw)
         row = site_range[3] + a * (a + 1) // 2
         for k in range(a + 1):
             sites.inertia_triangle[row + k, world] = wp.dot(

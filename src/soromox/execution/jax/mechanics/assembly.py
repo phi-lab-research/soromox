@@ -1,5 +1,7 @@
 """Project distributed and attached inertias through a tree of motion increments."""
 
+from typing import NamedTuple
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -12,6 +14,15 @@ from ..math.lie_algebra import se3
 from .configuration import configuration_rate_matrix
 from .kinematics import eval_frame_motion, point_jacobians
 from .strain_basis import eval_strain_basis
+
+
+class DenseInertia(NamedTuple):
+    """Physical matrix and center motion maps evaluated during projection."""
+
+    matrix: Array
+    """Generalized inertia including armature."""
+    columns: Array
+    """World angular and linear motion columns per mass center."""
 
 
 def _mass_properties(
@@ -317,7 +328,9 @@ def assemble(
     reference_abscissas: Array,
     *,
     dt: float = 0.0,
-) -> tuple[DynamicsTerms[Array] | Array, Array]:
+    physical_inertia: DenseInertia | None = None,
+    retain_inertia: bool = False,
+) -> tuple[DynamicsTerms[Array] | Array | DenseInertia, Array]:
     """Assemble compensation efforts, generalized inertia or a scalar energy.
 
     Args:
@@ -328,9 +341,11 @@ def assemble(
         v: Generalized velocities.
         reference_abscissas: Attachment locations in meters or link fractions for this world.
         dt: Implicit passive interval in seconds, or zero.
+        physical_inertia: Physical matrix and motion columns at the accepted pose.
+        retain_inertia: Return physical inertia and columns for the next stage.
 
     Returns:
-        Named mechanical terms or a scalar energy and the domain check.
+        Mechanical terms, retained inertia or scalar energy and the domain check.
 
     Raises:
         UnsupportedQueryError: If no dynamics assembly is defined for the query.
@@ -441,7 +456,11 @@ def assemble(
             energy -= mass @ (frames[:, :3, 3] @ packed_params[:3])
         return energy, valid
 
-    matrix = jnp.diag(joint_armature)
+    matrix = (
+        jnp.diag(joint_armature)
+        if physical_inertia is None
+        else physical_inertia.matrix
+    )
     if effective_inertia_correction is not None:
         matrix += effective_inertia_correction
     coriolis = jnp.zeros_like(v)
@@ -471,7 +490,37 @@ def assemble(
 
     q = physical
     rate = None
-    if coupled or name == "coriolis_force":
+    acceleration = None
+    if physical_inertia is not None:
+        # Differentiate J(q) v in the direction qdot with v held fixed.
+        # This needs two directional products instead of a full Jacobian.
+        def center_velocity(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
+            """Compute the velocity of every mass center.
+
+            Args:
+                configuration: Coordinates, including any floating quaternion.
+
+            Returns:
+                Center velocities, poses and a validity flag.
+            """
+            direction = (
+                configuration_rate_matrix(configuration) @ v
+                if uses_quaternion_base
+                else v
+            )
+            frames, derivative, aux = jax.jvp(
+                poses, (configuration,), (direction,), has_aux=True
+            )
+            return point_jacobians(frames, derivative[..., None])[..., 0], aux
+
+        J = physical_inertia.columns
+        _, acceleration, (frames, ok) = jax.jvp(
+            center_velocity,
+            (q,),
+            (configuration_rate_matrix(q) @ v if uses_quaternion_base else v,),
+            has_aux=True,
+        )
+    elif coupled or name == "coriolis_force":
         J, rate, (frames, ok) = jax.jvp(
             jacobians,
             (q,),
@@ -488,27 +537,33 @@ def assemble(
     if dynamics_layout.supports_planar_inertia:
         spin = angular[:, 2]
         iz = inertia[:, 2, 2]
-        matrix += jnp.einsum("sn,sm,s->nm", spin, spin, iz) + jnp.einsum(
-            "sin,sim,s->nm", linear[:, :2], linear[:, :2], mass
-        )
+        if physical_inertia is None:
+            matrix += jnp.einsum("sn,sm,s->nm", spin, spin, iz) + jnp.einsum(
+                "sin,sim,s->nm", linear[:, :2], linear[:, :2], mass
+            )
         if rate is not None:
             acceleration = rate @ v
+        if acceleration is not None:
             coriolis = spin.T @ (iz * acceleration[:, 2]) + jnp.einsum(
                 "sin,si,s->n", linear[:, :2], acceleration[:, 3:5], mass
             )
     elif name != "gravity_force":
         rotation = frames[:, :3, :3]
         world = rotation @ inertia @ rotation.transpose(0, 2, 1)
-        matrix += jnp.einsum("sin,sij,sjm->nm", angular, world, angular) + jnp.einsum(
-            "s,sin,sim->nm", mass, linear, linear
-        )
-        if rate is not None:
+        if physical_inertia is None:
+            matrix += jnp.einsum(
+                "sin,sij,sjm->nm", angular, world, angular
+            ) + jnp.einsum("s,sin,sim->nm", mass, linear, linear)
+        if rate is not None or acceleration is not None:
             omega = angular @ v
-            acceleration = rate @ v
+            if rate is not None:
+                acceleration = rate @ v
             moment = jnp.einsum("sij,sj->si", world, acceleration[:, :3]) + jnp.cross(
                 omega, jnp.einsum("sij,sj->si", world, omega)
             )
             coriolis = jnp.einsum("sin,si->n", angular, moment) + jnp.einsum(
                 "s,sin,si->n", mass, linear, acceleration[:, 3:]
             )
+    if retain_inertia:
+        return DenseInertia(matrix, J), valid
     return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid

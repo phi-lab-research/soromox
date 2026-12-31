@@ -148,6 +148,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
         *,
         scratch=None,
         projected: State | None = None,
+        projected_inertia_cache: InitialConstraintResponse | None = None,
     ):
         """Evaluate one proposal and commit successful rows together.
 
@@ -159,6 +160,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
             out: Optional Warp destination.
             scratch: Optional rollout storage for stage values and trial states.
             projected: Accepted entry state within a rollout. Keep state for rollback.
+            projected_inertia_cache: Physical inertia at step entry, refreshed after endpoint projection.
 
         Returns:
             Accepted state and accumulated diagnostics.
@@ -177,7 +179,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
 
         # A later stage can overwrite the factor workspace. Retain the
         # applied columns only, and never use implicit factors for constraint impulses.
-        initial_response = None
+        initial_response = projected_inertia_cache
         if self.runtime.has_constraints and len(self.runtime.groups) == 1:
             owners = self.runtime.constraint_owners[self.runtime.models[0]]
             if (
@@ -241,6 +243,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
                 status,
                 initial_state=initial_state,
                 initial_response=initial_response,
+                projected_inertia_cache=projected_inertia_cache,
             )
         return ops.integration.commit(state, proposal, status, out, scratch=scratch)
 

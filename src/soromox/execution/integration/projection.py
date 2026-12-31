@@ -28,6 +28,7 @@ class ConstrainedIntegrator:
         *,
         initial_state: State | None = None,
         initial_response: InitialConstraintResponse | None = None,
+        projected_inertia_cache: InitialConstraintResponse | None = None,
     ) -> tuple[State, Status | None]:
         """Correct a proposed state to satisfy position and velocity constraints.
 
@@ -41,6 +42,7 @@ class ConstrainedIntegrator:
             status: Previous failures in this step.
             initial_state: Step start when correcting an endpoint, otherwise None.
             initial_response: First stage equations and physical response if available.
+            projected_inertia_cache: Optional destination for physical inertia at the projected endpoint.
 
         Returns:
             Corrected state and diagnostics, preserving any earlier failure.
@@ -87,12 +89,12 @@ class ConstrainedIntegrator:
             )
             check = runtime._ops.merge_status(impulse_status, projected)
         else:
-            value, check = runtime.project_state(
+            value, check = runtime._project_state(
                 params,
                 trial_state,
-                max_iterations=self.projection_max_iterations,
-                tolerance=self.projection_tolerance,
-                errors="return",
+                self.projection_max_iterations,
+                self.projection_tolerance,
+                projected_inertia_cache,
             )
         return value, check if status is None else runtime._ops.merge_status(
             status, check
