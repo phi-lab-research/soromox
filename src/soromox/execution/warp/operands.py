@@ -69,16 +69,20 @@ def can_read_on_host(value: wp.array) -> bool:
     return not value.device.is_capturing
 
 
-def validate(runtime: ModelRuntime, value: Any, name: str) -> None:
+def validate(
+    runtime: ModelRuntime, value: Any, name: str, *, dtype: Any = None
+) -> None:
     """Validate the complete native storage contract.
 
     Args:
         runtime: Owning runtime.
         value: Array to validate.
         name: Field name for diagnostics.
+        dtype: Required storage type for a working buffer. Defaults to runtime precision.
     """
-    if not isinstance(value, wp.array) or value.dtype != getattr(wp, runtime.dtype):
-        raise TypeError(f"{name}: expected Warp {runtime.dtype}")
+    expected = getattr(wp, runtime.dtype) if dtype is None else dtype
+    if not isinstance(value, wp.array) or value.dtype != expected:
+        raise TypeError(f"{name}: expected Warp {expected.__name__}")
     if value.device != runtime.device or not value.is_contiguous:
         raise ValueError(f"{name}: expected contiguous storage on {runtime.device}")
 

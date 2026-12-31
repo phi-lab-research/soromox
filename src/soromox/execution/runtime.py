@@ -1063,7 +1063,8 @@ class ModelRuntime(ConstrainedDynamics):
                 ``(1, nv)`` or ``(W, nv)``, or a dictionary by model. Defaults to zero.
             errors: Use "raise" for a host check or "return" for device diagnostics.
             workspace: Reusable Warp scratch for this query and frame selection.
-            out: Independent Warp result buffers in runtime precision.
+            out: Independent Warp result buffers. Supply float64 buffers to retain
+                the solve precision with float32 inputs. Defaults to runtime precision.
             status: Warp diagnostics in global world order.
 
         Returns:

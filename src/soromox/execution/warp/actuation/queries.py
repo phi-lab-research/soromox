@@ -293,7 +293,7 @@ def evaluate_actuation_kernel(
     gear_index = projection_layout.channels[channel_index, layout.GEAR_INDEX]
     if gear_index >= 0:
         gears = params[gear_index].values
-        gear = gears[local_world_id % gears.shape[0]]
+        gear = type(q[0, 0])(gears[local_world_id % gears.shape[0]])
         if gear == type(gear)(0.0):
             gear = type(gear)(wp.nan)
         q_index = projection_layout.channels[channel_index, layout.COORDINATE_Q]
@@ -357,7 +357,9 @@ def project_actuation_kernel(
     num_efforts = effort.shape[1]
     columns = actuation_matrix.shape[2]
     for dof in range(num_dofs):
-        value = external_force[local_world_id % external_force.shape[0], dof]
+        value = type(v[0, 0])(
+            external_force[local_world_id % external_force.shape[0], dof]
+        )
         if accumulate_generalized_force and columns > 0:
             value += actuation_matrix[local_world_id, dof, 0]
         for channel_index in range(0 if accumulate_generalized_force else num_efforts):
@@ -759,7 +761,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
             ) = terms
         else:
             coordinates = wp.empty(
-                (num_worlds, num_efforts), dtype=dtype, device=device
+                (num_worlds, num_efforts), dtype=v.dtype, device=device
             )
             transmission_rates, effort = (
                 wp.empty_like(coordinates),
@@ -773,7 +775,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                 generalized_force.reshape((num_worlds, num_dofs, 1))
                 if compute_efforts and num_efforts and num_dofs
                 else wp.empty(
-                    (num_worlds, num_dofs, num_efforts), dtype=dtype, device=device
+                    (num_worlds, num_dofs, num_efforts), dtype=v.dtype, device=device
                 )
             )
             terms = ActuationTerms(

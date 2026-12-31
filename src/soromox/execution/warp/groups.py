@@ -112,7 +112,7 @@ class LayoutGroup:
             owner, entity, name = key
             if owner not in self.spans:
                 continue
-            self.runtime._ops.validate(self.runtime, source, name)
+            data._validate_leaf(source, name)
             if source.shape[0] not in (1, self.spans[owner][1]):
                 raise ValueError("Incorrect local world count")
             local = model, self.owners[owner, entity], name
@@ -158,8 +158,8 @@ class LayoutGroup:
             submit.retain(pairs)
             dim = (len(pairs), max(n for _, n in ranges))
             inputs = [
-                describe_fields(self.runtime, sources),
-                describe_fields(self.runtime, targets),
+                describe_fields(self.runtime, sources, dtype=sources[0].dtype),
+                describe_fields(self.runtime, targets, dtype=targets[0].dtype),
                 wp.array(ranges, dtype=int, device=device),
                 reverse is not None,
             ]

@@ -319,7 +319,7 @@ def _solve_rows(
     rank = wp.empty(worlds, dtype=int, device=device)
     num_dependent_rows = wp.empty_like(rank)
     codes = wp.empty_like(rank)
-    tolerance = 1.0e-11 if free.dtype == wp.float64 else 3.0e-5
+    tolerance = 1.0e-11 if runtime.dtype == "float64" else 3.0e-5
     if out is None:
         out = wp.empty_like(free)
     inputs = [

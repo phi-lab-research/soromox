@@ -843,7 +843,13 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             for field, shape in zip(
                 _arrays(dest), _arrays(group.layout.shape), strict=True
             ):
-                runtime._ops.validate(runtime, field, "out")
+                wide = (
+                    name == "forward_dynamics"
+                    and getattr(field, "dtype", None) == wp.float64
+                )
+                runtime._ops.validate(
+                    runtime, field, "out", dtype=wp.float64 if wide else None
+                )
                 start, end = _storage(field)
                 if field.shape != shape or any(
                     start < stop and begin < end for begin, stop in occupied
