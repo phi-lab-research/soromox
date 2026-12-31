@@ -120,7 +120,9 @@ def test_endpoint_history() -> None:
     solver = run.integrator(smx.SemiImplicitEuler(), dt=0.001)
     params = run.parameters()
     state = run.state(params)
-    control = run.control(motor=jnp.array([[1.0], [jnp.nan]], dtype=jnp.float32))
+    control = run.control(
+        motor=run.import_arrays(np.array([[1.0], [np.nan]], dtype=np.float32))
+    )
     result, status = solver.rollout(
         params, state, control, duration=0.003, errors="return"
     )
