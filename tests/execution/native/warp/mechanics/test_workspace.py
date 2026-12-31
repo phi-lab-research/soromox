@@ -194,7 +194,7 @@ def test_mechanics_launches(device: str, name: str) -> None:
                     (1, rod.num_generalized_velocities),
                 ),
                 (kernels.project_sites_cuda_kernel, stages.sites.loads.shape[:2]),
-                (kernels.assemble_terms_cuda_kernel, (stages.term_count, 1)),
+                (kernels.assemble_terms_cuda_kernel, (stages.assembly_size, 1)),
                 (export_terms_cuda_kernel, 32),
             ]
             continue

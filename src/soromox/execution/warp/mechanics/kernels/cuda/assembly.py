@@ -3,7 +3,7 @@
 import warp as wp
 
 from .....status import StatusCode
-from ....math.spatial import angular_part, linear_part
+from ....math.spatial import Vec6d, angular_part, linear_part
 from ...assembly import DynamicsWorkspace, has_projection
 from .projection import CudaSiteContributions
 
@@ -11,16 +11,100 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.func
-def assemble_term(
+def _initial_entry(
+    work: DynamicsWorkspace, world: int, width: int, row: int, column: int, cached: bool
+) -> wp.float64:
+    """Read a lower triangle entry before adding projected mass terms.
+
+    Args:
+        work: Armature, material corrections and projected inertia.
+        world: Model row.
+        width: Velocity dimension.
+        row: Inertia row in the tile.
+        column: Inertia column in the tile.
+        cached: Whether the physical inertia has already been assembled.
+
+    Returns:
+        Initial value, or zero for a masked entry.
+    """
+    if row >= width or column > row:
+        return wp.float64(0.0)
+    index = row * width + column
+    value = work.terms[world, index]
+    for site in range(work.site_stiffness_ranges.shape[0]):
+        bounds = work.site_stiffness_ranges[site]
+        if column >= bounds[0] and row < bounds[1]:
+            local_row = row - bounds[0]
+            slot = bounds[2] + local_row * (local_row + 1) // 2 + column - bounds[0]
+            value += work.site_inertia_corrections[slot, world]
+    if cached:
+        value += work.projected_matrix[world, index]
+    return value
+
+
+@wp.func
+def _store_entry(
+    work: DynamicsWorkspace,
+    world: int,
+    width: int,
+    row: int,
+    column: int,
+    value: wp.float64,
+) -> None:
+    """Publish one entry and its symmetric counterpart.
+
+    Args:
+        work: Matrix workspace and optional projection cache.
+        world: Model row.
+        width: Velocity dimension.
+        row: Inertia row in the tile.
+        column: Inertia column in the tile.
+        value: Final generalized inertia entry.
+
+    Returns:
+        None. Mask the upper triangle and the last partial tile.
+    """
+    if row >= width or column > row:
+        return
+    index = row * width + column
+    if work.inertia_only and work.projected_matrix.shape[0] > 0:
+        work.projected_matrix[world, index] = value
+    if row != column:
+        work.terms[world, column * width + row] = value
+    work.terms[world, index] = value
+
+
+@wp.func
+def _mass_entry(
+    first: Vec6d, second: Vec6d, moment: wp.vec3d, mass: wp.float64
+) -> wp.float64:
+    """Contract the translational and angular terms in the original order.
+
+    Args:
+        first: Site velocity induced by the row coordinate.
+        second: Site velocity induced by the column coordinate.
+        moment: Inertia applied to the second angular velocity.
+        mass: Quadrature or attachment mass.
+
+    Returns:
+        One site's contribution to the generalized inertia.
+    """
+    return mass * wp.dot(linear_part(first), linear_part(second)) + wp.dot(
+        angular_part(first), moment
+    )
+
+
+@wp.func
+def assemble_tile_or_force(
     index: int,
     world: int,
     num_dofs: int,
     sites: CudaSiteContributions,
     dynamics_workspace: DynamicsWorkspace,
 ) -> None:
-    """Assign one writer to each symmetric pair or generalized force entry.
+    """Assemble one 2 by 2 inertia tile or one generalized force entry.
 
-    Launch (term columns, worlds) threads after projection. Only the lower
+    Launch (inertia tiles plus load entries, worlds) threads after projection. Only the lower
     triangle writers update symmetric entries. Each force has one writer.
 
     Args:
@@ -34,48 +118,54 @@ def assemble_term(
         None. Add site contributions in order and fill both matrix triangles.
     """
     terms = dynamics_workspace.terms
-    size = num_dofs * num_dofs
-    if dynamics_workspace.force_only:
-        load = wp.float64(0.0)
+    tiles_per_axis = (num_dofs + 1) // 2
+    if dynamics_workspace.force_only or index >= tiles_per_axis * tiles_per_axis:
+        load = index
+        offset = index
+        value = wp.float64(0.0)
+        if not dynamics_workspace.force_only:
+            load = index - tiles_per_axis * tiles_per_axis
+            offset = num_dofs * num_dofs + load
+            value = terms[world, offset]
         for site in range(sites.loads.shape[0]):
-            load += sites.loads[site, world, index]
-        terms[world, index] = load
-    elif index < size:
-        row = index // num_dofs
-        column = index % num_dofs
-        if row < column:
-            return
-        value = terms[world, index]
-        for site in range(dynamics_workspace.site_stiffness_ranges.shape[0]):
-            bounds = dynamics_workspace.site_stiffness_ranges[site]
-            if column >= bounds[0] and row < bounds[1]:
-                local_row = row - bounds[0]
-                slot = bounds[2] + local_row * (local_row + 1) // 2 + column - bounds[0]
-                value += dynamics_workspace.site_inertia_corrections[slot, world]
-        if has_projection(dynamics_workspace, world):
-            value += dynamics_workspace.projected_matrix[world, index]
-        else:
-            for site in range(sites.loads.shape[0]):
-                first = sites.columns[site, world, row]
-                second = sites.columns[site, world, column]
-                mass = sites.loads[site, world, sites.loads.shape[2] - 1]
-                # Preserve the fused contraction order even on ill-conditioned rods.
-                value += mass * wp.dot(
-                    linear_part(first), linear_part(second)
-                ) + wp.dot(angular_part(first), sites.moments[site, world, column])
-        if (
-            dynamics_workspace.inertia_only
-            and dynamics_workspace.projected_matrix.shape[0] > 0
-        ):
-            dynamics_workspace.projected_matrix[world, index] = value
-        if row != column:
-            terms[world, column * num_dofs + row] = value
-        terms[world, index] = value
-    else:
-        effort = terms[world, index]
+            value += sites.loads[site, world, load]
+        terms[world, offset] = value
+        return
+    row = 2 * (index // tiles_per_axis)
+    column = 2 * (index % tiles_per_axis)
+    if row < column:
+        return
+    cached = has_projection(dynamics_workspace, world)
+    entry_00 = _initial_entry(dynamics_workspace, world, num_dofs, row, column, cached)
+    entry_01 = _initial_entry(
+        dynamics_workspace, world, num_dofs, row, column + 1, cached
+    )
+    entry_10 = _initial_entry(
+        dynamics_workspace, world, num_dofs, row + 1, column, cached
+    )
+    entry_11 = _initial_entry(
+        dynamics_workspace, world, num_dofs, row + 1, column + 1, cached
+    )
+    if not cached:
+        # Duplicate the last read on odd edges. Only valid entries are stored.
+        next_row = wp.min(row + 1, num_dofs - 1)
+        next_column = wp.min(column + 1, num_dofs - 1)
         for site in range(sites.loads.shape[0]):
-            effort += sites.loads[site, world, index - size]
-        terms[world, index] = effort
+            mass = sites.loads[site, world, sites.loads.shape[2] - 1]
+            first = sites.columns[site, world, row]
+            second = sites.columns[site, world, next_row]
+            left = sites.columns[site, world, column]
+            right = sites.columns[site, world, next_column]
+            left_moment = sites.moments[site, world, column]
+            right_moment = sites.moments[site, world, next_column]
+            entry_00 += _mass_entry(first, left, left_moment, mass)
+            entry_01 += _mass_entry(first, right, right_moment, mass)
+            entry_10 += _mass_entry(second, left, left_moment, mass)
+            entry_11 += _mass_entry(second, right, right_moment, mass)
+    _store_entry(dynamics_workspace, world, num_dofs, row, column, entry_00)
+    _store_entry(dynamics_workspace, world, num_dofs, row, column + 1, entry_01)
+    _store_entry(dynamics_workspace, world, num_dofs, row + 1, column, entry_10)
+    _store_entry(dynamics_workspace, world, num_dofs, row + 1, column + 1, entry_11)
 
 
 @wp.kernel
@@ -84,9 +174,9 @@ def assemble_terms_cuda_kernel(
     sites: CudaSiteContributions,
     dynamics_workspace: DynamicsWorkspace,
 ) -> None:
-    """Assign one writer to each symmetric pair or generalized force entry.
+    """Assemble one 2 by 2 inertia tile or one generalized force entry.
 
-    Launch (term columns, worlds) threads after projection. Only the lower
+    Launch (inertia tiles plus load entries, worlds) threads after projection. Only the lower
     triangle writers update symmetric entries. Each force has one writer.
 
     Args:
@@ -98,7 +188,7 @@ def assemble_terms_cuda_kernel(
         None. Add site contributions in order and fill both matrix triangles.
     """
     index, world = wp.tid()
-    assemble_term(index, world, num_dofs, sites, dynamics_workspace)
+    assemble_tile_or_force(index, world, num_dofs, sites, dynamics_workspace)
 
 
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))

@@ -3,6 +3,7 @@
 import warp as wp
 
 from ...scheduling import commands as submit
+from ...scheduling.cuda.ranges import lanes_per_world
 from .. import kernels
 from ..kernels.cuda import recursive as tree_kernels
 from ..kernels.cuda.assembly import export_terms_cuda_kernel
@@ -125,7 +126,9 @@ def launch_cuda_dense_dynamics(
     submit.launch(
         kernels.assemble_terms_cuda_kernel,
         dim=(
-            num_dofs**2 if dynamics_workspace.inertia_only else dense_stages.term_count,
+            ((num_dofs + 1) // 2) ** 2
+            if dynamics_workspace.inertia_only
+            else dense_stages.assembly_size,
             num_worlds,
         ),
         inputs=[
@@ -209,10 +212,11 @@ def launch_cuda_tree_motion(
         device=device,
         block_dim=32,
     )
+    width = lanes_per_world(group.motion_workspace.motion_columns.shape[2])
     for first_branch, count in recursive_stages.motion.levels:
         submit.launch(
             tree_kernels.compose_branches_cuda_kernel,
-            dim=(count, num_worlds),
+            dim=(count, num_worlds, width),
             inputs=[
                 group.motion_workspace,
                 group.factors,
@@ -221,6 +225,7 @@ def launch_cuda_tree_motion(
                 recursive_stages.motion.ranges,
                 first_branch,
                 not group.dynamics_workspace.inertia_only,
+                width,
             ],
             device=device,
             block_dim=32,
