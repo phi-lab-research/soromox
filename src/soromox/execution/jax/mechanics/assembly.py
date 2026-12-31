@@ -1,7 +1,5 @@
 """Project distributed and attached inertias through a tree of motion increments."""
 
-from typing import NamedTuple
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -12,17 +10,9 @@ from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
 from ...queries import UnsupportedQueryError
 from ..math.lie_algebra import se3
 from .configuration import configuration_rate_matrix
+from .inertia import DenseInertia
 from .kinematics import eval_frame_motion, point_jacobians
 from .strain_basis import eval_strain_basis
-
-
-class DenseInertia(NamedTuple):
-    """Physical matrix and center motion maps evaluated during projection."""
-
-    matrix: Array
-    """Generalized inertia including armature."""
-    columns: Array
-    """World angular and linear motion columns per mass center."""
 
 
 def _mass_properties(

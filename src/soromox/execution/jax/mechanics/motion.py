@@ -46,6 +46,7 @@ def eval_motion(
     com: Array,
     *,
     compute_bias: bool = True,
+    retained_columns: Array | None = None,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
     """Evaluate center motion and compressed spatial columns together.
 
@@ -58,6 +59,7 @@ def eval_motion(
         velocity_directions: One simultaneous velocity direction per local block column.
         com: Center of mass offsets in local coordinates.
         compute_bias: Evaluate velocity and bias acceleration for force assembly.
+        retained_columns: Compressed columns from projection at the same configuration.
 
     Returns:
         Center poses, node positions, motion columns at each node origin,
@@ -98,7 +100,12 @@ def eval_motion(
             x,
             has_aux=True,
         )
-        variations = jax.vmap(push, in_axes=1, out_axes=1)(rate(x, velocity_directions))
+        # Projection changes velocity. Only the configuration variations survive.
+        variations = (
+            jax.vmap(push, in_axes=1, out_axes=1)(rate(x, velocity_directions))
+            if retained_columns is None
+            else pose[:, None, ...][:, :0]
+        )
         return push(rate(x, v)), (pose, variations, valid)
 
     if compute_bias:
@@ -119,9 +126,11 @@ def eval_motion(
         motion_traversal, local, partial(_compose, compute_bias=compute_bias)
     )
     poses = world[:, 0]
-    columns = point_jacobians(
-        poses, jnp.moveaxis(world[:, 1 : 1 + variations.shape[1]], 1, -1)
-    )
+    columns = retained_columns
+    if columns is None:
+        columns = point_jacobians(
+            poses, jnp.moveaxis(world[:, 1 : 1 + variations.shape[1]], 1, -1)
+        )
     samples = world[motion_traversal.targets]
     centers = samples[:, 0]
     rotation = centers[:, :3, :3]

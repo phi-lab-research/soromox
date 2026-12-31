@@ -25,15 +25,18 @@ from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status, StatusCode
 from ..operands import map_worlds
 from ..status import make_status
-from .assembly import DenseInertia, assemble
+from .assembly import assemble
 from .dense import eval_forward_dynamics, solve_inertia
 from .dynamics_terms import eval_dynamics_term
+from .inertia import DenseInertia, RecursiveInertia
 from .kinematics import sample_frames
 from .recursive import eval_recursive_dynamics
 from .strain import sample_strain
 
 jax.tree_util.register_dataclass(mech.DynamicsTerms)
-_Result = Array | tuple[Array, Array | DenseInertia] | mech.DynamicsTerms[Array]
+_Result = (
+    Array | tuple[Array, RecursiveInertia | DenseInertia] | mech.DynamicsTerms[Array]
+)
 
 
 def _evaluate_world(
@@ -50,7 +53,7 @@ def _evaluate_world(
     impedance_decomposition: CoordinateImpedanceDecomposition | None,
     include_pose: bool = False,
     solve_additional_loads: Array | None = None,
-    physical_inertia: DenseInertia | Array | None = None,
+    physical_inertia: DenseInertia | RecursiveInertia | None = None,
     retain_inertia: bool = False,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
@@ -214,7 +217,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         status: Status | None = None,
         include_pose: bool = False,
         solve_additional_loads: Array | None = None,
-        physical_inertia: DenseInertia | Array | None = None,
+        physical_inertia: DenseInertia | RecursiveInertia | None = None,
         retain_inertia: bool = False,
         inertia_only: bool = False,
     ) -> tuple[_Result, Status]:
@@ -334,12 +337,10 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 frame_traversal,
             )
             accepted = None
-            if isinstance(physical_inertia, DenseInertia):
-                accepted = DenseInertia(*leaves[-2:])
-                leaves = leaves[:-2]
-            elif physical_inertia is not None:
-                accepted = leaves[-1]
-                leaves = leaves[:-1]
+            if physical_inertia is not None:
+                structure = jax.tree.structure(physical_inertia)
+                accepted = structure.unflatten(leaves[-structure.num_leaves :])
+                leaves = leaves[: -structure.num_leaves]
             if varying_modes:
                 samples = leaves[-1]
                 leaves = leaves[:-1]
