@@ -72,19 +72,19 @@ COOPERATIVE = (
 _CUDA_SOURCE = Path(__file__).with_suffix(".cuh").read_text(encoding="utf-8")
 
 
-def make_block_elimination_cuda(config: EliminationConfig) -> wp.Function:
+def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Function:
     """Bind one group size independently of the GVS order or batch size.
 
     Args:
-        config: Cooperative launch configuration for this kernel.
+        elimination_config: Cooperative launch configuration for this kernel.
 
     Returns:
         Native function accepting the same factors as the fused inward pass.
     """
     constants = (
-        f"constexpr int group_size = {config.threads_per_group};\n"
-        f"constexpr int shared_width = {config.shared_width};\n"
-        f"constexpr int groups = {config.groups};\n"
+        f"constexpr int group_size = {elimination_config.threads_per_group};\n"
+        f"constexpr int shared_width = {elimination_config.shared_width};\n"
+        f"constexpr int groups = {elimination_config.groups};\n"
         f"constexpr int singular = {int(StatusCode.SINGULAR)};\n"
     )
 

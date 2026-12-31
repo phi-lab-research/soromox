@@ -148,7 +148,7 @@ class CudaRecursiveStages:
         fixed_sites: Mass sites processed during initialization.
         valid: Increment validity per world.
         block_status_codes: Block diagnostics per world.
-        elimination: CUDA launch and storage settings for branch elimination.
+        elimination_config: CUDA launch and storage settings for branch elimination.
         projected_sites: Per-site scratch for the inward pass, empty for rigid trees.
     """
 
@@ -158,13 +158,13 @@ class CudaRecursiveStages:
     fixed_sites: wp.array
     valid: wp.array
     block_status_codes: wp.array
-    elimination: EliminationConfig
+    elimination_config: EliminationConfig
     projected_sites: BlockSiteContributions
 
 
 def _allocate_cuda_block_sites(
     block_schedule: BlockSchedule,
-    elimination: EliminationConfig,
+    elimination_config: EliminationConfig,
     num_sites: int,
     num_worlds: int,
     device: Any,
@@ -173,7 +173,7 @@ def _allocate_cuda_block_sites(
 
     Args:
         block_schedule: Coordinate blocks and their ordered sources.
-        elimination: Kernel configuration defining the shared memory capacity.
+        elimination_config: Kernel configuration defining the shared memory capacity.
         num_sites: Number of mass sites including fixed attachments.
         num_worlds: Size of this homogeneous group.
         device: CUDA device for the group.
@@ -190,7 +190,7 @@ def _allocate_cuda_block_sites(
     for first, stop, parent, _, begin, end in block_schedule.blocks:
         width = int(stop - first)
         elimination_offsets.append(scratch_size)
-        scratch_size += elimination.scratch_size(width)
+        scratch_size += elimination_config.scratch_size(width)
         for node, site, _ in block_schedule.sources[begin:end]:
             if site >= 0:
                 ranges[site] = node, width, columns, entries
@@ -257,13 +257,13 @@ def allocate_cuda_tree_stages(
     # Node zero is initialized separately. A fork at the identity needs no launch.
     if np.count_nonzero(parents == 0) > 1:
         motion = _CudaBranchSchedule(motion.nodes, motion.ranges, motion.levels[1:])
-    elimination = FUSED
+    elimination_config = FUSED
     if active_sites is not None:
-        elimination = next(
+        elimination_config = next(
             (
-                config
-                for config in COOPERATIVE
-                if block_schedule.width <= config.shared_width
+                candidate
+                for candidate in COOPERATIVE
+                if block_schedule.width <= candidate.shared_width
             ),
             COOPERATIVE[-1],
         )
@@ -274,9 +274,9 @@ def allocate_cuda_tree_stages(
         wp.array(fixed_sites.astype(np.int32), dtype=int, device=device),
         wp.empty((len(parents) - 1, num_worlds), dtype=int, device=device),
         wp.empty((len(block_schedule.blocks), num_worlds), dtype=int, device=device),
-        elimination,
+        elimination_config,
         _allocate_cuda_block_sites(
-            block_schedule, elimination, len(active_sites), num_worlds, device
+            block_schedule, elimination_config, len(active_sites), num_worlds, device
         )
         if active_sites is not None
         else BlockSiteContributions(),

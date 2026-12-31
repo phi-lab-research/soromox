@@ -272,21 +272,21 @@ def recover_cuda_branch(
             )
 
 
-def _make_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
+def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel:
     """Specialize the inward CUDA pass for the prepared site layout.
 
     Args:
-        config: Launch and storage settings shared with workspace allocation.
+        elimination_config: Launch and storage settings shared with workspace allocation.
 
     Returns:
         A branch kernel retaining only the applicable site assembly code.
     """
 
-    use_projected_sites = config.threads_per_group > 1
-    groups = config.groups
-    block_dim = config.block_dim
+    use_projected_sites = elimination_config.threads_per_group > 1
+    groups = elimination_config.groups
+    block_dim = elimination_config.block_dim
     eliminate_projected_block = (
-        make_block_elimination_cuda(config) if use_projected_sites else None
+        make_block_elimination_cuda(elimination_config) if use_projected_sites else None
     )
 
     @wp.kernel(enable_backward=False, module="unique")
@@ -418,7 +418,8 @@ def _make_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
 
 
 ELIMINATION_KERNELS = {
-    config: _make_elimination_kernel(config) for config in (FUSED, *COOPERATIVE)
+    elimination_config: _make_elimination_kernel(elimination_config)
+    for elimination_config in (FUSED, *COOPERATIVE)
 }
 
 
