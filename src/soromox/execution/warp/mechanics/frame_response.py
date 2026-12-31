@@ -6,7 +6,7 @@ import warp as wp
 from ....model import Frame, Model
 from ...arrays import Parameters, State
 from .. import commands as submit
-from ..math.spatial import angular_part, linear_part
+from ..math.spatial import Vec6d, angular_part, linear_part
 from .kernels.motion import (
     compose_cuda_node_pose,
     initialize_motion_root,
@@ -19,7 +19,48 @@ from .kinematics import (
     transport,
 )
 from .queries import launch_cuda_increments, launch_pack_operands
-from .workspace import _allocate_workspace
+from .workspace import _allocate_workspace, _MechanicsBuffers
+
+
+@wp.func
+def _write_frame_motion(
+    w: int,
+    motion: MotionWorkspace,
+    node: int,
+    valid: bool,
+    pose: wp.array3d[wp.float64],
+    velocity: wp.array2d[wp.float64],
+    bias: wp.array2d[wp.float64],
+) -> wp.vec3d:
+    """Shift the composed spatial motion to the frame origin.
+
+    Args:
+        w: Local world index.
+        motion: Composed traversal.
+        node: Target pose index.
+        valid: Whether the motion evaluation succeeded.
+        pose: Rotation and translation rows.
+        velocity: Angular and origin velocity.
+        bias: Angular and origin acceleration at zero generalized acceleration.
+
+    Returns:
+        Frame origin for shifting the Jacobian columns.
+    """
+    frame = motion.poses[w, node]
+    speed = point_column(frame.velocity, frame.position)
+    acceleration = point_column(frame.bias_acceleration, frame.position)
+    linear = linear_part(acceleration) + wp.cross(
+        angular_part(speed), linear_part(speed)
+    )
+    for i in range(3):
+        pose[w, i, 3] = wp.where(valid, frame.position[i], wp.float64(wp.nan))
+        for j in range(3):
+            pose[w, i, j] = frame.rotation[i, j]
+        velocity[w, i] = speed[i]
+        velocity[w, i + 3] = speed[i + 3]
+        bias[w, i] = acceleration[i]
+        bias[w, i + 3] = wp.where(valid, linear[i], wp.float64(wp.nan))
+    return frame.position
 
 
 @wp.func
@@ -52,22 +93,9 @@ def _write_frame_response(
     """
     count = motion.strain_basis.components.shape[0]
     node = motion.targets[0]
-    frame = motion.poses[w, node]
-    speed = point_column(frame.velocity, frame.position)
-    acceleration = point_column(frame.bias_acceleration, frame.position)
-    linear = linear_part(acceleration) + wp.cross(
-        angular_part(speed), linear_part(speed)
-    )
-    for i in range(3):
-        pose[w, i, 3] = wp.where(valid, frame.position[i], wp.float64(wp.nan))
-        for j in range(3):
-            pose[w, i, j] = frame.rotation[i, j]
-        velocity[w, i] = speed[i]
-        velocity[w, i + 3] = speed[i + 3]
-        bias[w, i] = acceleration[i]
-        bias[w, i + 3] = wp.where(valid, linear[i], wp.float64(wp.nan))
+    position = _write_frame_motion(w, motion, node, valid, pose, velocity, bias)
     for j in range(count):
-        column = point_column(motion.motion_columns[w, column_node, j], frame.position)
+        column = point_column(motion.motion_columns[w, column_node, j], position)
         index = j
         if count < jacobian.shape[2]:
             index = indices[j]
@@ -177,6 +205,49 @@ def _frame_response_kernel(
     )
 
 
+@wp.kernel(enable_backward=False)
+def _gather_frame_response_kernel(
+    first_world: int,
+    motion: MotionWorkspace,
+    node: int,
+    sources: wp.array2d[int],
+    codes: wp.array[int],
+    pose: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
+    velocity: wp.array2d[wp.float64],
+    bias: wp.array2d[wp.float64],
+) -> None:
+    """Read a closure frame from the dynamics evaluation at the same state.
+
+    Args:
+        first_world: Offset of the current world partition.
+        motion: Composed dynamics nodes and spatial columns.
+        node: Frame target in the dynamics traversal.
+        sources: Recursive node and local slot per velocity, absent for dense storage.
+        codes: Local dynamics diagnostics.
+        pose: Rotation and translation rows.
+        jacobian: Full frame Jacobian in model order.
+        velocity: Angular and origin velocity.
+        bias: Angular and origin acceleration at zero generalized acceleration.
+
+    Returns:
+        None. Write all frame outputs, including zero columns for unrelated branches.
+    """
+    w = first_world + wp.tid()
+    position = _write_frame_motion(w, motion, node, codes[w] == 0, pose, velocity, bias)
+    for j in range(jacobian.shape[2]):
+        source = node
+        slot = j
+        if motion.recursive:
+            source = sources[j, 0]
+            slot = sources[j, 1]
+        column = Vec6d()
+        if source > 0:
+            column = point_column(motion.motion_columns[w, source, slot], position)
+        for i in range(6):
+            jacobian[w, i, j] = column[i]
+
+
 def frame_response(
     params: Parameters,
     state: State,
@@ -185,6 +256,7 @@ def frame_response(
     *,
     compute_bias: bool = True,
     world_batch: submit.WorldBatch | None = None,
+    dynamics_group: _MechanicsBuffers | None = None,
 ) -> tuple[wp.array, wp.array, wp.array, wp.array]:
     """Reuse a stream-local frame layout for all quantities at an attachment.
 
@@ -195,6 +267,7 @@ def frame_response(
         model: Owner of the frame in a heterogeneous batch.
         compute_bias: Propagate motion for acceleration equations.
         world_batch: Optional ordered kernel launches for the same worlds.
+        dynamics_group: Motion from the current free solve in this row batch.
 
     Returns:
         Pose rows, full Jacobian, velocity and convective acceleration in world axes.
@@ -231,6 +304,27 @@ def frame_response(
                 zero,
             )
         return local.world_anchors[key]
+    worlds = len(runtime.groups[model])
+    dofs = model.num_generalized_velocities
+    pose = wp.empty((worlds, 3, 4), dtype=wp.float64, device=runtime.device)
+    columns = wp.empty((worlds, 6, dofs), dtype=wp.float64, device=runtime.device)
+    bias = wp.empty((worlds, 6), dtype=wp.float64, device=runtime.device)
+    velocity = wp.empty_like(bias)
+    if dynamics_group is not None and frame in dynamics_group.closure_frames:
+        assert world_batch is not None
+        node, sources = dynamics_group.closure_frames[frame]
+        world_batch.launch(
+            _gather_frame_response_kernel,
+            inputs=[
+                dynamics_group.motion_workspace,
+                node,
+                sources,
+                dynamics_group.status_codes,
+            ],
+            outputs=[pose, columns, velocity, bias],
+            block_dim=32,
+        )
+        return pose, columns, velocity, bias
     if key not in local.frame_responses:
         workspace = _allocate_workspace(
             runtime, "jacobian", target=frame, only_model=model
@@ -238,12 +332,6 @@ def frame_response(
         local.frame_responses[key] = workspace.groups[model]
     group = local.frame_responses[key]
     launch_pack_operands(group, params, state, None)
-    worlds = len(runtime.groups[model])
-    dofs = model.num_generalized_velocities
-    pose = wp.empty((worlds, 3, 4), dtype=wp.float64, device=runtime.device)
-    columns = wp.empty((worlds, 6, dofs), dtype=wp.float64, device=runtime.device)
-    bias = wp.empty((worlds, 6), dtype=wp.float64, device=runtime.device)
-    velocity = wp.empty_like(bias)
     motion = group.motion_workspace
     num_active_dofs = motion.strain_basis.components.shape[0]
     if num_active_dofs < dofs:

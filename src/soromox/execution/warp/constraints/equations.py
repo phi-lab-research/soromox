@@ -20,6 +20,7 @@ from .. import commands as submit
 from .. import groups
 from ..math.lie_algebra import so3
 from ..mechanics.frame_response import frame_response
+from ..mechanics.workspace import _MechanicsBuffers
 
 
 @wp.kernel(enable_backward=False)
@@ -296,6 +297,7 @@ def _constraint_kinematics(
     *,
     with_bias: bool = False,
     world_batch: submit.WorldBatch | None = None,
+    dynamics_group: _MechanicsBuffers | None = None,
 ) -> tuple[wp.array, wp.array, wp.array]:
     """Stack frame and scalar coordinate rows on the runtime device.
 
@@ -305,6 +307,7 @@ def _constraint_kinematics(
         owners: Ordered declarations.
         with_bias: Request transmission acceleration for dynamics or row extraction.
         world_batch: Optional ordered kernel launches for the same worlds.
+        dynamics_group: Motion from the free solve at this state, if available.
 
     Returns:
         Position residuals, tangent columns and convective acceleration.
@@ -336,6 +339,7 @@ def _constraint_kinematics(
                     frame,
                     compute_bias=with_bias,
                     world_batch=world_batch,
+                    dynamics_group=dynamics_group,
                 )
         if isinstance(entry, Closure):
             first, left, va, ba = frames[entry.first]
@@ -419,6 +423,7 @@ def evaluate_equations(
     owners: tuple,
     *,
     world_batch: submit.WorldBatch | None = None,
+    dynamics_group: _MechanicsBuffers | None = None,
 ) -> EquationBlock:
     """Evaluate the equations using the spatial acceleration of each frame.
 
@@ -427,12 +432,18 @@ def evaluate_equations(
         state: Current state.
         owners: Ordered declarations.
         world_batch: Optional ordered kernel launches for the same worlds.
+        dynamics_group: Motion from the free solve at this state, if available.
 
     Returns:
         All physical equations in declaration order.
     """
     gap, jacobian, bias = _constraint_kinematics(
-        params, state, owners, with_bias=True, world_batch=world_batch
+        params,
+        state,
+        owners,
+        with_bias=True,
+        world_batch=world_batch,
+        dynamics_group=dynamics_group,
     )
     rate = wp.empty_like(gap)
     if gap.size and world_batch is not None:

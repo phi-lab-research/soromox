@@ -20,7 +20,36 @@ from tests.cases.mechanisms import (
     serial_model,
     uniform_rod,
 )
+from tests.execution.constraint_cases import floating_pin
 from tests.execution.integration_cases import coupled_modes, coupled_tree
+
+
+def test_closure_motion_layout() -> None:
+    """Share Magnus intervals up to the final tip increment without adding mass."""
+    model = floating_pin()
+    physical = layout.build_dynamics_layout(model, 2)
+    shared = layout.build_dynamics_layout(model, 2, include_closures=True)
+    before, after = physical.motion_traversal, shared.motion_traversal
+    np.testing.assert_array_equal(before.targets, after.targets)
+    np.testing.assert_array_equal(physical.mass_sites, shared.mass_sites)
+    np.testing.assert_array_equal(before.steps, after.steps[: len(before.steps)])
+    assert len(after.steps) == len(before.steps) + 1
+    assert shared.closure_nodes == {model.spec.root.tip: len(before.steps)}
+
+
+def test_clipped_closure_paths() -> None:
+    """Keep variable endpoints and metric cuts across cells off the mass traversal."""
+    beam = uniform_rod("beam", 0.2)
+    spec = sm.ModelSpec(beam)
+    for name, target in (
+        ("metric", beam.frame(s=0.11)),
+        ("per_world", beam.frame(fraction=(0.2, 0.7))),
+        ("fixed", beam.frame(fraction=0.65)),
+    ):
+        spec = spec.constrain(name, sm.world_frame, target, kind="point")
+    model = spec.build(spatial_discretization=sm.GVS.legendre(order=1, cells=2))
+    shared = layout.build_dynamics_layout(model, 2, include_closures=True)
+    assert set(shared.closure_nodes) == {beam.frame(fraction=0.65)}
 
 
 def test_physical_columns() -> None:

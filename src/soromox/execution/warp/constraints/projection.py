@@ -233,13 +233,12 @@ def project_state(
         # A conditional response or packed row layout has a different work domain.
         if bilateral and blocks is None and runtime._cpu_pool is not None:
             world_batch = submit.WorldBatch(runtime)
-        _, response, status = _response(
+        response = _response(
             params,
             state,
             jacobian,
             status=status,
             unilateral_gaps=gap if bilateral == 0 else None,
-            inertia_only=True,
             world_batch=world_batch,
         )
     velocity = _project_rows(
