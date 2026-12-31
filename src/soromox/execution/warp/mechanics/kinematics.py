@@ -45,6 +45,9 @@ class MotionWorkspace:
         poses: Writable motion records by world and node.
         motion_columns: Spatial velocity columns by world, node and coordinate.
         recursive: Whether to retain relative columns for force recursion.
+        mount_position: Fixed world translation removed from the root mount.
+        translation_node: Free, planar or sliding root increment, or zero.
+        root_displacements: Removed translation in mount axes for closure frames.
     """
 
     steps: wp.array2d[wp.float64]
@@ -54,6 +57,30 @@ class MotionWorkspace:
     poses: wp.array2d[Motion]
     motion_columns: wp.array3d[Vec6d]
     recursive: bool
+    mount_position: wp.vec3d
+    translation_node: int
+    root_displacements: wp.array[wp.vec3d]
+
+
+@wp.func
+def reference_origin(motion: MotionWorkspace, world: int) -> wp.vec3d:
+    """Restore the world origin of the recursive reference frame.
+
+    Args:
+        motion: Composed motion with closure targets.
+        world: Local world index.
+
+    Returns:
+        World position of the reference point used for spatial columns.
+    """
+    origin = motion.mount_position
+    node = motion.translation_node
+    if node > 0:
+        parent = int(motion.steps[node, traversal.PARENT])
+        origin += (
+            motion.poses[world, parent].rotation * motion.root_displacements[world]
+        )
+    return origin
 
 
 @wp.func
@@ -72,14 +99,14 @@ def spatial_vector(angular: wp.vec3d, linear: wp.vec3d) -> Vec6d:
 
 @wp.func
 def transport(frame: Motion, value: Vec6d) -> Vec6d:
-    """Apply the spatial adjoint from a local frame to the world origin.
+    """Apply the spatial adjoint from a local frame to the reference origin.
 
     Args:
-        frame: World pose.
+        frame: Pose relative to the traversal origin.
         value: Local screw.
 
     Returns:
-        World screw at the origin.
+        Screw about the reference origin in world axes.
     """
     angular = frame.rotation * angular_part(value)
     return spatial_vector(
@@ -216,6 +243,12 @@ def eval_increment(
             root_motion.rotation = base.rotation * so2.exp(base_angle)
             for k in range(2):
                 position[k] = packed_params[local_world_id, offset + 1 + k]
+        if node == motion_workspace.translation_node:
+            # Shift the spatial reference point before transporting the columns.
+            # The root still contributes every velocity and acceleration direction.
+            if motion_workspace.root_displacements.shape[0] > 0:
+                motion_workspace.root_displacements[local_world_id] = position
+            position = wp.vec3d()
         root_motion.position = base.position + base.rotation * position
         if compute_columns:
             base_speed = Vec6d()
@@ -281,9 +314,12 @@ def eval_increment(
     if reuse_poses_and_columns:
         current = motion_workspace.poses[local_world_id, node]
     else:
-        current.position = base.position + base.rotation * wp.vec3d(
-            transform[0, 3], transform[1, 3], transform[2, 3]
-        )
+        translation = wp.vec3d(transform[0, 3], transform[1, 3], transform[2, 3])
+        if node == motion_workspace.translation_node:
+            if motion_workspace.root_displacements.shape[0] > 0:
+                motion_workspace.root_displacements[local_world_id] = translation
+            translation = wp.vec3d()
+        current.position = base.position + base.rotation * translation
         current.rotation = base.rotation * se3.rotation(transform)
     left_rate = Vec6d()
     right_rate = Vec6d()

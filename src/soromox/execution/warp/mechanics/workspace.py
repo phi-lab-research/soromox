@@ -790,17 +790,22 @@ def _closure_frames(
     shifts = {node: shift for node, _, shift, _ in schedule.prefixes}
     result = {}
     for frame, target in description.closure_nodes.items():
+        # An anchor on the fixed side of a moving root need not share the
+        # removed translation. Evaluate these rare frames on their own path.
+        missing = set(motion.root_translations)
         columns = np.full((len(motion.strain_basis.components), 2), -1, np.int32)
         node = target
         # The last increment of a block contains the prefix sum of its
         # columns. Earlier increments must not contribute a second time.
         while node:
+            missing.discard(node)
             start, stop = ranges[node]
             for index in range(start, stop):
                 if columns[index, 0] < 0:
                     columns[index] = node, index - start + shifts.get(node, 0)
             node = int(motion.steps[node, traversal.PARENT])
-        result[frame] = target, wp.array(columns, dtype=int, device=device)
+        if not missing:
+            result[frame] = target, wp.array(columns, dtype=int, device=device)
     return result
 
 
@@ -999,9 +1004,14 @@ def _allocate_workspace(
             motion_traversal = description
             width = len(motion_traversal.strain_basis.components)
         motion_workspace = allocate_motion_workspace(
-            motion_traversal, num_worlds, width, device, name != "forward_kinematics"
+            motion_traversal,
+            num_worlds,
+            width,
+            device,
+            name != "forward_kinematics",
+            recursive=recursive,
+            restore_origin=recursive_forward and bool(description.closure_nodes),
         )
-        motion_workspace.recursive = recursive
         size = motion_traversal.width
         num_active_dofs = len(motion_traversal.strain_basis.components)
         width = (
@@ -1135,6 +1145,9 @@ def allocate_motion_workspace(
     num_dofs: int,
     device: Any,
     compute_columns: bool,
+    *,
+    recursive: bool = False,
+    restore_origin: bool = False,
 ) -> MotionWorkspace:
     """Upload static descriptors and preallocate reusable spatial buffers.
 
@@ -1144,14 +1157,34 @@ def allocate_motion_workspace(
         num_dofs: Active velocity width.
         device: Warp device.
         compute_columns: Allocate velocity columns.
+        recursive: Express spatial quantities about the root in world axes.
+        restore_origin: Save removed displacements for shared closure queries.
 
     Returns:
         Device arrays shared across evaluations.
     """
     motion_workspace = MotionWorkspace()
-    motion_workspace.steps = wp.array(
-        motion_traversal.steps, dtype=wp.float64, device=device
-    )
+    motion_workspace.recursive = recursive
+    steps = motion_traversal.steps
+    if recursive:
+        # Use the same common translations as JAX. In particular, a slide
+        # after a revolute motion in a compound joint must keep its lever arm.
+        for node in motion_traversal.root_translations:
+            if steps[node, traversal.KIND] == traversal.FIXED:
+                steps = steps.copy()
+                transform = steps[
+                    node, traversal.POSE : traversal.COEFFICIENT_START
+                ].reshape(4, 4)
+                origin = transform[:3, 3]
+                motion_workspace.mount_position = wp.vec3d(*origin)
+                origin[:] = 0
+            else:
+                motion_workspace.translation_node = int(node)
+                if restore_origin:
+                    motion_workspace.root_displacements = wp.empty(
+                        num_worlds, dtype=wp.vec3d, device=device
+                    )
+    motion_workspace.steps = wp.array(steps, dtype=wp.float64, device=device)
     motion_workspace.reference_abscissas = wp.array(
         motion_traversal.reference_abscissas, dtype=wp.float64, device=device
     )

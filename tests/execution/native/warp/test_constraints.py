@@ -428,17 +428,27 @@ def test_normal_force_products(device: str) -> None:
         step.linearize(p, x)
 
 
-def test_pinned_rod_rollout(device: str) -> None:
+@pytest.mark.parametrize("distance", [0.0, 128.0])
+def test_pinned_rod_rollout(device: str, distance: float) -> None:
     """Replay a spatial closure on a floating, deformable mechanism.
 
     Args:
         device: CPU or CUDA device.
+        distance: Translation of both the mount and its sliding base.
     """
     beam = uniform_rod("beam", 0.2)
-    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.2, 0.0, 0.0)))
-    tree = sm.ModelSpec(beam, root_joint=sm.JointSpec.free()).constrain(
-        "tip", anchor, beam.tip, kind="point"
+    mount = sm.Transform(
+        xyz=(distance, 0.0, 0.0), rpy=(0.0, 0.0, np.pi / 2 if distance else 0.0)
     )
+    target = np.asarray(mount.xyz) + np.asarray(mount.rotation) @ (
+        distance + 0.2,
+        0.0,
+        0.0,
+    )
+    anchor = sm.world_frame.offset(sm.Transform(xyz=target))
+    tree = sm.ModelSpec(
+        beam, root_joint=sm.JointSpec.free(parent_xform=mount)
+    ).constrain("tip", anchor, beam.tip, kind="point")
     model = tree.build(
         spatial_discretization=sm.GVS.legendre(
             order=1, strain_components=("kappa_y", "kappa_z")
@@ -453,6 +463,9 @@ def test_pinned_rod_rollout(device: str) -> None:
     )
     params = runtime.parameters()
     initial = runtime.state(params)
+    q = initial.q.numpy().copy()
+    q[:, 4] = distance
+    initial.q.assign(q)
     step = runtime.integrator(
         smx.LinearlyImplicitEuler(),
         dt=1.0e-4,

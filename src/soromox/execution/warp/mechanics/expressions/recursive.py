@@ -23,10 +23,10 @@ from .kinematics import eval_relative_motion, joint_motion_column
 def _spatial_inertia(
     position: np.ndarray, mass: Scalar, tensor: np.ndarray
 ) -> np.ndarray:
-    """Shift the central inertia to the world origin for block projection.
+    """Shift the central inertia to the root reference point for block projection.
 
     Args:
-        position: Center of mass in world coordinates.
+        position: Center of mass relative to the root in world axes.
         mass: Sample or body mass.
         tensor: Rotational inertia at the center in world axes.
 
@@ -130,7 +130,7 @@ def record_block_elimination(
 
 
 def _world_motion(pose: np.ndarray, motion: np.ndarray) -> np.ndarray:
-    """Transform a motion to world axes about the world origin.
+    """Transform a motion to world axes about the root reference point.
 
     Args:
         pose: Parent frame pose in the world.
@@ -196,6 +196,9 @@ def record_recursive_dynamics(
         parent = int(row[traversal.PARENT])
         motion = poses[i]
         base = poses[parent]
+        if i in motion_traversal.root_translations:
+            motion = motion.copy()
+            motion[:3, 3] = 0.0
         poses[i] = base @ motion
         velocity[i] = velocity[parent]
         acceleration[i] = acceleration[parent]
@@ -207,7 +210,6 @@ def record_recursive_dynamics(
             # Keep all acceleration columns, including linear acceleration.
             has_free_root = row[traversal.KIND] == traversal.FREE
             stop = 6 if has_free_root else 3
-            poses[i][:3, 3] = base[:3, 3]
             local = (
                 np.eye(6, dtype=object)
                 if has_free_root
