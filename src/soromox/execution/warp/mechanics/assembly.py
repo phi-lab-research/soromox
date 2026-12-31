@@ -39,6 +39,7 @@ class DynamicsWorkspace:
         projected_configuration: Configuration saved by velocity projection, empty outside a bilateral rollout.
         projected_matrix: Physical dense inertia including armature, before factorization.
         reuse_inertia: Whether each world has a matching projected configuration.
+        projection_motion_codes: Validity of the final CPU projection traversal, empty for a fresh evaluation.
         inertia_only: Factor physical inertia without computing free acceleration.
         compute_stiffness: Whether to assemble elastic stiffness terms.
         mass_sites: Quadrature and mass site descriptors in traversal order.
@@ -70,6 +71,7 @@ class DynamicsWorkspace:
     projected_configuration: wp.array2d[wp.float64]
     projected_matrix: wp.array2d[wp.float64]
     reuse_inertia: wp.array[int]
+    projection_motion_codes: wp.array[int]
     inertia_only: bool
     compute_stiffness: bool
     mass_sites: wp.array2d[wp.float64]

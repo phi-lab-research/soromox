@@ -270,16 +270,19 @@ def evaluate_mechanics_kernel(
         for j in range(num_dofs):
             packed_params[world, configuration_offset + num_dofs + j] = wp.float64(0.0)
     status = int(0)
-    valid = eval_frame_motion(
-        motion_workspace,
-        packed_params,
-        world,
-        configuration_offset,
-        num_dofs,
-        operation_id != _PASSIVE_FORCE,
-        compute_coriolis,
-        reuse,
-    )
+    if dynamics_workspace.projection_motion_codes.shape[0]:
+        valid = dynamics_workspace.projection_motion_codes[world] == 0
+    else:
+        valid = eval_frame_motion(
+            motion_workspace,
+            packed_params,
+            world,
+            configuration_offset,
+            num_dofs,
+            operation_id != _PASSIVE_FORCE,
+            compute_coriolis,
+            reuse,
+        )
     if (
         not initialize_armature_and_passive_terms(
             dynamics_workspace, packed_params, world, configuration_offset, num_dofs

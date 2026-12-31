@@ -14,6 +14,7 @@ from ...constraints import (
 from ...status import OPERATION_IDS
 from .. import commands as submit
 from .. import groups
+from ..mechanics.queries import factor_inertia, launch_projection_motion
 from ..status import WarpStatus
 from .equations import _constraint_kinematics, _local_groups
 from .independent_blocks import ProjectionBlocks, projection_blocks
@@ -186,8 +187,16 @@ def project_state(
     submit.zero(counts)
     # Reuse exactly the same frame buffers before and inside the graph loop.
     tables = submit.current_tables()
+    projection = tables.projected_inertia
+    motion_group = projection.projection_motion if projection is not None else None
     with submit.prepare(tables) as evaluate:
-        gap, jacobian, _ = _constraint_kinematics(params, state, owners)
+        stages = submit.WorldBatch(runtime)
+        if motion_group is not None:
+            launch_projection_motion(motion_group, params, state, stages)
+        gap, jacobian, _ = _constraint_kinematics(
+            params, state, owners, dynamics_group=motion_group, world_batch=stages
+        )
+        stages.finish()
         submit.zero(running)
         bilateral = sum(width(x) for x in owners if not is_unilateral(x))
         submit.launch(
@@ -233,11 +242,16 @@ def project_state(
         # A conditional response or packed row layout has a different work domain.
         if bilateral and blocks is None and runtime._cpu_pool is not None:
             world_batch = submit.WorldBatch(runtime)
+        if motion_group is not None:
+            factor_inertia(
+                motion_group, params, state, status, world_batch, motion_ready=True
+            )
         response = _response(
             params,
             state,
             jacobian,
             status=status,
+            dynamics_group=motion_group,
             unilateral_gaps=gap if bilateral == 0 else None,
             world_batch=world_batch,
         )

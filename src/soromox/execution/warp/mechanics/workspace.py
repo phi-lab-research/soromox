@@ -437,6 +437,42 @@ class _MechanicsBuffers:
         )
 
     @cached_property
+    def projection_motion(self) -> _MechanicsBuffers | None:
+        """Bind motion scratch used from the first position check through factorization.
+
+        Returns:
+            A staged CUDA traversal or a CPU traversal covered by the closure
+            paths. Return None to keep independent frame evaluation.
+        """
+        if not self.closure_frames:
+            return None
+        if self.packed_params.device.is_cuda:
+            if self.cuda_dense_stages is None and self.cuda_recursive_stages is None:
+                return None
+            return self
+        # Avoid walking unrelated subtrees at every CPU Newton correction.
+        model = self.layout.model
+        covered = set()
+        for frame in self.closure_frames:
+            if frame.binding not in (
+                sm.FrameBinding.TIP,
+                sm.FrameBinding.FRACTION,
+                sm.FrameBinding.ABSCISSA,
+            ):
+                continue
+            index = model[frame.owner].index
+            while index is not None and index not in covered:
+                covered.add(index)
+                index = model.link_layouts[index].parent_index
+        if len(covered) != len(model.link_layouts):
+            return None
+        descriptor = DynamicsWorkspace()
+        for name in DynamicsWorkspace.vars:
+            setattr(descriptor, name, getattr(self.dynamics_workspace, name))
+        descriptor.projection_motion_codes = self.status_codes
+        return replace(self, dynamics_workspace=descriptor, bound_commands={})
+
+    @cached_property
     def physical_inertia(self) -> _MechanicsBuffers:
         """Bind factorization commands to the ordinary dynamics scratch.
 

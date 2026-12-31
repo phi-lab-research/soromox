@@ -1,5 +1,6 @@
 """Constraint equations in Warp."""
 
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -15,7 +16,7 @@ from soromox.execution.warp.constraints.dynamics import _solve_dynamics
 from soromox.execution.warp.constraints.independent_blocks import (
     identify_independent_blocks,
 )
-from soromox.execution.warp.mechanics import kernels
+from soromox.execution.warp.mechanics import kernels, queries
 from soromox.execution.warp.mechanics.frame_response import frame_response
 from soromox.execution.warp.mechanics.workspace import allocate_workspace
 from tests.cases.mechanisms import (
@@ -863,6 +864,85 @@ def _pinned_branches(*, floating: bool = False, bridge: bool = False) -> sm.Mode
             order=0, strain_components=("kappa_y", "kappa_z", "sigma_x")
         )
     )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_rollout_projection_motion(device: str, solver: str) -> None:
+    """Use just one traversal per iterate on a moving, fully constrained fork.
+
+    Args:
+        device: CPU or CUDA test device.
+        solver: Inertia factorization to exercise.
+    """
+    model = _pinned_branches(floating=True, bridge=True)
+    runtime = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=5,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+        **({"num_threads": 3} if device == "cpu" else {}),
+    )
+    params = runtime.parameters()
+    initial = runtime.state(params)
+    rng = np.random.default_rng(19)
+    q = initial.q.numpy().copy()
+    q[1:, -6:] = rng.normal(0.0, 0.04, (4, 6))
+    initial.q.assign(q)
+    initial.v.assign(rng.normal(0.0, 0.1, initial.v.shape))
+    method = runtime.integrator(smx.LinearlyImplicitEuler(), dt=1e-4)
+    reference = method.step(params, initial)
+    reference = method.step(params, reference)
+    with (
+        patch(
+            "soromox.execution.warp.constraints.projection.launch_projection_motion",
+            wraps=queries.launch_projection_motion,
+        ) as traversal,
+        patch(
+            "soromox.execution.warp.constraints.equations.frame_response",
+            side_effect=AssertionError("unexpected independent frame evaluation"),
+        ),
+        patch(
+            "soromox.execution.warp.constraints.projection.factor_inertia",
+            wraps=queries.factor_inertia,
+        ) as factor,
+    ):
+        actual = method.rollout(params, initial, duration=2e-4).continuation.state
+    assert traversal.called and factor.called
+    assert all(call.kwargs["motion_ready"] for call in factor.call_args_list)
+    np.testing.assert_allclose(actual.q.numpy(), reference.q.numpy(), atol=1e-10)
+    np.testing.assert_allclose(actual.v.numpy(), reference.v.numpy(), atol=1e-9)
+    rows = runtime.constraint_equations(params, actual).values
+    np.testing.assert_allclose(rows.position_error.numpy(), 0, atol=1e-10)
+    np.testing.assert_allclose(rows.velocity_error.numpy(), 0, atol=1e-10)
+
+
+def test_partial_cpu_projection() -> None:
+    """Keep independent CPU frame paths when one branch is unconstrained."""
+    tree = _pinned_branches(floating=True)
+    spec = replace(tree.spec, closures=tree.spec.closures[:1])
+    model = spec.build(
+        spatial_discretization={
+            item.link: item.spatial_discretization
+            for item in tree.link_layouts
+            if item.spatial_discretization is not None
+        }
+    )
+    runtime = model.prepare(
+        backend="warp", device="cpu", dtype="float64", num_worlds=3, num_threads=2
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    method = runtime.integrator(smx.LinearlyImplicitEuler(), dt=1e-4)
+    reference = method.step(params, state)
+    with patch(
+        "soromox.execution.warp.constraints.projection.launch_projection_motion",
+        side_effect=AssertionError(
+            "unrelated branch visited during position correction"
+        ),
+    ):
+        actual = method.rollout(params, state, duration=1e-4).continuation.state
+    np.testing.assert_allclose(actual.v.numpy(), reference.v.numpy(), atol=1e-10)
 
 
 def test_projection_partition() -> None:
