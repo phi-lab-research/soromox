@@ -14,6 +14,8 @@ from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics import kernels
 from soromox.execution.warp.mechanics.cuda import workspace
+from soromox.execution.warp.mechanics.inertia_solve import EffectiveInertiaFactors
+from soromox.execution.warp.mechanics.kernels.cuda.dense import dense_threads_per_world
 from tests.cases.mechanisms import (
     bending_rod,
     filtered_flexor,
@@ -401,3 +403,69 @@ def test_component_storage(device: str, name: str) -> None:
     expected = getattr(run.dynamics_terms(params, state), name)
     actual = getattr(run, name)(params, state, workspace=work)
     np.testing.assert_allclose(actual.numpy(), expected.numpy(), atol=1e-12)
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 5, 12, 31, 32, 33, 67])
+@pytest.mark.parametrize("inertia_only", [False, True])
+def test_dense_panels(device: str, width: int, inertia_only: bool) -> None:
+    """Check complete and partial panels, multiple loads and a failed pivot.
+
+    Args:
+        device: Warp device alias.
+        width: Matrix dimension on either side of a panel boundary.
+        inertia_only: Skip the first load for a physical inertia response.
+    """
+    if device == "cpu":
+        pytest.skip("Cooperative Cholesky requires CUDA")
+    rng = np.random.default_rng(width)
+    basis = rng.normal(size=(3, width, width))
+    matrix = basis @ basis.transpose(0, 2, 1) + np.eye(width)
+    matrix[1, -1, -1] = 0.0
+    matrix[1, -1, :] = 0.0
+    matrix[1, :, -1] = 0.0
+    forces = rng.normal(size=(3, 3 * width))
+    data = np.concatenate([matrix.reshape(3, -1), forces], axis=1)
+    packed = wp.array(data, dtype=wp.float64, device=device)
+    operands = rng.normal(size=(3, 3 * width))
+    result = wp.full((3, width), -1.0, dtype=wp.float64, device=device)
+    codes = wp.zeros(3, dtype=int, device=device)
+    threads_per_world = dense_threads_per_world(width)
+    wp.launch(
+        kernels.solve_forward_dynamics_cuda_kernel,
+        dim=3 * threads_per_world,
+        block_dim=32,
+        device=device,
+        inputs=[
+            wp.array(operands, dtype=wp.float64, device=device),
+            0,
+            width,
+            threads_per_world,
+            packed,
+            inertia_only,
+            wp.zeros((1, 3, 3 * width + 1), dtype=wp.float64, device=device),
+        ],
+        outputs=[result, codes],
+    )
+    np.testing.assert_array_equal(codes.numpy(), [0, StatusCode.SINGULAR, 0])
+    valid = [0, 2]
+    if inertia_only:
+        np.testing.assert_array_equal(result.numpy(), -1.0)
+    else:
+        assert np.isnan(result.numpy()[1]).all()
+        rhs = operands[:, 2 * width :] - forces.reshape(3, 3, width).sum(axis=1)
+        np.testing.assert_allclose(
+            np.einsum("bij,bj->bi", matrix[valid], result.numpy()[valid]),
+            rhs[valid],
+            atol=1e-11,
+        )
+    loads = rng.normal(size=(1, 4, width))
+    solutions = wp.empty((3, 4, width), dtype=wp.float64, device=device)
+    factors = EffectiveInertiaFactors(3, width, dense_cholesky_factor=packed)
+    factors.solve_generalized_loads(
+        wp.array(loads, dtype=wp.float64, device=device), solutions
+    )
+    np.testing.assert_allclose(
+        solutions.numpy()[valid] @ matrix[valid],
+        np.repeat(loads, 2, axis=0),
+        atol=1e-11,
+    )
