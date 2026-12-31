@@ -1,6 +1,6 @@
-"""Prepare native Warp operations with stable array arguments for fixed steps."""
+"""Prepare native Warp commands for mechanical queries and fixed steps."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
@@ -17,15 +17,37 @@ if TYPE_CHECKING:
     from ..mechanics.workspace import _MechanicsBuffers
 
 
+def buffer_signature(buffers: Iterable[wp.array]) -> tuple:
+    """Identify the storage and layout of every directly bound operand.
+
+    Args:
+        buffers: Ordered arrays passed to native commands.
+
+    Returns:
+        Flat signature to avoid allocating a tuple per array in large batches.
+    """
+    signature = []
+    for array in buffers:
+        signature.extend(
+            (array.ptr, array.shape, array.strides, array.dtype, array.device)
+        )
+    return tuple(signature)
+
+
 class FieldTables:
     """Own device descriptors and the current input buffers they point to."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, fixed: bool = False) -> None:
         """Initialize empty tables for one operation.
+
+        Args:
+            fixed: Bind the original descriptors for the lifetime of a query.
+                Steps that refresh their inputs need private writable copies.
 
         Returns:
             None. The first binding populates each table.
         """
+        self._fixed = fixed
         self.keep_alive: list[Any] = []
         self.tables: dict[Callable, wp.array] = {}
         self.sources: dict[Callable, Data] = {}
@@ -33,15 +55,17 @@ class FieldTables:
         self.frame_configurations: dict[tuple, wp.array] | None = None
 
     def bind(self, builder: Callable, source: Data) -> wp.array:
-        """Reserve one private descriptor table per input layout.
+        """Select immutable input descriptors or a private table for updates.
 
         Args:
             builder: Mechanical or actuator field selector.
             source: Parameters or commands for this rollout.
 
         Returns:
-            Stable device array used by both step directions.
+            Device array of field descriptors in kernel order.
         """
+        if self._fixed:
+            return builder(source)
         if builder not in self.tables:
             self.tables[builder] = wp.clone(builder(source))
             self.sources[builder] = source
@@ -424,3 +448,12 @@ def repeat_while(
                 body()
 
     execute(repeat)
+
+
+def is_preparing() -> bool:
+    """Check for an enclosing command sequence.
+
+    Returns:
+        True while binding commands to stable input and output storage.
+    """
+    return _current.get() is not None

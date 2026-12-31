@@ -338,7 +338,7 @@ def test_mixed_assembly_replay(device: str) -> None:
     work = api.allocate_workspace(run, "dynamics_terms")
     out = api.allocate_output(run, "dynamics_terms")
     status = run.status()
-    assert work._assembly.num_terms == 2 * 4 + 8**2 + 3 * 8
+    assert work._cuda_batch.num_terms == 2 * 4 + 8**2 + 3 * 8
 
     def evaluate() -> None:
         """Reset diagnostics before each captured evaluation."""

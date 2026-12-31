@@ -319,7 +319,7 @@ def _boundary_types(vector: type, matrix: type) -> tuple[Any, Any]:
     return BlockSiteContributions, RecursiveFactors
 
 
-BlockSiteContributions, RecursiveFactors = _boundary_types(Vec6d, Mat6)
+SpatialBlockSiteContributions, SpatialRecursiveFactors = _boundary_types(Vec6d, Mat6)
 PlanarBlockSiteContributions, PlanarRecursiveFactors = _boundary_types(
     wp.vec3d, wp.mat33d
 )
@@ -345,7 +345,7 @@ def allocate_recursive_factors(
     Returns:
         Per-world buffers and immutable traversal tables.
     """
-    result = PlanarRecursiveFactors() if is_planar else RecursiveFactors()
+    result = PlanarRecursiveFactors() if is_planar else SpatialRecursiveFactors()
     vector = wp.vec3d if is_planar else Vec6d
     result.column_prefixes = wp.array(block_schedule.prefixes, dtype=int, device=device)
     result.elimination_blocks = wp.array(

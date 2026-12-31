@@ -9,6 +9,7 @@ import warp as wp
 from .....mechanics import layout, traversal
 from .....status import StatusCode
 from ....math.spatial import Vec6d
+from ....scheduling.cuda.ranges import locate_work
 from ...assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
@@ -18,10 +19,10 @@ from ...kinematics import active_columns
 from ...mechanical_properties import update_cached_params
 from ...motion import MotionWorkspace, load_motion, transport
 from ...recursive import (
-    BlockSiteContributions,
     PlanarBlockSiteContributions,
     PlanarRecursiveFactors,
-    RecursiveFactors,
+    SpatialBlockSiteContributions,
+    SpatialRecursiveFactors,
     accumulate_columns,
     boundary_column,
     eliminate_block,
@@ -40,6 +41,63 @@ from .projection import eval_cuda_projection_site, resolve_cuda_site_index
 
 wp.set_module_options({"enable_backward": False})
 _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
+
+
+@wp.func
+def initialize_tree_cuda(
+    world: int,
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
+    valid: wp.array2d[int],
+    fixed_sites: wp.array[int],
+    status_codes: wp.array[int],
+) -> None:
+    """Initialize loads and validate masses outside deformable blocks.
+
+    Args:
+        world: Local world row.
+        packed_params: Packed inputs.
+        configuration_offset: Velocity-aligned configuration start.
+        num_dofs: Velocity width.
+        motion_workspace: Local increments and column buffers.
+        dynamics_workspace: Joint, mass and effort storage.
+        valid: Per-increment validity.
+        fixed_sites: Rigid aggregates and sites without an owning block.
+        status_codes: Group diagnostics.
+
+    Returns:
+        None. Refresh armature, passive terms, root motion and cached rigid properties.
+    """
+
+    ok = initialize_cuda_motion(
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        valid,
+        world,
+    )
+    refresh = update_cached_params(dynamics_workspace, packed_params, world)
+    for index in range(fixed_sites.shape[0]):
+        site = fixed_sites[index]
+        mass = eval_site_mass_properties(
+            dynamics_workspace,
+            motion_workspace,
+            packed_params,
+            world,
+            configuration_offset,
+            num_dofs,
+            site,
+            refresh,
+        )
+        if mass.mass < wp.float64(0.0):
+            ok = False
+        dynamics_workspace.masses[world, site] = mass
+    status_codes[world] = wp.where(ok, 0, _INVALID)
 
 
 @wp.kernel
@@ -69,32 +127,70 @@ def initialize_tree_cuda_kernel(
         None. Refresh armature, passive terms, root motion and cached rigid properties.
     """
     world = wp.tid()
-    ok = initialize_cuda_motion(
+    initialize_tree_cuda(
+        world,
         packed_params,
         configuration_offset,
         num_dofs,
         motion_workspace,
         dynamics_workspace,
         valid,
-        world,
+        fixed_sites,
+        status_codes,
     )
-    refresh = update_cached_params(dynamics_workspace, packed_params, world)
-    for index in range(fixed_sites.shape[0]):
-        site = fixed_sites[index]
-        mass = eval_site_mass_properties(
-            dynamics_workspace,
-            motion_workspace,
-            packed_params,
-            world,
-            configuration_offset,
-            num_dofs,
-            site,
-            refresh,
+
+
+@wp.func
+def compose_branches_cuda(
+    task: int,
+    world: int,
+    motion_workspace: MotionWorkspace,
+    recursive_factors: Any,
+    prefixes: wp.array[int],
+    nodes: wp.array[int],
+    ranges: wp.array[int],
+    first_branch: int,
+    compute_bias_acceleration: bool,
+) -> None:
+    """Advance each independent branch from its already composed parent.
+
+    Args:
+        task: Branch within the current depth.
+        world: Local world row.
+        motion_workspace: Motion increments and local columns.
+        recursive_factors: Local block metadata.
+        prefixes: Prefix record per node, negative for a new block.
+        nodes: Motion indices in branch order.
+        ranges: Half-open offsets for each branch.
+        first_branch: First branch in the current level.
+        compute_bias_acceleration: Propagate velocity and convective acceleration.
+
+    Returns:
+        None. Store world motions and block-local columns for the next level.
+    """
+
+    branch = first_branch + task
+    for i in range(ranges[branch], ranges[branch + 1]):
+        node = nodes[i]
+        if node == 0:
+            continue
+        parent = int(motion_workspace.steps[node, traversal.PARENT])
+        base = load_motion(motion_workspace, world, parent)
+        compose_cuda_node_pose(
+            motion_workspace, world, node, base, compute_bias_acceleration
         )
-        if mass.mass < wp.float64(0.0):
-            ok = False
-        dynamics_workspace.masses[world, site] = mass
-    status_codes[world] = wp.where(ok, 0, _INVALID)
+        start, stop = active_columns(motion_workspace, node)
+        for j in range(motion_workspace.motion_columns.shape[2]):
+            column = Vec6d()
+            if j < stop - start:
+                column = transport(
+                    base, motion_workspace.motion_columns[world, node, j]
+                )
+            motion_workspace.motion_columns[world, node, j] = column
+        if prefixes[node] >= 0:
+            accumulate_columns(
+                motion_workspace, recursive_factors, world, prefixes[node]
+            )
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -122,32 +218,23 @@ def compose_branches_cuda_kernel(
         None. Store world motions and block-local columns for the next level.
     """
     task, world = wp.tid()
-    branch = first_branch + task
-    for i in range(ranges[branch], ranges[branch + 1]):
-        node = nodes[i]
-        if node == 0:
-            continue
-        parent = int(motion_workspace.steps[node, traversal.PARENT])
-        base = load_motion(motion_workspace, world, parent)
-        compose_cuda_node_pose(
-            motion_workspace, world, node, base, compute_bias_acceleration
-        )
-        start, stop = active_columns(motion_workspace, node)
-        for j in range(motion_workspace.motion_columns.shape[2]):
-            column = Vec6d()
-            if j < stop - start:
-                column = transport(
-                    base, motion_workspace.motion_columns[world, node, j]
-                )
-            motion_workspace.motion_columns[world, node, j] = column
-        if prefixes[node] >= 0:
-            accumulate_columns(
-                motion_workspace, recursive_factors, world, prefixes[node]
-            )
+    compose_branches_cuda(
+        task,
+        world,
+        motion_workspace,
+        recursive_factors,
+        prefixes,
+        nodes,
+        ranges,
+        first_branch,
+        compute_bias_acceleration,
+    )
 
 
-@wp.kernel(enable_backward=False, module="unique")
-def project_block_sites_cuda_kernel(
+@wp.func
+def project_block_sites_cuda(
+    site: int,
+    world: int,
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -158,6 +245,8 @@ def project_block_sites_cuda_kernel(
     """Project independent mass sites before the inward tree traversal.
 
     Args:
+        site: Local mass sample.
+        world: Local world row.
         packed_params: Physical fields, state and applied loads.
         configuration_offset: Velocity aligned configuration start.
         num_dofs: Velocity width.
@@ -168,7 +257,7 @@ def project_block_sites_cuda_kernel(
     Returns:
         None. Each thread writes one site in one world.
     """
-    site, world = wp.tid()
+
     site_range = sites.ranges[site]
     node = site_range[0]
     width = site_range[1]
@@ -247,6 +336,41 @@ def project_block_sites_cuda_kernel(
             )
 
 
+@wp.kernel(enable_backward=False, module="unique")
+def project_block_sites_cuda_kernel(
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
+    sites: Any,
+) -> None:
+    """Project independent mass sites before the inward tree traversal.
+
+    Args:
+        packed_params: Physical fields, state and applied loads.
+        configuration_offset: Velocity aligned configuration start.
+        num_dofs: Velocity width.
+        motion_workspace: Composed poses and local motion columns.
+        dynamics_workspace: Mass, material and implicit stiffness storage.
+        sites: Private output ranges and buffers for each site.
+
+    Returns:
+        None. Each thread writes one site in one world.
+    """
+    site, world = wp.tid()
+    project_block_sites_cuda(
+        site,
+        world,
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        sites,
+    )
+
+
 @wp.func
 def recover_cuda_branch(
     recursive_factors: Any,
@@ -289,23 +413,27 @@ def recover_cuda_branch(
             )
 
 
-def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel:
+def _make_elimination_kernels(
+    elimination_config: EliminationConfig,
+) -> tuple[wp.Kernel, wp.Kernel]:
     """Specialize the inward CUDA pass for the prepared site layout.
 
     Args:
         elimination_config: Launch and storage settings shared with workspace allocation.
 
     Returns:
-        A branch kernel retaining only the applicable site assembly code.
+        Single-layout and packed kernels sharing one block elimination function.
     """
 
     factor_type = (
-        PlanarRecursiveFactors if elimination_config.is_planar else RecursiveFactors
+        PlanarRecursiveFactors
+        if elimination_config.is_planar
+        else SpatialRecursiveFactors
     )
     site_type = (
         PlanarBlockSiteContributions
         if elimination_config.is_planar
-        else BlockSiteContributions
+        else SpatialBlockSiteContributions
     )
     use_projected_sites = elimination_config.threads_per_group > 1
     groups = elimination_config.groups
@@ -314,8 +442,10 @@ def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel
         make_block_elimination_cuda(elimination_config) if use_projected_sites else None
     )
 
-    @wp.kernel(enable_backward=False, module="unique")
-    def eliminate_branches_cuda_kernel(
+    @wp.func(module="unique")
+    def eliminate_branches_cuda(
+        task: int,
+        world: int,
         packed_params: wp.array2d[wp.float64],
         configuration_offset: int,
         num_dofs: int,
@@ -332,6 +462,8 @@ def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel
         """Assemble and eliminate independent branches from leaves inward.
 
         Args:
+            task: Branch within the current depth.
+            world: Local world row.
             packed_params: Packed inputs.
             configuration_offset: Velocity-aligned configuration start.
             num_dofs: Velocity width.
@@ -348,7 +480,7 @@ def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel
         Returns:
             None. Store one contribution per block for its parent to read.
         """
-        task, world = wp.tid()
+
         lane = int(0)
         if wp.static(use_projected_sites):
             # Interleave worlds. A padded group exits with all its lanes.
@@ -439,11 +571,97 @@ def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel
                 block_status_codes,
             )
 
-    return eliminate_branches_cuda_kernel
+    @wp.kernel(enable_backward=False, module="unique")
+    def eliminate_branches_cuda_kernel(
+        packed_params: wp.array2d[wp.float64],
+        configuration_offset: int,
+        num_dofs: int,
+        motion_workspace: MotionWorkspace,
+        dynamics_workspace: DynamicsWorkspace,
+        recursive_factors: factor_type,
+        projected_sites: site_type,
+        nodes: wp.array[int],
+        ranges: wp.array[int],
+        first_branch: int,
+        result: wp.array2d[wp.float64],
+        block_status_codes: wp.array2d[int],
+    ) -> None:
+        """Assemble and eliminate independent branches from leaves inward.
+
+        Args:
+            packed_params: Packed inputs.
+            configuration_offset: Velocity-aligned configuration start.
+            num_dofs: Velocity width.
+            motion_workspace: World motions and block columns.
+            dynamics_workspace: Mass and effort storage.
+            recursive_factors: Coordinate blocks and retained factors.
+            projected_sites: Independent local contributions when projection is staged.
+            nodes: Block indices in branch order.
+            ranges: Half-open offsets for each branch.
+            first_branch: First branch in this level.
+            result: Reduced efforts.
+            block_status_codes: Per-block diagnostics.
+
+        Returns:
+            None. Store one contribution per block for its parent to read.
+        """
+        task, world = wp.tid()
+        eliminate_branches_cuda(
+            task,
+            world,
+            packed_params,
+            configuration_offset,
+            num_dofs,
+            motion_workspace,
+            dynamics_workspace,
+            recursive_factors,
+            projected_sites,
+            nodes,
+            ranges,
+            first_branch,
+            result,
+            block_status_codes,
+        )
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def eliminate_group_branches_cuda_kernel(
+        rows: wp.array[Any], ends: wp.array[int], starts: wp.array[int]
+    ) -> None:
+        """Eliminate one depth across layouts with compatible lane counts.
+
+        Args:
+            rows: Recursive workspaces sharing the same factor format.
+            ends: Inclusive final thread index per group.
+            starts: First branch of each group at this depth.
+
+        Returns:
+            None. Update local factors and child contributions.
+        """
+        index, local = locate_work(ends, wp.tid())
+        row = rows[index]
+        width = row.elimination_width
+        eliminate_branches_cuda(
+            local // width,
+            local % width,
+            row.operands,
+            row.offset,
+            row.num_dofs,
+            row.motion,
+            row.dynamics,
+            row.factors,
+            row.sites,
+            row.blocks,
+            row.block_ranges,
+            starts[index],
+            row.result,
+            row.block_status,
+        )
+
+    return eliminate_branches_cuda_kernel, eliminate_group_branches_cuda_kernel
 
 
-ELIMINATION_KERNELS = {
-    elimination_config: _make_elimination_kernel(elimination_config)
+_ELIMINATION = {
+    elimination_config: _make_elimination_kernels(elimination_config)
     for config in (FUSED, *COOPERATIVE)
     for elimination_config in (config, replace(config, is_planar=True))
 }
@@ -486,6 +704,38 @@ def recover_branches_cuda_kernel(
     )
 
 
+@wp.func
+def finish_tree_cuda(
+    world: int,
+    block_status_codes: wp.array2d[int],
+    result: wp.array2d[wp.float64],
+    status_codes: wp.array[int],
+) -> None:
+    """Combine branch diagnostics after substitution.
+
+    Args:
+        world: Local world row.
+        block_status_codes: Independent block results.
+        result: Group accelerations.
+        status_codes: Input diagnostics in world order.
+
+    Returns:
+        None. Preserve input errors and mask failed worlds with NaNs.
+    """
+
+    code = status_codes[world]
+    if code == 0:
+        for block in range(block_status_codes.shape[0]):
+            if block_status_codes[block, world] == _INVALID:
+                code = _INVALID
+                break
+            code = wp.max(code, block_status_codes[block, world])
+    status_codes[world] = code
+    if code != 0:
+        for j in range(result.shape[1]):
+            result[world, j] = wp.float64(wp.nan)
+
+
 @wp.kernel
 def finish_tree_cuda_kernel(
     block_status_codes: wp.array2d[int],
@@ -503,14 +753,8 @@ def finish_tree_cuda_kernel(
         None. Preserve input errors and mask failed worlds with NaNs.
     """
     world = wp.tid()
-    code = status_codes[world]
-    if code == 0:
-        for block in range(block_status_codes.shape[0]):
-            if block_status_codes[block, world] == _INVALID:
-                code = _INVALID
-                break
-            code = wp.max(code, block_status_codes[block, world])
-    status_codes[world] = code
-    if code != 0:
-        for j in range(result.shape[1]):
-            result[world, j] = wp.float64(wp.nan)
+    finish_tree_cuda(world, block_status_codes, result, status_codes)
+
+
+ELIMINATION_KERNELS = {key: pair[0] for key, pair in _ELIMINATION.items()}
+PACKED_ELIMINATION_KERNELS = {key: pair[1] for key, pair in _ELIMINATION.items()}

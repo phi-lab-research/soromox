@@ -11,7 +11,12 @@ import soromox as smx
 from soromox import model as sm
 from soromox.execution.warp.integration import fixed
 from soromox.execution.warp.mechanics import queries, workspace
-from tests.cases.mechanisms import filtered_flexor, uniform_rod
+from tests.cases.mechanisms import (
+    bending_rod,
+    filtered_flexor,
+    mixed_rod_tree,
+    uniform_rod,
+)
 from tests.execution.integration_cases import (
     IMPLICIT_CASES,
     check_custom_method,
@@ -294,8 +299,8 @@ def test_packed_rollout(
         edited = params.at[b][b.spec.root].set(length=lengths)
         schedule = {"duration": 4 * dt, "save_at": [0, dt, 3 * dt]}
         fresh = integrator.rollout(edited, state, control, **schedule)
-        # Four rods share one layout. The rotor occupies a second layout.
-        expected = min(4, run.num_threads or 1) + 1
+        # CUDA schedules both layouts together. CPU workers split the rod rows.
+        expected = min(4, run.num_threads or 1) + 1 if device == "cpu" else 1
         assert allocate.call_count == expected
     truncated = replace(failed.continuation, valid=failed.continuation.valid[:2])
     with pytest.raises(ValueError, match="one continuation flag per world"):
@@ -532,3 +537,99 @@ def test_packed_working_state(device: str) -> None:
                 )
         else:
             state = end
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize(
+    "method", [smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler()]
+)
+def test_mixed_layout_steps(
+    device: str, solver: str, method: smx.IntegrationMethod
+) -> None:
+    """Compare different widths and branch depths in an interleaved rollout.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        solver: Inertia solver to exercise.
+        method: Explicit or implicit treatment of passive loads.
+    """
+    rod = bending_rod(rolling=False, order=2, plane=None)
+    tree = mixed_rod_tree()
+    planar = bending_rod(rolling=False)
+    options = {
+        "backend": "warp",
+        "device": device,
+        "dtype": "float64",
+        "forward_dynamics_solver": solver,
+    }
+    second = bending_rod(rolling=False, order=2, plane=None)
+    run = smx.ModelRuntime.from_models(
+        [tree, rod, planar, tree, second, tree, rod], **options
+    )
+    dt = 1e-5
+    params = run.parameters()
+    state = run.state(params)
+    solver_instance = run.integrator(method, dt=dt)
+
+    def rollout() -> tuple:
+        """Run a short interval with the bound input.
+
+        Returns:
+            Saved history and world diagnostics.
+        """
+        return solver_instance.rollout(
+            params, state, duration=3 * dt, save_dt=dt, errors="return"
+        )
+
+    with patch.object(wp, "launch", wraps=wp.launch) as calls:
+        result, status = rollout()
+    if device != "cpu":
+        kernels = {c.args[0].key for c in calls.call_args_list if c.args}
+        assert "kick_groups_cuda_kernel" in kernels
+        assert (
+            "compose_trees_cuda_kernel"
+            if solver == "recursive"
+            else "solve_dense_groups_cuda_kernel"
+        ) in kernels
+    status.raise_if_failed()
+    if device != "cpu":
+        with wp.ScopedCapture(device=device) as capture:
+            result, status = rollout()
+    for model in run.groups:
+        state[model].v.fill_(0.007 if model is second else 0.003)
+    if device != "cpu":
+        wp.capture_launch(capture.graph)
+    else:
+        result, status = rollout()
+    status.raise_if_failed()
+    forces = {m: wp.zeros_like(state[m].v) for m in run.groups}
+    forces[second].fill_(0.002)
+    acceleration = run.forward_dynamics(params, state, external_force=forces)
+    for model, ids in run.groups.items():
+        reference = model.prepare(num_worlds=len(ids), **options)
+        p = reference.parameters()
+        x = reference.state(p)
+        x.v.fill_(0.007 if model is second else 0.003)
+        np.testing.assert_allclose(
+            acceleration[model].numpy(),
+            reference.forward_dynamics(p, x, external_force=forces[model]).numpy(),
+            rtol=1e-9,
+            atol=1e-11,
+        )
+        expected = reference.integrator(method, dt=dt).rollout(
+            p, x, duration=3 * dt, save_dt=dt
+        )
+        for actual, target in (
+            (result.state[model].q, expected.state.q),
+            (result.state[model].v, expected.state.v),
+        ):
+            np.testing.assert_allclose(
+                actual.numpy(), target.numpy(), rtol=1e-9, atol=1e-11
+            )
+
+    state[second].v.fill_(float("nan"))
+    if device != "cpu":
+        wp.capture_launch(capture.graph)
+    else:
+        _, status = rollout()
+    np.testing.assert_array_equal(np.flatnonzero(status.code.numpy()), [4])

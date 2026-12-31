@@ -30,6 +30,53 @@ wp.set_module_options({"enable_backward": False})
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 
 
+@wp.func
+def evaluate_increment_cuda(
+    index: int,
+    world: int,
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    motion_workspace: MotionWorkspace,
+    compute_bias: bool,
+    valid: wp.array2d[int],
+) -> None:
+    """Evaluate relative motion concurrently over increments and worlds.
+
+    Launch (increments, worlds) threads. Each writes one relative motion
+    and validity flag before composition on the same stream.
+
+    Args:
+        index: Relative motion index.
+        world: Local world row.
+        packed_params: Current physical parameters, state and applied load.
+        configuration_offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+        motion_workspace: Descriptors and reusable motion buffers.
+        compute_bias: Propagate velocity and bias acceleration for the free solve.
+        valid: One validity flag per increment and world.
+
+    Returns:
+        None. Store local poses, rates, bias accelerations and active columns in the path.
+    """
+
+    identity = Motion()
+    identity.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
+    ok = eval_increment(
+        motion_workspace,
+        packed_params,
+        world,
+        configuration_offset,
+        num_dofs,
+        index + 1,
+        identity,
+        True,
+        compute_bias,
+        True,
+    )
+    valid[index, world] = wp.where(ok, 1, 0)
+
+
 @wp.kernel
 def evaluate_increments_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
@@ -56,21 +103,16 @@ def evaluate_increments_cuda_kernel(
         None. Store local poses, rates, bias accelerations and active columns in the path.
     """
     index, world = wp.tid()
-    identity = Motion()
-    identity.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
-    ok = eval_increment(
-        motion_workspace,
-        packed_params,
+    evaluate_increment_cuda(
+        index,
         world,
+        packed_params,
         configuration_offset,
         num_dofs,
-        index + 1,
-        identity,
-        True,
+        motion_workspace,
         compute_bias,
-        True,
+        valid,
     )
-    valid[index, world] = wp.where(ok, 1, 0)
 
 
 @wp.func
@@ -164,8 +206,9 @@ def initialize_cuda_motion(
     return ok
 
 
-@wp.kernel
-def compose_motion_cuda_kernel(
+@wp.func
+def compose_motion_cuda(
+    world: int,
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
@@ -180,6 +223,7 @@ def compose_motion_cuda_kernel(
     replaces local poses in parent order and writes armature, passive terms and status.
 
     Args:
+        world: Local world row.
         packed_params: Packed group inputs.
         configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
@@ -191,7 +235,7 @@ def compose_motion_cuda_kernel(
     Returns:
         None. Replace each increment with its spatial motion before visiting children.
     """
-    world = wp.tid()
+
     ok = initialize_cuda_motion(
         packed_params,
         configuration_offset,
@@ -229,16 +273,60 @@ def compose_motion_cuda_kernel(
 
 
 @wp.kernel
-def compose_motion_columns_cuda_kernel(motion_workspace: MotionWorkspace) -> None:
+def compose_motion_cuda_kernel(
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
+    valid: wp.array2d[int],
+    status_codes: wp.array[int],
+) -> None:
+    """Compose increments in traversal order and initialize passive loads.
+
+    Launch one thread per world after increment evaluation. Each thread
+    replaces local poses in parent order and writes armature, passive terms and status.
+
+    Args:
+        packed_params: Packed group inputs.
+        configuration_offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+        motion_workspace: Local increments in parent order, with the identity at node zero.
+        dynamics_workspace: Joint metadata and generalized terms.
+        valid: Validity of each local increment.
+        status_codes: Diagnostics in group order.
+
+    Returns:
+        None. Replace each increment with its spatial motion before visiting children.
+    """
+    world = wp.tid()
+    compose_motion_cuda(
+        world,
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        valid,
+        status_codes,
+    )
+
+
+@wp.func
+def compose_motion_column_cuda(
+    world: int, column_index: int, motion_workspace: MotionWorkspace
+) -> None:
     """Propagate dense Jacobian columns independently after composing poses.
 
     Args:
+        world: Local world row.
+        column_index: Velocity column.
         motion_workspace: World poses and the local columns of each increment.
 
     Returns:
         None. One thread owns a column throughout the tree in parent order.
     """
-    world, column_index = wp.tid()
+
     for node in range(1, motion_workspace.steps.shape[0]):
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         start, stop = active_columns(motion_workspace, node)
@@ -249,3 +337,17 @@ def compose_motion_columns_cuda_kernel(motion_workspace: MotionWorkspace) -> Non
                 load_column(motion_workspace, world, node, column_index),
             )
         store_column(motion_workspace, world, node, column_index, column)
+
+
+@wp.kernel
+def compose_motion_columns_cuda_kernel(motion_workspace: MotionWorkspace) -> None:
+    """Propagate dense Jacobian columns independently after composing poses.
+
+    Args:
+        motion_workspace: World poses and the local columns of each increment.
+
+    Returns:
+        None. One thread owns a column throughout the tree in parent order.
+    """
+    world, column_index = wp.tid()
+    compose_motion_column_cuda(world, column_index, motion_workspace)

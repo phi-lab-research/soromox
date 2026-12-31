@@ -40,20 +40,19 @@ from .coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     allocate_impedance_workspace,
 )
+from .cuda.scheduling import CudaMechanicsBatch, bind_cuda_assembly, bind_cuda_trees
 from .cuda.workspace import (
-    CudaAssemblyBatch,
     CudaDenseStages,
     CudaRecursiveStages,
     allocate_cuda_dense_stages,
     allocate_cuda_tree_stages,
-    bind_cuda_assembly,
     use_cuda_projection,
 )
 from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
 from .motion import Motion, MotionWorkspace, PlanarMotion
 from .recursive import (
     PlanarRecursiveFactors,
-    RecursiveFactors,
+    SpatialRecursiveFactors,
     allocate_recursive_factors,
 )
 
@@ -134,7 +133,7 @@ class _MechanicsBuffers:
     """Double precision scratch, omitted when a kernel writes the destination directly."""
     status_codes: wp.array
     """Group diagnostics before global scatter."""
-    factors: RecursiveFactors | PlanarRecursiveFactors | None
+    factors: SpatialRecursiveFactors | PlanarRecursiveFactors | None
     """Private recursive factors for this model group."""
     cuda_dense_stages: CudaDenseStages | None
     """Scratch buffers for dense CUDA projection and assembly."""
@@ -278,7 +277,7 @@ class Workspace:
         target: Frame or per-model frame mapping.
         groups: Native buffers by model.
         status_codes: Scratch codes in global order.
-        _assembly: Shared CUDA ranges for compatible groups.
+        _cuda_batch: Shared CUDA ranges for compatible groups.
         _step: Owner of implicit scratch, absent for ordinary queries.
     """
 
@@ -287,7 +286,9 @@ class Workspace:
     target: Any
     groups: dict[sm.Model, _MechanicsBuffers | _StrainBuffers]
     status_codes: wp.array
-    _assembly: CudaAssemblyBatch | None = field(default=None, repr=False, compare=False)
+    _cuda_batch: CudaMechanicsBatch | None = field(
+        default=None, repr=False, compare=False
+    )
     _step: ReferenceType[FixedStepIntegrator] | None = field(
         default=None, repr=False, compare=False
     )
@@ -936,14 +937,27 @@ def _allocate_workspace(
         dict(target) if isinstance(target, dict) else target,
         {m: groups[m] for m in runtime.groups if m in groups},
         wp.empty(runtime.num_worlds, dtype=wp.int32, device=device),
-        bind_cuda_assembly(
-            [
-                groups[m]
-                for m in runtime.groups
-                if m in groups
-                and isinstance(groups[m], _MechanicsBuffers)
-                and groups[m].cuda_dense_stages is not None
-            ]
+        (
+            bind_cuda_trees(
+                [
+                    g
+                    for g in groups.values()
+                    if isinstance(g, _MechanicsBuffers)
+                    and g.cuda_recursive_stages is not None
+                ]
+            )
+            if name == "forward_dynamics"
+            and runtime.forward_dynamics_solver == "recursive"
+            else bind_cuda_assembly(
+                [
+                    groups[m]
+                    for m in runtime.groups
+                    if m in groups
+                    and isinstance(groups[m], _MechanicsBuffers)
+                    and groups[m].cuda_dense_stages is not None
+                ],
+                name == "forward_dynamics",
+            )
         )
         if device.is_cuda
         else None,

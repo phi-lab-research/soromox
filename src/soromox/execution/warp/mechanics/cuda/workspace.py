@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import warp as wp
@@ -13,15 +13,11 @@ from ....mechanics.blocks import BlockSchedule
 from ....mechanics.scheduling import dependency_levels
 from ...math.spatial import Mat6, Vec6d
 from ..kernels import CudaSiteContributions
-from ..kernels.cuda.batches import AssemblyGroup
 from ..kernels.cuda.block_elimination import COOPERATIVE, FUSED, EliminationConfig
 from ..recursive import (
-    BlockSiteContributions,
     PlanarBlockSiteContributions,
+    SpatialBlockSiteContributions,
 )
-
-if TYPE_CHECKING:
-    from ..workspace import _MechanicsBuffers
 
 
 @dataclass(frozen=True)
@@ -184,7 +180,7 @@ class CudaRecursiveStages:
     valid: wp.array
     block_status_codes: wp.array
     elimination_config: EliminationConfig
-    projected_sites: BlockSiteContributions | PlanarBlockSiteContributions
+    projected_sites: SpatialBlockSiteContributions | PlanarBlockSiteContributions
 
 
 def _allocate_cuda_block_sites(
@@ -193,7 +189,7 @@ def _allocate_cuda_block_sites(
     num_sites: int,
     num_worlds: int,
     device: Any,
-) -> BlockSiteContributions | PlanarBlockSiteContributions:
+) -> SpatialBlockSiteContributions | PlanarBlockSiteContributions:
     """Pack site projection scratch by the width of the owning block.
 
     Args:
@@ -226,7 +222,9 @@ def _allocate_cuda_block_sites(
                 columns += width
                 entries += width * (width + 1) // 2
     is_planar = elimination_config.is_planar
-    sites = PlanarBlockSiteContributions() if is_planar else BlockSiteContributions()
+    sites = (
+        PlanarBlockSiteContributions() if is_planar else SpatialBlockSiteContributions()
+    )
     vector = wp.vec3d if is_planar else Vec6d
     sites.ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
     sites.boundary_offsets = wp.array(boundary_offsets, dtype=wp.vec2i, device=device)
@@ -315,68 +313,6 @@ def allocate_cuda_tree_stages(
         else (
             PlanarBlockSiteContributions()
             if motion_traversal.is_planar
-            else BlockSiteContributions()
+            else SpatialBlockSiteContributions()
         ),
-    )
-
-
-@dataclass(frozen=True)
-class CudaAssemblyBatch:
-    """Device descriptors and exact launch sizes for mixed layouts.
-
-    Attributes:
-        groups: Pointers into the workspace's stable group buffers.
-        site_ends: Inclusive ends of the projection ranges.
-        term_ends: Inclusive ends of the reduction ranges.
-        num_sites: Total number of site and world pairs.
-        num_terms: Total requested entries over all worlds.
-    """
-
-    groups: wp.array
-    site_ends: wp.array
-    term_ends: wp.array
-    num_sites: int
-    num_terms: int
-
-
-def bind_cuda_assembly(groups: list[_MechanicsBuffers]) -> CudaAssemblyBatch | None:
-    """Bind mixed CUDA layouts once, before capture or replay.
-
-    Args:
-        groups: Dense CUDA groups in runtime order.
-
-    Returns:
-        Packed ranges or None for independent execution of a single layout.
-    """
-    if len(groups) < 2:
-        return None
-    device = groups[0].packed_params.device
-    descriptors = []
-    sites = [0]
-    terms = [0]
-    for group in groups:
-        model = group.layout.model
-        stages = group.cuda_dense_stages
-        assert stages is not None
-        row = AssemblyGroup()
-        row.operands = group.packed_params
-        row.num_dofs = model.num_generalized_velocities
-        row.offset = (
-            group.config_start
-            + model.num_generalized_coordinates
-            - model.num_generalized_velocities
-        )
-        row.motion = group.motion_workspace
-        row.dynamics = group.dynamics_workspace
-        row.sites = stages.sites
-        descriptors.append(row)
-        count = len(group.layout.world_ids)
-        sites.append(sites[-1] + stages.sites.loads.shape[0] * count)
-        terms.append(terms[-1] + stages.term_count * count)
-    return CudaAssemblyBatch(
-        wp.array(descriptors, dtype=AssemblyGroup, device=device),
-        wp.array(np.asarray(sites[1:]) - 1, dtype=int, device=device),
-        wp.array(np.asarray(terms[1:]) - 1, dtype=int, device=device),
-        sites[-1],
-        terms[-1],
     )

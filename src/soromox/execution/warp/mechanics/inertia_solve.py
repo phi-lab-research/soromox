@@ -18,7 +18,7 @@ from .coordinate_impedance import (
 from .dense import solve_dense_load, solve_dense_load_kernel
 from .recursive import (
     PlanarRecursiveFactors,
-    RecursiveFactors,
+    SpatialRecursiveFactors,
     solve_recursive_load,
     solve_recursive_load_kernel,
 )
@@ -112,7 +112,7 @@ class EffectiveInertiaFactors:
     num_worlds: int
     num_dofs: int
     dense_cholesky_factor: wp.array | None = None
-    recursive_factors: RecursiveFactors | PlanarRecursiveFactors | None = None
+    recursive_factors: SpatialRecursiveFactors | PlanarRecursiveFactors | None = None
     motion_columns: wp.array | None = None
     impedance_factors: CoordinateImpedanceFactors | None = None
 
@@ -150,7 +150,7 @@ class EffectiveInertiaFactors:
             saved = (
                 PlanarRecursiveFactors()
                 if recursive.boundary_vectors.dtype == wp.vec3d
-                else RecursiveFactors()
+                else SpatialRecursiveFactors()
             )
             saved.elimination_blocks = recursive.elimination_blocks
             saved.block_sources = recursive.block_sources
@@ -307,7 +307,7 @@ class EffectiveInertiaFactors:
             self.dense_cholesky_factor,
             self.recursive_factors
             if self.recursive_factors is not None
-            else RecursiveFactors(),
+            else SpatialRecursiveFactors(),
             self.motion_columns,
             self.impedance_factors
             if self.impedance_factors is not None

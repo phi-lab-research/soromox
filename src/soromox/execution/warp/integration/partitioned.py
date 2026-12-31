@@ -2,6 +2,7 @@
 
 from ...actuation.queries import StateDerivative
 from ...arrays import State
+from .cuda.partitioned import pack_step
 from .state_updates import add_rate, destination
 
 
@@ -20,11 +21,14 @@ def kick(
         Trial state with velocity and actuator fields written for the drift.
     """
     updated = destination(state, out)
+    packed = pack_step(state, updated, rate, dt)
     for model in state.runtime.groups:
         for name, field in (
             ("v", rate.v_dot),
             ("actuator_state", rate.actuator_state_dot),
         ):
+            if packed and name == "v":
+                continue
             key = model, None, name
             values = field[model] if isinstance(field, dict) else field
             add_rate(state._leaves[key], values, dt, updated._leaves[key])
@@ -42,6 +46,8 @@ def drift(state: State, updated: State, dt: float) -> State:
     Returns:
         The updated trial buffer after writing its configuration and clock.
     """
+    if pack_step(state, updated, None, dt):
+        return updated
     for model in state.runtime.groups:
         q = state._leaves[model, None, "q"]
         velocity = updated._leaves[model, None, "v"]

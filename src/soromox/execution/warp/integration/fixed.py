@@ -784,7 +784,7 @@ class _RolloutBinding:
         ):
             self.layouts = [
                 (g, replace(integrator, runtime=g.runtime))
-                for g in groups.partition(run)
+                for g in groups.execution_batches(run)
             ]
             self.status = run.status()
         else:

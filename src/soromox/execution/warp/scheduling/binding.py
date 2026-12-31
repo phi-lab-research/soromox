@@ -121,12 +121,7 @@ class BoundOperation:
         Returns:
             Device addresses, dimensions, strides and dtypes.
         """
-        # Keep one flat signature. Large batches otherwise create thousands
-        # of short-lived tuples on every launch and trigger cyclic collection.
-        signature = []
-        for x in _arrays((self.inputs, self.out, self.status)):
-            signature.extend((x.ptr, x.shape, x.strides, x.dtype, x.device))
-        return tuple(signature)
+        return commands.buffer_signature(_arrays((self.inputs, self.out, self.status)))
 
     def _validate(self) -> None:
         """Reject stale streams, closed products and replaced arrays.
