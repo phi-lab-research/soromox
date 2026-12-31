@@ -1,6 +1,7 @@
 """Native recursive dynamics."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
@@ -16,6 +17,7 @@ from tests.cases.mechanisms import (
     filtered_flexor,
     mixed_tree,
     serial_model,
+    uniform_rod,
 )
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import ROD_DYNAMICS_CASES
@@ -152,3 +154,112 @@ def test_recording_size() -> None:
             assert len(op._cache.instructions.boundaries) == 1
             sizes.append(op._cache.instructions.rows.shape[0])
     assert sizes[2] - sizes[1] <= 2.1 * (sizes[1] - sizes[0])
+
+
+@pytest.mark.parametrize(
+    "joint",
+    [
+        sm.JointSpec.fixed(),
+        sm.JointSpec.free(),
+        sm.JointSpec.planar(),
+        sm.JointSpec.prismatic("slide", axis=(0, 1, 0)),
+    ],
+)
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_translated_mechanism(device: str, joint: sm.JointSpec, dtype: str) -> None:
+    """Compare a distant tree with dense dynamics near the world origin.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        joint: World mount for the tree.
+        dtype: Public storage type.
+    """
+    beam = uniform_rod("beam", 0.2)
+    branch = uniform_rod("side", 0.1)
+    payload = sm.InertiaSpec(
+        "plate",
+        beam.frame(s=0.09),
+        mass=0.035,
+        com=(0.01, 0.02, 0),
+        inertia_com=sm.diagonal_inertia(1e-5, 2e-5, 2e-5),
+    )
+    results = []
+    for distance, solver in ((0.0, "dense"), (0.0, "recursive"), (1000.0, "recursive")):
+        mount = sm.Transform(xyz=(distance, -distance, distance), rpy=(0.0, 0.0, 0.4))
+        root = replace(joint, parent_xform=mount)
+        spec = (
+            sm.ModelSpec(beam, root_joint=root)
+            .attach(
+                branch,
+                parent=beam.frame(s=0.1),
+                joint=sm.JointSpec.revolute("hinge", axis=(0, 0, 1)),
+            )
+            .with_inertias(payload)
+        )
+        model = spec.build(
+            spatial_discretization={
+                beam: sm.GVS.legendre(order=5, quadrature=sm.GaussLegendre(points=7)),
+                branch: sm.GVS.legendre(order=0, strain_components=("kappa_z",)),
+            }
+        )
+        run = model.prepare(
+            backend="warp",
+            device=device,
+            dtype=dtype,
+            num_worlds=2,
+            forward_dynamics_solver=solver,
+        )
+        params = run.parameters()
+        state = run.state(params)
+        q = state.q.numpy().copy()
+        if joint.kind == "free":
+            q[:, 4:7] = distance
+        elif joint.kind == "planar":
+            q[:, 1:3] = distance
+        elif joint.kind == "prismatic":
+            q[:, 0] = distance
+        # Replay exactly the same motion and load on all three models.
+        rng = np.random.default_rng(39)
+        v = rng.normal(0, 0.05, state.v.shape).astype(dtype)
+        load = rng.normal(0, 0.001, state.v.shape).astype(dtype)
+        state.q.assign(q)
+        state.v.assign(v)
+        effort = run.import_arrays(load)
+        results.append(
+            run.forward_dynamics(params, state, external_force=effort).numpy().copy()
+        )
+        pose = run.forward_kinematics(params, state, beam.base).numpy()
+        shift = {
+            "fixed": (0, 0, 0),
+            "free": (1, 1, 1),
+            "planar": (1, 1, 0),
+            "prismatic": (0, 1, 0),
+        }[joint.kind]
+        expected = np.array(mount.xyz) + distance * (np.asarray(mount.rotation) @ shift)
+        np.testing.assert_allclose(pose[0, :3, 3], expected, atol=1e-10)
+    np.testing.assert_allclose(results[1], results[0], rtol=2e-6, atol=1e-5)
+    np.testing.assert_array_equal(results[2], results[1])
+
+
+@pytest.mark.parametrize("mode", ["mixed", "autodiff"])
+def test_translated_derivatives(device: str, mode: str) -> None:
+    """Compare translated dynamics products with the dense residual.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        mode: Implicit differentiation or explicit differentiation of elimination.
+    """
+    root = sm.JointSpec.free(
+        parent_xform=sm.Transform(xyz=(100.0, -50.0, 30.0), rpy=(0.0, 0.2, 0.0))
+    )
+    model = sm.ModelSpec(uniform_rod("rod", 0.2), root_joint=root).build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    check_forward_dynamics_derivatives(run, lambda x: x.numpy(), derivative_mode=mode)

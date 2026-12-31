@@ -24,7 +24,7 @@ from ..mechanics.frame_response import (
     frame_response,
     frame_velocity_and_bias,
 )
-from ..mechanics.kinematics import MotionWorkspace
+from ..mechanics.kinematics import MotionWorkspace, reference_origin
 from ..mechanics.workspace import _MechanicsBuffers
 
 
@@ -100,7 +100,14 @@ def assemble_point_rows_kernel(
     world = first_world + wp.tid()
     first = motion.poses[world, first_node]
     second = motion.poses[world, second_node]
-    displacement = second.position - first.position + world_offset
+    # Two moving frames share an origin. Only a world anchor needs to be
+    # shifted, and subtracting it first preserves small link displacements.
+    offset = world_offset
+    if first_node == 0 and second_node != 0:
+        offset += reference_origin(motion, world)
+    elif first_node != 0 and second_node == 0:
+        offset -= reference_origin(motion, world)
+    displacement = second.position - first.position + offset
     valid = status_codes[world] == 0
     acceleration = wp.vec3d()
     if compute_bias:

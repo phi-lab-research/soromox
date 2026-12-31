@@ -17,6 +17,7 @@ from .kinematics import (
     active_columns,
     eval_frame_motion,
     point_column,
+    reference_origin,
     transport,
 )
 from .queries import launch_cuda_increments, launch_pack_operands
@@ -101,8 +102,9 @@ def _write_frame_motion(
     frame = motion.poses[w, node]
     speed, acceleration = frame_velocity_and_bias(frame)
     linear = linear_part(acceleration)
+    position = frame.position + reference_origin(motion, w)
     for i in range(3):
-        pose[w, i, 3] = wp.where(valid, frame.position[i], wp.float64(wp.nan))
+        pose[w, i, 3] = wp.where(valid, position[i], wp.float64(wp.nan))
         for j in range(3):
             pose[w, i, j] = frame.rotation[i, j]
         velocity[w, i] = speed[i]

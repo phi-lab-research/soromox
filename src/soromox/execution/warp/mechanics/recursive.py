@@ -40,7 +40,7 @@ def _project_generalized_effort(
     gravity: wp.vec3d,
     compute_compensation: bool,
 ) -> None:
-    """Propagate accelerations outward and sum world origin wrenches inward.
+    """Propagate accelerations outward and sum root reference point wrenches inward.
 
     Args:
         motion_workspace: World poses and relative motion columns.
@@ -262,8 +262,8 @@ class BlockSiteContributions:
         ranges: Motion node, block width, column offset and triangle offset per site.
             A zero width marks a fixed site handled during initialization.
         boundary_offsets: Spatial load and column offsets, both negative at a root.
-        inertia: Spatial inertia about the world origin for sites with a parent.
-        wrench: Applied wrench minus inertial bias at the world origin.
+        inertia: Spatial inertia about the root reference point for sites with a parent.
+        wrench: Applied wrench minus inertial bias at the root reference point.
         momentum: Spatial momentum columns passed to a parent.
         effort: Wrench projected onto each local motion column.
         passive_force: Material compensation in strain column order.
@@ -352,7 +352,7 @@ def allocate_recursive_factors(
 
 @wp.func
 def spatial_inertia(position: wp.vec3d, tensor: wp.mat33d, mass: wp.float64) -> Mat6:
-    """Shift central inertia to the world origin.
+    """Shift central inertia to the root reference point.
 
     Args:
         position: Center position in world axes.
@@ -617,7 +617,7 @@ def eval_site_inertia_and_wrench(
     site: int,
     gravity: wp.vec3d,
 ) -> tuple[Mat6, Vec6d]:
-    """Shift a mass site's inertia and net wrench to the world origin.
+    """Shift a mass site's inertia and net wrench to the root reference point.
 
     Args:
         dynamics_workspace: Evaluated mass properties.
