@@ -124,7 +124,7 @@ class DynamicsLayout:
     site_layout: MassSiteLayout
     """Physical rows contributing to motion and material forces."""
     supports_planar_inertia: bool
-    """Use the planar inertia formula for an isolated fixed planar rod."""
+    """Use planar inertia when all motion stays in the xy plane."""
     closure_nodes: dict[sm.Frame, int]
     """Frame targets outside the mass site table."""
     planar_link_offsets: tuple[int, ...]
@@ -280,8 +280,9 @@ def build_dynamics_layout(
         builder.add_field(owner, "com", 3)
         builder.add_field(owner, "inertia_com", 9)
     closure_nodes = builder.closure_nodes() if include_closures else {}
+    motion_traversal = builder.finish(targets, sample_polynomials=sample_polynomials)
     return DynamicsLayout(
-        builder.finish(targets, sample_polynomials=sample_polynomials),
+        motion_traversal,
         np.asarray(mass_sites, float),
         np.array(scalar_joint_offsets, np.int32).reshape(-1, 3),
         assemble_coordinate_impedance(model),
@@ -291,15 +292,7 @@ def build_dynamics_layout(
             if isinstance(x, sm.CoordinateImpedance)
         ),
         build_mass_site_layout(len(mass_sites), num_samples, tuple(groups)),
-        bool(
-            len(model.link_layouts) == 1
-            and model.spec.root.strain_plane == "xy"
-            and not groups
-            and not model.spec.inertias
-            and model.spec.root_joint.kind == "fixed"
-            and model.spec.root_joint.parent_xform == sm.Transform()
-            and model.spec.root_joint.child_xform == sm.Transform()
-        ),
+        motion_traversal.is_planar,
         closure_nodes,
         tuple(builder.offsets[x] for x in model.spec.links if x.strain_plane == "xy"),
     )

@@ -47,9 +47,10 @@ from .cuda.workspace import (
     allocate_cuda_tree_stages,
     use_cuda_projection,
 )
-from .kinematics import Motion, MotionWorkspace
 from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
+from .motion import Motion, MotionWorkspace, PlanarMotion
 from .recursive import (
+    PlanarRecursiveFactors,
     RecursiveFactors,
     allocate_recursive_factors,
 )
@@ -131,7 +132,7 @@ class _MechanicsBuffers:
     """Double precision scratch, omitted when a kernel writes the destination directly."""
     status_codes: wp.array
     """Group diagnostics before global scatter."""
-    factors: RecursiveFactors | None
+    factors: RecursiveFactors | PlanarRecursiveFactors | None
     """Private recursive factors for this model group."""
     cuda_dense_stages: CudaDenseStages | None
     """Scratch buffers for dense CUDA projection and assembly."""
@@ -753,7 +754,11 @@ def _allocate_workspace(
                         device,
                     )
                 factors = allocate_recursive_factors(
-                    block_schedule, num_worlds, num_dofs, device
+                    block_schedule,
+                    num_worlds,
+                    num_dofs,
+                    device,
+                    is_planar=motion_traversal.is_planar,
                 )
             elif recursive:
                 terms_width = 4 * num_dofs
@@ -782,6 +787,9 @@ def _allocate_workspace(
             device,
             name != "forward_kinematics",
             recursive=recursive,
+            is_planar=isinstance(description, offsets.DynamicsLayout)
+            and description.supports_planar_inertia
+            and not description.closure_nodes,
             restore_origin=recursive_forward and bool(description.closure_nodes),
         )
         size = motion_traversal.width
@@ -885,6 +893,7 @@ def _allocate_workspace(
                 num_worlds,
                 factors.elimination_blocks.shape[0],
                 device,
+                is_planar=motion_traversal.is_planar,
             )
             if impedance_decomposition is not None
             else None,
@@ -922,6 +931,7 @@ def allocate_motion_workspace(
     *,
     recursive: bool = False,
     restore_origin: bool = False,
+    is_planar: bool = False,
 ) -> MotionWorkspace:
     """Upload static descriptors and preallocate reusable spatial buffers.
 
@@ -932,6 +942,7 @@ def allocate_motion_workspace(
         device: Warp device.
         compute_columns: Allocate velocity columns.
         recursive: Express spatial quantities about the root in world axes.
+        is_planar: Pack xy motion in the private mass traversal.
         restore_origin: Save removed displacements for shared closure queries.
 
     Returns:
@@ -974,16 +985,20 @@ def allocate_motion_workspace(
     motion_workspace.targets = wp.array(
         motion_traversal.targets, dtype=wp.int32, device=device
     )
-    motion_workspace.poses = wp.empty(  # type: ignore[assignment]
-        (num_worlds, len(motion_traversal.steps)), dtype=Motion, device=device
-    )
-    motion_workspace.motion_columns = wp.empty(  # type: ignore[assignment]
-        (
-            num_worlds,
-            len(motion_traversal.steps),
-            max(1, num_dofs) if compute_columns else 1,
-        ),
-        dtype=Vec6d,
-        device=device,
-    )
+    shape = (num_worlds, len(motion_traversal.steps))
+    columns = (*shape, max(1, num_dofs) if compute_columns else 1)
+    if is_planar:
+        motion_workspace.planar_poses = wp.empty(
+            shape, dtype=PlanarMotion, device=device
+        )
+    else:
+        motion_workspace.poses = wp.empty(shape, dtype=Motion, device=device)
+    # Recursive elimination consumes compact local blocks of spatial columns
+    # directly, including from native CUDA. Only dense columns span all DOFs.
+    if is_planar and not recursive:
+        motion_workspace.planar_columns = wp.empty(
+            columns, dtype=wp.vec3d, device=device
+        )
+    else:
+        motion_workspace.motion_columns = wp.empty(columns, dtype=Vec6d, device=device)
     return motion_workspace

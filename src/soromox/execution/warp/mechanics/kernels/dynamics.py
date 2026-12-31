@@ -12,8 +12,9 @@ from ..assembly import (
     match_projection,
 )
 from ..dense import eval_forward_dynamics, factor_and_solve
-from ..kinematics import MotionWorkspace, eval_frame_motion
+from ..kinematics import eval_frame_motion
 from ..mechanical_properties import update_cached_params
+from ..motion import MotionWorkspace
 
 wp.set_module_options({"enable_backward": False})
 _INERTIA_MATRIX = wp.constant(OPERATION_IDS["inertia_matrix"])

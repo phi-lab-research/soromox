@@ -3,7 +3,7 @@
 import jax.numpy as jnp
 from jax import Array
 
-from . import so3
+from . import so2, so3
 from .jacobian_coefficients import (
     angle_minus_sine_over_angle_cubed,
     one_minus_cosine_over_angle_squared,
@@ -42,3 +42,16 @@ def exp(xi: Array, eps: float | Array = 1e-10) -> Array:
             [jnp.zeros((1, 3), dtype=xi.dtype), jnp.ones((1, 1), dtype=xi.dtype)],
         ]
     )
+
+
+def from_planar_pose(pose: Array) -> Array:
+    """Embed a planar pose in the spatial xy plane.
+
+    Args:
+        pose: Heading in radians and Cartesian x and y displacement in meters.
+
+    Returns:
+        4 by 4 homogeneous transform that preserves the z coordinate.
+    """
+    rotation = so3.from_planar_rotation(so2.exp(pose[0]))
+    return jnp.eye(4, dtype=pose.dtype).at[:3, :3].set(rotation).at[:2, 3].set(pose[1:])

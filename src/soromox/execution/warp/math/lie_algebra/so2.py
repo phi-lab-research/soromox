@@ -1,20 +1,19 @@
 # ruff: noqa: UP018
-"""Planar rotations embedded in spatial axes."""
+"""Rotations in the xy plane."""
 
 import warp as wp
 
 
 @wp.func
-def exp(angle: wp.float64) -> wp.mat33d:
-    """Rotate about local z.
+def exp(angle: wp.float64) -> wp.mat22d:
+    """Map a heading to a planar rotation.
 
     Args:
         angle: Heading in radians.
 
     Returns:
-        Embedded 3 by 3 rotation.
+        2 by 2 rotation.
     """
     c = wp.cos(angle)
     s = wp.sin(angle)
-    zero = wp.float64(0.0)
-    return wp.mat33d(c, -s, zero, s, c, zero, zero, zero, wp.float64(1.0))
+    return wp.mat22d(c, -s, s, c)

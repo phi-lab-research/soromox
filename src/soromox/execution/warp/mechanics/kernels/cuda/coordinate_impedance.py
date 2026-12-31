@@ -1,6 +1,8 @@
 # ruff: noqa: UP018
 """Warp CUDA kernels for coordinate impedance."""
 
+from typing import Any
+
 import warp as wp
 
 from ....math.spatial import Vec6d
@@ -9,16 +11,34 @@ from ...coordinate_impedance import (
     _solve_impedance_efforts,
 )
 from ...recursive import (
-    RecursiveFactors,
     solve_recursive_load,
 )
 
 wp.set_module_options({"enable_backward": False})
 
 
+@wp.func
+def _direction_vectors(
+    workspace: CoordinateImpedanceWorkspace, boundary: wp.array2d[Any]
+) -> wp.array3d[Any]:
+    """Select scratch matching the parent motion type at compilation.
+
+    Args:
+        workspace: Independent impedance directions.
+        boundary: Wrench storage from the factorization.
+
+    Returns:
+        Scratch indexed by direction, world and block.
+    """
+    if wp.static(len(boundary.dtype) == 3):
+        return workspace.planar_direction_boundary_vectors
+    else:
+        return workspace.direction_boundary_vectors
+
+
 @wp.kernel
 def solve_impedance_directions_cuda_kernel(
-    recursive_factors: RecursiveFactors,
+    recursive_factors: Any,
     motion_columns: wp.array3d[Vec6d],
     dynamics_status_codes: wp.array[int],
     impedance_workspace: CoordinateImpedanceWorkspace,
@@ -34,6 +54,9 @@ def solve_impedance_directions_cuda_kernel(
     Returns:
         None. Store the accelerations and a status code per direction and world.
     """
+    vectors = _direction_vectors(
+        impedance_workspace, recursive_factors.boundary_vectors
+    )
     direction, world = wp.tid()
     if dynamics_status_codes[world] != 0:
         return
@@ -45,7 +68,7 @@ def solve_impedance_directions_cuda_kernel(
         recursive_factors,
         motion_columns,
         world,
-        impedance_workspace.direction_boundary_vectors[direction],
+        vectors[direction],
         acceleration,
     )
 
@@ -54,7 +77,7 @@ def solve_impedance_directions_cuda_kernel(
 def solve_impedance_efforts_cuda_kernel(
     first_world: int,
     impedance_workspace: CoordinateImpedanceWorkspace,
-    recursive_factors: RecursiveFactors,
+    recursive_factors: Any,
     motion_columns: wp.array3d[Vec6d],
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,

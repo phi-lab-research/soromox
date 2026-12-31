@@ -129,3 +129,15 @@ def log(rotation: Array) -> Array:
         squared > 1e-12, jnp.arctan2(sine, cosine) / sine, 1 + squared / 6
     )
     return vector * jnp.where((cosine < 0) & (squared <= 1e-12), jnp.nan, factor)
+
+
+def from_planar_rotation(rotation: Array) -> Array:
+    """Embed an xy rotation about the spatial z axis.
+
+    Args:
+        rotation: 2 by 2 planar rotation.
+
+    Returns:
+        3 by 3 rotation that preserves the z axis.
+    """
+    return jnp.eye(3, dtype=rotation.dtype).at[:2, :2].set(rotation)

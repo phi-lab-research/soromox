@@ -27,7 +27,7 @@ def _planar_increments(xi: Array) -> tuple[Array, Array]:
         Embedded poses and a flag indicating that all motions lie in the xy plane.
     """
     valid = jnp.all(xi[:, jnp.array([0, 1, 5])] == 0.0)
-    return jax.vmap(se2.exp)(xi[:, 2:5]), valid
+    return jax.vmap(se3.from_planar_pose)(jax.vmap(se2.exp_pose)(xi[:, 2:5])), valid
 
 
 def eval_relative_motion(
@@ -85,7 +85,7 @@ def eval_relative_motion(
                 .set(q[4:7])
             )
         if kind == traversal.PLANAR:
-            increments = increments.at[i].set(se2.pose(q[0], q[1], q[2]))
+            increments = increments.at[i].set(se3.from_planar_pose(q[:3]))
     return increments, valid
 
 
@@ -114,6 +114,26 @@ def eval_node_motion(
     return compose_tree(motion_traversal, increments, jnp.matmul, targets), valid
 
 
+def block_entrances(
+    motion_traversal: traversal.Traversal, block_schedule: BlockSchedule | None
+) -> np.ndarray | None:
+    """Locate the first moving increments of independent coordinate blocks.
+
+    Args:
+        motion_traversal: Parent and velocity ranges in traversal order.
+        block_schedule: Local coordinate ownership, or None for full directions.
+
+    Returns:
+        A node mask, or None when no direction can overlap an ancestor.
+    """
+    if block_schedule is None or not np.any(block_schedule.blocks[:, 2] >= 0):
+        return None
+    spans = motion_traversal.velocity_ranges()
+    starts = spans[:, 1] > spans[:, 0]
+    starts[block_schedule.prefixes[:, 0]] = False
+    return starts
+
+
 def compose_block_motion(
     motion_traversal: traversal.Traversal,
     local: Array,
@@ -135,15 +155,9 @@ def compose_block_motion(
     Returns:
         Composed records. Pose, velocity and bias always include the ancestors.
     """
-    if (
-        not column_count
-        or block_schedule is None
-        or not np.any(block_schedule.blocks[:, 2] >= 0)
-    ):
+    starts = block_entrances(motion_traversal, block_schedule)
+    if not column_count or starts is None:
         return compose_tree(motion_traversal, local, compose)
-    spans = motion_traversal.velocity_ranges()
-    starts = spans[:, 1] > spans[:, 0]
-    starts[block_schedule.prefixes[:, 0]] = False
     # Carry the entrance flag with the increment through serial and tree scans.
     marker = jnp.broadcast_to(
         jnp.asarray(starts, local.dtype).reshape((-1,) + (1,) * (local.ndim - 1)),
@@ -407,3 +421,44 @@ def sample_frames(
         columns,
         valid,
     )
+
+
+def eval_planar_increments(
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
+    q: Array,
+    reference_abscissas: Array,
+) -> tuple[Array, Array]:
+    """Evaluate fixed and deforming planar increments in three coordinates.
+
+    Args:
+        motion_traversal: Fixed mounts and planar strain increments.
+        packed_params: One row of physical values.
+        q: Generalized positions.
+        reference_abscissas: Interval endpoints for this world.
+
+    Returns:
+        Relative angle and xy translation at each node, plus validity of the sample.
+    """
+    groups = motion_traversal.motion_groups
+    steps = motion_traversal.steps
+    mounts = steps[groups.fixed, traversal.POSE : traversal.COEFFICIENT_START].reshape(
+        -1, 4, 4
+    )
+    fixed = np.column_stack(
+        (np.arctan2(mounts[:, 1, 0], mounts[:, 0, 0]), mounts[:, :2, 3])
+    )
+    for node in motion_traversal.root_translations:
+        fixed[groups.fixed == node, 1:] = 0.0
+    increments, valid = eval_link_motion(
+        motion_traversal,
+        jnp.asarray(steps, dtype=q.dtype),
+        packed_params,
+        q,
+        reference_abscissas,
+    )
+    xi = jnp.concatenate(increments)
+    valid &= jnp.all(xi[:, jnp.array([0, 1, 5])] == 0)
+    local = jax.vmap(se2.exp_pose)(xi[:, 2:5])
+    ordered = jnp.concatenate((jnp.asarray(fixed, dtype=q.dtype), local))[groups.order]
+    return ordered, valid

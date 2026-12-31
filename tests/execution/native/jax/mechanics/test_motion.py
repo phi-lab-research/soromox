@@ -97,7 +97,14 @@ def test_shared_motion() -> None:
         )
         assert valid
         # A projection can change velocity without changing the physical columns.
-        with patch("soromox.execution.jax.mechanics.motion.point_jacobians") as build:
+        with (
+            patch(
+                "soromox.execution.jax.mechanics.cpu.motion.point_jacobians"
+            ) as cpu_build,
+            patch(
+                "soromox.execution.jax.mechanics.gpu.motion.point_jacobians"
+            ) as gpu_build,
+        ):
             reused = eval_motion(
                 motion_traversal,
                 packed_params,
@@ -108,7 +115,8 @@ def test_shared_motion() -> None:
                 com,
                 retained_columns=columns,
             )
-        build.assert_not_called()
+        cpu_build.assert_not_called()
+        gpu_build.assert_not_called()
         assert reused[-1]
         assert reused[2] is columns
         np.testing.assert_allclose(reused[3], -2 * omega, atol=1e-11)

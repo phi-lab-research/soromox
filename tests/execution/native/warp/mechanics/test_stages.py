@@ -234,6 +234,9 @@ def test_planar_forward_dynamics(device: str, rolling: bool) -> None:
     run = model.prepare(backend="warp", device=device, dtype="float64")
     params = run.parameters()
     work = api.allocate_workspace(run, "forward_dynamics")
+    motion = work.groups[model].motion_workspace
+    assert (motion.planar_poses is not None) == (not rolling)
+    assert (motion.planar_columns is not None) == (not rolling)
     assert (work.groups[model].cuda_dense_stages is not None) == run.device.is_cuda
     q = wp.full(
         (1, model.num_generalized_coordinates), 0.2, dtype=wp.float64, device=device

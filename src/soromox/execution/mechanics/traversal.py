@@ -137,6 +137,29 @@ class Traversal:
     """Mount and joint increments translating the entire mechanism."""
 
     @cached_property
+    def is_planar(self) -> bool:
+        """Check whether every increment preserves the world xy plane.
+
+        Returns:
+            True for planar strain with fixed in-plane connections. Editable
+            joint axes and floating roots require full spatial transport.
+        """
+        groups = self.motion_groups
+        if not groups.strain or not all(group.planar for group in groups.strain):
+            return False
+        if len(groups.fixed) + sum(len(g.indices) for g in groups.strain) != len(
+            self.steps
+        ):
+            return False
+        fixed = self.steps[groups.fixed]
+        poses = fixed[:, POSE:COEFFICIENT_START].reshape(-1, 4, 4)
+        return bool(
+            np.all(fixed[:, KIND] == FIXED)
+            and np.all(poses[:, 2] == [0, 0, 1, 0])
+            and np.all(poses[:, :2, 2] == 0)
+        )
+
+    @cached_property
     def motion_groups(self) -> MotionGroups:
         """Group the increments without duplicating tables for other backends.
 

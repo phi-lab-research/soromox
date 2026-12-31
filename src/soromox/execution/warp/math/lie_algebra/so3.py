@@ -95,3 +95,27 @@ def log(rotation: wp.mat33d) -> wp.vec3d:
     if cosine < wp.float64(0.0):
         return wp.vec3d(wp.float64(wp.nan))
     return vector
+
+
+@wp.func
+def from_planar_rotation(rotation: wp.mat22d) -> wp.mat33d:
+    """Embed an xy rotation about the spatial z axis.
+
+    Args:
+        rotation: 2 by 2 planar rotation.
+
+    Returns:
+        3 by 3 rotation that preserves the z axis.
+    """
+    zero = wp.float64(0.0)
+    return wp.mat33d(
+        rotation[0, 0],
+        rotation[0, 1],
+        zero,
+        rotation[1, 0],
+        rotation[1, 1],
+        zero,
+        zero,
+        zero,
+        wp.float64(1.0),
+    )

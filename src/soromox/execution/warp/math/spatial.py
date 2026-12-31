@@ -51,3 +51,33 @@ def column(matrix: Mat6, column_index: int) -> Vec6d:
         matrix[4, column_index],
         matrix[5, column_index],
     )
+
+
+@wp.func
+def planar_components(value: Vec6d) -> wp.vec3d:
+    """Restrict a spatial vector to the declared xy plane.
+
+    Args:
+        value: Angular and linear motion.
+
+    Returns:
+        Angular z followed by linear x and y.
+    """
+    return wp.vec3d(value[2], value[3], value[4])
+
+
+@wp.func
+def spatial_components(value: wp.vec3d) -> Vec6d:
+    """Embed a planar velocity or acceleration in spatial axes.
+
+    Args:
+        value: Angular z followed by linear x and y.
+
+    Returns:
+        Six motion components with zero out-of-plane entries.
+    """
+    out = Vec6d()
+    out[2] = value[0]
+    out[3] = value[1]
+    out[4] = value[2]
+    return out

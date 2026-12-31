@@ -8,8 +8,13 @@ import warp as wp
 
 from .....status import StatusCode
 from ...assembly import DynamicsWorkspace
-from ...kinematics import MotionWorkspace
-from ...recursive import BlockSiteContributions, RecursiveFactors
+from ...motion import MotionWorkspace
+from ...recursive import (
+    BlockSiteContributions,
+    PlanarBlockSiteContributions,
+    PlanarRecursiveFactors,
+    RecursiveFactors,
+)
 
 
 # One CUDA warp per thread block. Limit shared storage to support multiple
@@ -21,11 +26,13 @@ class EliminationConfig:
     Attributes:
         threads_per_group: Threads per world on the same branch.
         shared_width: Maximum number of local coordinates in shared memory.
+        is_planar: Restrict the parent motion to the xy plane.
         block_dim: One hardware warp per block for the synchronization mask.
     """
 
     threads_per_group: int
     shared_width: int
+    is_planar: bool = False
     block_dim: ClassVar[int] = 32
 
     @property
@@ -51,7 +58,7 @@ class EliminationConfig:
         return (num_worlds + self.groups - 1) // self.groups * self.block_dim
 
     def scratch_size(self, width: int) -> int:
-        """Reserve overflow for six spatial coordinates, one load and the block.
+        """Reserve overflow for the parent coordinates, one load and the block.
 
         Args:
             width: Number of local coordinates.
@@ -59,7 +66,8 @@ class EliminationConfig:
         Returns:
             Number of doubles needed in device memory per world.
         """
-        return 0 if width <= self.shared_width else (width + 7) * (width + 8) // 2
+        total = width + (4 if self.is_planar else 7)
+        return 0 if width <= self.shared_width else total * (total + 1) // 2
 
 
 FUSED = EliminationConfig(1, 0)
@@ -81,7 +89,16 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
     Returns:
         Native function accepting the same factors as the fused inward pass.
     """
+    factor_type = (
+        PlanarRecursiveFactors if elimination_config.is_planar else RecursiveFactors
+    )
+    site_type = (
+        PlanarBlockSiteContributions
+        if elimination_config.is_planar
+        else BlockSiteContributions
+    )
     constants = (
+        f"constexpr int boundary_width = {3 if elimination_config.is_planar else 6};\n"
         f"constexpr int group_size = {elimination_config.threads_per_group};\n"
         f"constexpr int shared_width = {elimination_config.shared_width};\n"
         f"constexpr int groups = {elimination_config.groups};\n"
@@ -95,8 +112,8 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
         num_dofs: int,
         motion: MotionWorkspace,
         dynamics: DynamicsWorkspace,
-        factors: RecursiveFactors,
-        sites: BlockSiteContributions,
+        factors: factor_type,
+        sites: site_type,
         world: int,
         block: int,
         lane: int,

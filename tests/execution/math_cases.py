@@ -86,3 +86,21 @@ def left_jacobian_action_and_derivative(
         result += term
         derivative += rate
     return result, derivative
+
+
+def check_planar_maps(
+    rotations: np.ndarray, poses: np.ndarray, transforms: np.ndarray
+) -> None:
+    """Check native planar representations against an independent matrix exponential.
+
+    Args:
+        rotations: SO(2) matrices in sample order.
+        poses: Headings and Cartesian translations.
+        transforms: SE(2) matrices in sample order.
+    """
+    spatial = np.stack([transform(xi) for xi in PLANAR_TWISTS])
+    planar = spatial[:, [0, 1, 3]][:, :, [0, 1, 3]]
+    compact = np.column_stack((PLANAR_TWISTS[:, 2], planar[:, :2, 2]))
+    np.testing.assert_allclose(rotations, planar[:, :2, :2], atol=2e-14, rtol=0)
+    np.testing.assert_allclose(poses, compact, atol=2e-14, rtol=0)
+    np.testing.assert_allclose(transforms, planar, atol=2e-14, rtol=0)

@@ -46,7 +46,7 @@ def test_local_factors(width: int) -> None:
     )
 
 
-@pytest.mark.parametrize("width", [1, 2])
+@pytest.mark.parametrize("width", [1, 2, 3])
 def test_local_pivots(width: int) -> None:
     """Reject nonpositive pivots in one world even with zero applied effort.
 

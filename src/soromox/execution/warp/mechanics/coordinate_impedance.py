@@ -10,7 +10,6 @@ from ...status import StatusCode
 from ..math.spatial import Vec6d
 from .dense import factor_and_solve, solve_dense_load
 from .recursive import (
-    RecursiveFactors,
     solve_recursive_load,
 )
 
@@ -45,6 +44,7 @@ class CoordinateImpedanceWorkspace:
         projected_preload: Projected preload at zero position.
         factors: Constant directions and per-world acceleration buffers.
         direction_boundary_vectors: Independent boundary vectors for parallel CUDA solves.
+        planar_direction_boundary_vectors: Three-component scratch for planar CUDA solves.
         direction_status_codes: Numerical status for each load and world.
     """
 
@@ -52,6 +52,7 @@ class CoordinateImpedanceWorkspace:
     projected_preload: wp.array[wp.float64]
     factors: CoordinateImpedanceFactors
     direction_boundary_vectors: wp.array3d[Vec6d]
+    planar_direction_boundary_vectors: wp.array3d[wp.vec3d]
     direction_status_codes: wp.array2d[int]
 
 
@@ -60,6 +61,8 @@ def allocate_impedance_workspace(
     num_worlds: int,
     num_blocks: int,
     device: Any,
+    *,
+    is_planar: bool = False,
 ) -> CoordinateImpedanceWorkspace:
     """Prepare only the active impedance directions.
 
@@ -68,6 +71,7 @@ def allocate_impedance_workspace(
         num_worlds: Number of rows sharing this layout.
         num_blocks: Number of eliminated blocks per load.
         device: Warp device for this group.
+        is_planar: Store three components per boundary.
 
     Returns:
         Private coupled step storage.
@@ -96,9 +100,15 @@ def allocate_impedance_workspace(
         (num_worlds, impedance_rank), dtype=wp.float64, device=device
     )
     if device.is_cuda and impedance_rank > 1:
-        impedance_workspace.direction_boundary_vectors = wp.empty(
-            (impedance_rank, num_worlds, num_blocks), dtype=Vec6d, device=device
-        )
+        shape = (impedance_rank, num_worlds, num_blocks)
+        if is_planar:
+            impedance_workspace.planar_direction_boundary_vectors = wp.empty(
+                shape, dtype=wp.vec3d, device=device
+            )
+        else:
+            impedance_workspace.direction_boundary_vectors = wp.empty(
+                shape, dtype=Vec6d, device=device
+            )
         impedance_workspace.direction_status_codes = wp.empty(
             (impedance_rank, num_worlds), dtype=int, device=device
         )
@@ -160,7 +170,7 @@ def _add_impedance_acceleration(
 def _solve_impedance_efforts(
     world: int,
     impedance_workspace: CoordinateImpedanceWorkspace,
-    recursive_factors: RecursiveFactors,
+    recursive_factors: Any,
     motion_columns: wp.array3d[Vec6d],
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
@@ -280,7 +290,7 @@ def apply_impedance_acceleration_correction(
 
 @wp.kernel
 def solve_impedance_load_kernel(
-    recursive_factors: RecursiveFactors,
+    recursive_factors: Any,
     motion_columns: wp.array3d[Vec6d],
     factors: CoordinateImpedanceFactors,
     generalized_load: wp.array2d[Any],

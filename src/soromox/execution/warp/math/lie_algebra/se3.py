@@ -10,6 +10,7 @@ from __future__ import annotations
 import warp as wp
 
 from ..spatial import Vec6d, angular_part, linear_part
+from . import so2, so3
 from .jacobian_coefficients import (
     forward_coefficients,
     spatial_left_jacobian_derivatives,
@@ -432,3 +433,24 @@ def rotation(transform: wp.mat44d) -> wp.mat33d:
         transform[2, 1],
         transform[2, 2],
     )
+
+
+@wp.func
+def from_planar_pose(pose: wp.vec3d) -> wp.mat44d:
+    """Embed a planar pose in the spatial xy plane.
+
+    Args:
+        pose: Heading in radians and Cartesian x and y displacement in meters.
+
+    Returns:
+        4 by 4 homogeneous transform that preserves the z coordinate.
+    """
+    rotation = so3.from_planar_rotation(so2.exp(pose[0]))
+    transform = wp.mat44d()
+    for i in range(3):
+        for j in range(3):
+            transform[i, j] = rotation[i, j]
+    transform[0, 3] = pose[1]
+    transform[1, 3] = pose[2]
+    transform[3, 3] = wp.float64(1.0)
+    return transform

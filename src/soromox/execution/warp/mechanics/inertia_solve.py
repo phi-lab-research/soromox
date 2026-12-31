@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import warp as wp
 
@@ -16,6 +17,7 @@ from .coordinate_impedance import (
 )
 from .dense import solve_dense_load, solve_dense_load_kernel
 from .recursive import (
+    PlanarRecursiveFactors,
     RecursiveFactors,
     solve_recursive_load,
     solve_recursive_load_kernel,
@@ -27,12 +29,12 @@ from .workspace import _MechanicsBuffers
 def solve_generalized_loads_kernel(
     first_world: int,
     dense_cholesky_factor: wp.array2d[wp.float64],
-    recursive_factors: RecursiveFactors,
+    recursive_factors: Any,
     motion_columns: wp.array3d[Vec6d],
     impedance_factors: CoordinateImpedanceFactors,
     generalized_loads: wp.array3d[wp.float64],
     num_slots: int,
-    boundary_vectors: wp.array3d[Vec6d],
+    boundary_vectors: wp.array3d[Any],
     projected_efforts: wp.array3d[wp.float64],
     solutions: wp.array3d[wp.float64],
 ) -> None:
@@ -110,7 +112,7 @@ class EffectiveInertiaFactors:
     num_worlds: int
     num_dofs: int
     dense_cholesky_factor: wp.array | None = None
-    recursive_factors: RecursiveFactors | None = None
+    recursive_factors: RecursiveFactors | PlanarRecursiveFactors | None = None
     motion_columns: wp.array | None = None
     impedance_factors: CoordinateImpedanceFactors | None = None
 
@@ -145,7 +147,11 @@ class EffectiveInertiaFactors:
             else None
         )
         if copy:
-            saved = RecursiveFactors()
+            saved = (
+                PlanarRecursiveFactors()
+                if recursive.boundary_vectors.dtype == wp.vec3d
+                else RecursiveFactors()
+            )
             saved.elimination_blocks = recursive.elimination_blocks
             saved.block_sources = recursive.block_sources
             saved.local_ldl_factors = wp.clone(recursive.local_ldl_factors)
@@ -287,7 +293,8 @@ class EffectiveInertiaFactors:
         )
         if world_batch is not None:
             num_slots = 1
-        boundary_vectors = projected_efforts = None
+        projected_efforts = None
+        boundary_vectors = wp.array(dtype=Vec6d, ndim=3)
         if self.recursive_factors is not None:
             boundary_vectors = _load_scratch(
                 self.recursive_factors.boundary_vectors, num_slots

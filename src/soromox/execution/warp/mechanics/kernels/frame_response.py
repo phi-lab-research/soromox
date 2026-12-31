@@ -3,12 +3,7 @@
 import warp as wp
 
 from ...math.spatial import Vec6d, angular_part, linear_part
-from ..kinematics import (
-    Motion,
-    MotionWorkspace,
-    point_column,
-    reference_origin,
-)
+from ..motion import Motion, MotionWorkspace, point_column, reference_origin
 
 
 @wp.func

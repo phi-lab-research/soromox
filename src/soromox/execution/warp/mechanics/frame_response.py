@@ -15,10 +15,8 @@ from .kernels.frame_response import (
     _write_frame_response,
     frame_jacobian_column,
 )
-from .kinematics import (
-    MotionWorkspace,
-    eval_frame_motion,
-)
+from .kinematics import eval_frame_motion
+from .motion import MotionWorkspace
 from .queries import launch_pack_operands
 from .workspace import _allocate_workspace, _MechanicsBuffers
 

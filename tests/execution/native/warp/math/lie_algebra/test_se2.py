@@ -1,5 +1,10 @@
 """Check the planar exponential and its derivatives."""
 
+import warp as wp
+
+from soromox.execution.warp.math.lie_algebra import se2, so2
+from tests.execution.math_cases import PLANAR_TWISTS, check_planar_maps
+
 from .samples import check_exponential
 
 
@@ -10,3 +15,46 @@ def test_planar_exponential(device: str) -> None:
         device: Warp device alias.
     """
     check_exponential(device, is_planar=True)
+
+
+@wp.kernel
+def _planar_maps_kernel(
+    twists: wp.array[wp.vec3d],
+    rotations: wp.array[wp.mat22d],
+    poses: wp.array[wp.vec3d],
+    transforms: wp.array[wp.mat33d],
+) -> None:
+    """Evaluate the native representations before spatial embedding.
+
+    Args:
+        twists: Planar exponential coordinates.
+        rotations: Output rotation matrices.
+        poses: Output headings and translations.
+        transforms: Output homogeneous transforms.
+    """
+    i = wp.tid()
+    xi = twists[i]
+    rotations[i] = so2.exp(xi[0])
+    poses[i] = se2.exp_pose(xi)
+    transforms[i] = se2.exp(xi)
+
+
+def test_planar_maps(device: str) -> None:
+    """Verify the matrix shapes and compact translation on the selected device.
+
+    Args:
+        device: Warp device alias.
+    """
+    twists = wp.array(PLANAR_TWISTS[:, 2:5].copy(), dtype=wp.vec3d, device=device)
+    outputs = [
+        wp.empty(len(twists), dtype=dtype, device=device)
+        for dtype in (wp.mat22d, wp.vec3d, wp.mat33d)
+    ]
+    wp.launch(
+        _planar_maps_kernel,
+        dim=len(twists),
+        inputs=[twists],
+        outputs=outputs,
+        device=device,
+    )
+    check_planar_maps(*(out.numpy() for out in outputs))
