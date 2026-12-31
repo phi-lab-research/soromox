@@ -29,6 +29,40 @@ class BlockSchedule:
     width: int
 
     @cached_property
+    def local_columns(self) -> np.ndarray:
+        """Map each velocity index to its column within the owning block.
+
+        Returns:
+            Local indices in generalized velocity order.
+        """
+        first, stop = self.blocks[:, :2].T
+        return np.arange(sum(stop - first), dtype=np.int32) - np.repeat(
+            first, stop - first
+        )
+
+    def column_targets(self, num_sites: int) -> np.ndarray:
+        """Trace active block boundaries from each site to the root.
+
+        Args:
+            num_sites: Number of mass targets, including stationary ones.
+
+        Returns:
+            Last moving node by site and velocity. Inactive columns select
+            the identity node, whose motion is zero.
+        """
+        outgoing = np.zeros((num_sites, len(self.local_columns)), dtype=np.int32)
+        for owner, (*_, begin, end) in enumerate(self.blocks):
+            for node, site, _ in self.sources[begin:end]:
+                if site < 0:
+                    continue
+                block = owner
+                while block >= 0:
+                    first, stop, parent, anchor = self.blocks[block, :4]
+                    outgoing[site, first:stop] = node
+                    node, block = anchor, parent
+        return outgoing
+
+    @cached_property
     def levels(self) -> LevelSchedule | None:
         """Prepare level runs only for branching block layouts.
 

@@ -9,8 +9,9 @@ from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
 from ...queries import UnsupportedQueryError
 from .configuration import configuration_rate_matrix
 from .inertia import DenseInertia
-from .kinematics import eval_frame_motion, point_jacobians
+from .kinematics import eval_frame_motion
 from .mechanical_properties import mechanical_properties
+from .motion import eval_mass_motion
 
 
 # Reduced precision projections can erase small positive inertia pivots
@@ -165,67 +166,16 @@ def assemble(
     if name == "passive_force":
         return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid
 
-    def jacobians(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
-        """Evaluate all point motion maps together.
-
-        Args:
-            configuration: Configuration at the evaluation time.
-
-        Returns:
-            Velocity columns with primal poses and domain check.
-        """
-        derivative, (frames, ok) = jax.jacfwd(poses, has_aux=True)(configuration)
-        columns = point_jacobians(frames, derivative)
-        return (
-            columns @ configuration_rate_matrix(configuration)
-            if uses_quaternion_base
-            else columns
-        ), (
-            frames,
-            ok,
-        )
-
-    q = physical
-    rate = None
-    acceleration = None
-    if physical_inertia is not None:
-        # Differentiate J(q) v in the direction qdot with v held fixed.
-        # This needs two directional products instead of a full Jacobian.
-        def center_velocity(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
-            """Compute the velocity of every mass center.
-
-            Args:
-                configuration: Coordinates, including any floating quaternion.
-
-            Returns:
-                Center velocities, poses and a validity flag.
-            """
-            direction = (
-                configuration_rate_matrix(configuration) @ v
-                if uses_quaternion_base
-                else v
-            )
-            frames, derivative, aux = jax.jvp(
-                poses, (configuration,), (direction,), has_aux=True
-            )
-            return point_jacobians(frames, derivative[..., None])[..., 0], aux
-
-        J = physical_inertia.columns
-        _, acceleration, (frames, ok) = jax.jvp(
-            center_velocity,
-            (q,),
-            (configuration_rate_matrix(q) @ v if uses_quaternion_base else v,),
-            has_aux=True,
-        )
-    elif coupled or name == "coriolis_force":
-        J, rate, (frames, ok) = jax.jvp(
-            jacobians,
-            (q,),
-            (configuration_rate_matrix(q) @ v if uses_quaternion_base else v,),
-            has_aux=True,
-        )
-    else:
-        J, (frames, ok) = jacobians(q)
+    frames, J, acceleration, ok = eval_mass_motion(
+        dynamics_layout.mass_traversal,
+        packed_params,
+        physical,
+        v,
+        reference_abscissas,
+        com,
+        compute_bias=coupled or name == "coriolis_force",
+        retained_columns=None if physical_inertia is None else physical_inertia.columns,
+    )
     valid &= ok
     angular, linear = J[:, :3], J[:, 3:]
     gravity = -jnp.einsum("s,sin,i->n", mass, linear, packed_params[:3])
@@ -238,8 +188,6 @@ def assemble(
             matrix += jnp.einsum("sn,sm,s->nm", spin, spin, iz) + jnp.einsum(
                 "sin,sim,s->nm", linear[:, :2], linear[:, :2], mass
             )
-        if rate is not None:
-            acceleration = rate @ v
         if acceleration is not None:
             coriolis = spin.T @ (iz * acceleration[:, 2]) + jnp.einsum(
                 "sin,si,s->n", linear[:, :2], acceleration[:, 3:5], mass
@@ -251,10 +199,8 @@ def assemble(
             matrix += jnp.einsum(
                 "sin,sij,sjm->nm", angular, world, angular
             ) + jnp.einsum("s,sin,sim->nm", mass, linear, linear)
-        if rate is not None or acceleration is not None:
+        if acceleration is not None:
             omega = angular @ v
-            if rate is not None:
-                acceleration = rate @ v
             moment = jnp.einsum("sij,sj->si", world, acceleration[:, :3]) + jnp.cross(
                 omega, jnp.einsum("sij,sj->si", world, omega)
             )

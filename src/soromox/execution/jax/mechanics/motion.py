@@ -8,32 +8,40 @@ import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
+from ...mechanics.blocks import BlockSchedule, elimination_schedule
 from ..math.lie_algebra.so3 import skew, vee
 from ..math.linear_algebra import small_matrix_product
 from .configuration import configuration_rate_matrix
-from .kinematics import compose_tree, eval_relative_motion, point_jacobians
+from .kinematics import compose_block_motion, eval_relative_motion, point_jacobians
 
 
-def _compose(parent: Array, local: Array, *, compute_bias: bool) -> Array:
-    """Apply the first and second product rules to a moving attachment.
+def _compose_node_motion(parent: Array, local: Array, *, compute_bias: bool) -> Array:
+    """Propagate angular and linear columns through a moving attachment.
 
     Args:
-        parent: World transform followed by compressed pose variations,
-            the time derivative and the second derivative at zero acceleration.
-        local: Relative transforms and derivatives in the same order.
-        compute_bias: Include the second time derivative after the variation columns.
+        parent: Rows for rotation, position, then pairs of angular and linear vectors.
+        local: Child increment with the same ordering in parent axes.
+        compute_bias: Treat the final two vector pairs as velocity and acceleration.
 
     Returns:
-        World transform and derivatives for the child frame.
+        Child pose and motion in world axes at the child origin.
     """
-    pose = small_matrix_product(parent[0], local[0])
-    variations = small_matrix_product(parent[0], local[1:]) + small_matrix_product(
-        parent[1:], local[0]
+    rotated = small_matrix_product(
+        jnp.concatenate((local[:3].T, local[3:])), parent[:3].T
     )
-    if not compute_bias:
-        return jnp.concatenate((pose[None], variations))
-    pose_ddot = variations[-1] + 2 * small_matrix_product(parent[-2], local[-2])
-    return jnp.concatenate((pose[None], variations[:-1], pose_ddot[None]))
+    angular = parent[4::2]
+    shift = jnp.cross(angular, rotated[3])
+    spin = angular + rotated[4::2]
+    linear = parent[5::2] + rotated[5::2] + shift
+    if compute_bias:
+        # The moving axes contribute angular transport, centripetal and
+        # twice the relative translational velocity to the acceleration.
+        alpha = spin[-1] + jnp.cross(angular[-2], rotated[-4])
+        acceleration = linear[-1] + jnp.cross(angular[-2], shift[-2] + 2 * rotated[-3])
+        spin = jnp.concatenate((spin[:-1], alpha[None]))
+        linear = jnp.concatenate((linear[:-1], acceleration[None]))
+    motion = jnp.stack((spin, linear), axis=1).reshape(-1, 3)
+    return jnp.concatenate((rotated[:3].T, (parent[3] + rotated[3])[None], motion))
 
 
 def eval_motion(
@@ -47,6 +55,7 @@ def eval_motion(
     *,
     compute_bias: bool = True,
     retained_columns: Array | None = None,
+    block_schedule: BlockSchedule | None = None,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
     """Evaluate center motion and compressed spatial columns together.
 
@@ -60,6 +69,7 @@ def eval_motion(
         com: Center of mass offsets in local coordinates.
         compute_bias: Evaluate velocity and bias acceleration for force assembly.
         retained_columns: Compressed columns from projection at the same configuration.
+        block_schedule: Reset local derivatives at each entrance when supplied.
 
     Returns:
         Center poses, node positions, motion columns at each node origin,
@@ -93,6 +103,7 @@ def eval_motion(
             Time derivative, with local poses, compressed variations and
             the validity flag as auxiliary data.
         """
+
         pose, push, valid = jax.linearize(
             lambda y: eval_relative_motion(
                 motion_traversal, packed_params, y, reference_abscissas
@@ -100,56 +111,132 @@ def eval_motion(
             x,
             has_aux=True,
         )
-        # Projection changes velocity. Only the configuration variations survive.
-        variations = (
-            jax.vmap(push, in_axes=1, out_axes=1)(rate(x, velocity_directions))
-            if retained_columns is None
-            else pose[:, None, ...][:, :0]
-        )
-        return push(rate(x, v)), (pose, variations, valid)
+        if retained_columns is None:
+            variations = jax.vmap(push, in_axes=1, out_axes=-1)(
+                rate(x, velocity_directions)
+            )
+            columns = point_jacobians(pose, variations)
+        else:
+            columns = jnp.empty((len(pose), 6, 0), dtype=x.dtype)
+        if compute_bias:
+            derivative = push(rate(x, v))
+            spin = jax.vmap(vee)(
+                small_matrix_product(derivative[:, :3, :3], pose[:, :3, :3].mT)
+            )
+            velocity = jnp.concatenate((spin, derivative[:, :3, 3]), axis=1)
+        else:
+            velocity = jnp.zeros((len(pose), 6), dtype=x.dtype)
+        return velocity, (pose, columns, valid)
 
     if compute_bias:
-        velocity, pose_ddot, (poses, variations, valid) = jax.jvp(
+        velocity, bias, (poses, columns, valid) = jax.jvp(
             local_velocity, (q,), (rate(q, v),), has_aux=True
         )
-        rates = (velocity[:, None], pose_ddot[:, None])
+        rates = (velocity[:, None], bias[:, None])
     else:
-        _, (poses, variations, valid) = local_velocity(q)
+        _, (poses, columns, valid) = local_velocity(q)
         rates = ()
-    # Omit common translations before composing the small link displacements.
-    # Strip only the pose values after differentiation so moving roots retain
-    # their velocity columns and their contributions to bias acceleration.
     for node in motion_traversal.root_translations:
         poses = poses.at[node, :3, 3].set(0)
-    local = jnp.concatenate((poses[:, None], variations, *rates), axis=1)
-    world = compose_tree(
-        motion_traversal, local, partial(_compose, compute_bias=compute_bias)
+    vectors = jnp.concatenate((columns.mT, *rates), axis=1)
+    local = jnp.concatenate(
+        (poses[:, :3, :3], poses[:, None, :3, 3], vectors.reshape(len(poses), -1, 3)),
+        axis=1,
     )
-    poses = world[:, 0]
-    columns = retained_columns
-    if columns is None:
-        columns = point_jacobians(
-            poses, jnp.moveaxis(world[:, 1 : 1 + variations.shape[1]], 1, -1)
-        )
+    world = compose_block_motion(
+        motion_traversal,
+        local,
+        partial(_compose_node_motion, compute_bias=compute_bias),
+        block_schedule,
+        4,
+        2 * columns.shape[-1],
+    )
+    positions = world[:, 3]
+    width = columns.shape[-1]
+    if retained_columns is None:
+        columns = world[:, 4 : 4 + 2 * width].reshape(len(world), width, 6).mT
+    else:
+        columns = retained_columns
     samples = world[motion_traversal.targets]
-    centers = samples[:, 0]
-    rotation = centers[:, :3, :3]
-    centers = centers.at[:, :3, 3].add(
-        (small_matrix_product(rotation, com[..., None]))[..., 0]
+    rotation = samples[:, :3]
+    offset = small_matrix_product(rotation, com[..., None])[..., 0]
+    centers = jnp.broadcast_to(jnp.eye(4, dtype=q.dtype), (len(samples), 4, 4))
+    centers = (
+        centers.at[:, :3, :3].set(rotation).at[:, :3, 3].set(samples[:, 3] + offset)
     )
     if not compute_bias:
         zero = jnp.zeros_like(com)
-        return centers, poses[:, :3, 3], columns, zero, zero, zero, valid
-    first = samples[:, -2, :3, :3]
-    second = samples[:, -1, :3]
-    omega = jax.vmap(vee)(small_matrix_product(first, rotation.mT))
-    # The centrifugal part of R'' R^T is symmetric and vanishes under vee.
-    alpha = jax.vmap(vee)(small_matrix_product(second[:, :, :3], rotation.mT))
+        return centers, positions, columns, zero, zero, zero, valid
+    omega, alpha = samples[:, -4], samples[:, -2]
     acceleration = (
-        second[:, :, 3]
-        + (small_matrix_product(second[:, :, :3], com[..., None]))[..., 0]
+        samples[:, -1]
+        + jnp.cross(alpha, offset)
+        + jnp.cross(omega, jnp.cross(omega, offset))
     )
-    return centers, poses[:, :3, 3], columns, omega, alpha, acceleration, valid
+    return centers, positions, columns, omega, alpha, acceleration, valid
+
+
+def eval_mass_motion(
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
+    q: Array,
+    v: Array,
+    reference_abscissas: Array,
+    com: Array,
+    *,
+    compute_bias: bool,
+    retained_columns: Array | None,
+) -> tuple[Array, Array, Array | None, Array]:
+    """Expand compressed columns only at the mass centers used by dense assembly.
+
+    Args:
+        motion_traversal: Tree and mass targets in assembly order.
+        packed_params: Physical input values for one world.
+        q: Configuration in storage coordinates.
+        v: Generalized velocities.
+        reference_abscissas: Material endpoints in traversal order.
+        com: Local center offsets.
+        compute_bias: Request the directional acceleration at each center.
+        retained_columns: Full center columns from a compatible physical solve.
+
+    Returns:
+        Center transforms, full point Jacobians, optional bias acceleration
+        and the validity of the local increments.
+    """
+    schedule = elimination_schedule(motion_traversal)
+    local = schedule.local_columns
+    directions = jnp.eye(schedule.width, dtype=q.dtype)[local]
+    frames, positions, columns, _, alpha, linear, valid = eval_motion(
+        motion_traversal,
+        packed_params,
+        q,
+        v,
+        reference_abscissas,
+        directions,
+        com,
+        compute_bias=compute_bias,
+        retained_columns=retained_columns,
+        block_schedule=schedule,
+    )
+    if retained_columns is None:
+        if schedule.width == v.size:
+            nodes = motion_traversal.targets
+            angular = columns[nodes, :3]
+            shift = frames[:, :3, 3] - positions[nodes]
+            linear_columns = columns[nodes, 3:] - small_matrix_product(
+                jax.vmap(skew)(shift), angular
+            )
+        else:
+            nodes = schedule.column_targets(len(com))
+            relative = columns.mT[nodes, local]
+            shift = frames[:, None, :3, 3] - positions[nodes]
+            angular = relative[:, :, :3].mT
+            linear_columns = (
+                relative[:, :, 3:] + jnp.cross(relative[:, :, :3], shift)
+            ).mT
+        columns = jnp.concatenate((angular, linear_columns), axis=1)
+    acceleration = jnp.concatenate((alpha, linear), axis=1) if compute_bias else None
+    return frames, columns, acceleration, valid
 
 
 def attachment_motion_maps(
@@ -175,15 +262,9 @@ def attachment_motion_maps(
         columns transport the incoming twist from the block attachment.
         The remaining columns act on the block's generalized velocities.
     """
-    # Each direction excites the same coordinate in successive blocks. Subtract
-    # the incoming rigid motion at the target to isolate this block's modes.
-    incoming = columns[anchors]
-    relative = columns[targets] - incoming
     displacement = positions[targets] - positions[anchors]
-    angular = relative[:, :3]
-    linear = relative[:, 3:] + small_matrix_product(
-        jax.vmap(skew)(displacement), incoming[:, :3]
-    )
+    angular = columns[targets, :3]
+    linear = columns[targets, 3:]
     if centers is not None:
         # Include fixed spacers and off-axis centers of mass after the last
         # moving node. Only relative distances enter the inertia projection.
