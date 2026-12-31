@@ -35,6 +35,7 @@ def eval_relative_motion(
     packed_params: Array,
     q: Array,
     reference_abscissas: Array,
+    metric_intervals: tuple[np.ndarray, Array] | None = None,
 ) -> tuple[Array, Array]:
     """Evaluate independent local increments before traversing the tree.
 
@@ -43,15 +44,19 @@ def eval_relative_motion(
         packed_params: Physical fields in one world.
         q: One configuration.
         reference_abscissas: Endpoints for the world.
+        metric_intervals: Sample rows and the selected lower bounds in this world.
 
     Returns:
         Parent relative poses in traversal order and a scalar validity flag.
     """
     steps = jnp.asarray(motion_traversal.steps, dtype=q.dtype)
+    if metric_intervals is not None:
+        rows, lower = metric_intervals
+        steps = steps.at[rows, traversal.LOWER].set(lower)
     fixed = steps[:, traversal.POSE : traversal.COEFFICIENT_START].reshape(-1, 4, 4)
     uses_quaternion_base = q.shape[0] != len(motion_traversal.strain_basis.components)
     values = q[1:] if uses_quaternion_base else q
-    links, valid = eval_link_motion(
+    links, _, valid = eval_link_motion(
         motion_traversal, steps, packed_params, values, reference_abscissas
     )
     groups = motion_traversal.motion_groups
@@ -344,6 +349,36 @@ def eval_frame_motion(
     Returns:
         Homogeneous poses in site order and a scalar validity flag.
     """
+    first = motion_traversal.metric_grid_start
+    if first:
+        rows = motion_traversal.steps
+        targets = motion_traversal.targets
+        offsets = rows[targets, traversal.KIND] == traversal.FIXED
+        samples = np.where(offsets, rows[targets, traversal.PARENT], targets).astype(
+            int
+        )
+        last = int(rows[samples[0], traversal.PARENT])
+        length = packed_params[int(rows[first, traversal.FIELD])]
+        boundaries = jnp.asarray(rows[first : last + 1, traversal.UPPER], dtype=q.dtype)
+        fraction = reference_abscissas[samples] / length
+        interval = jnp.searchsorted(boundaries, fraction)
+        lower = jnp.concatenate((jnp.zeros(1, dtype=q.dtype), boundaries))[interval]
+        # Repeated targets refer to the same sample, including its derivative.
+        unique, indices = np.unique(samples, return_index=True)
+        increments, valid = eval_relative_motion(
+            motion_traversal,
+            packed_params,
+            q,
+            reference_abscissas,
+            (unique, lower[indices]),
+        )
+        prefix = np.r_[int(rows[first, traversal.PARENT]), np.arange(first, last + 1)]
+        poses = compose_tree(motion_traversal, increments, jnp.matmul, prefix)
+        result = poses[interval] @ increments[samples]
+        if offsets.any():
+            result = result @ increments[targets]
+        return result, valid
+
     return eval_node_motion(
         motion_traversal,
         packed_params,
@@ -450,7 +485,7 @@ def eval_planar_increments(
     )
     for node in motion_traversal.root_translations:
         fixed[groups.fixed == node, 1:] = 0.0
-    increments, valid = eval_link_motion(
+    increments, _, valid = eval_link_motion(
         motion_traversal,
         jnp.asarray(steps, dtype=q.dtype),
         packed_params,

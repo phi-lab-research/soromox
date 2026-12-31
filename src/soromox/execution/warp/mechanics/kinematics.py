@@ -63,6 +63,7 @@ def eval_increment(
     offset: int,
     num_dofs: int,
     node: int,
+    interval: int,
     base: Motion,
     compute_columns: bool,
     compute_bias_acceleration: bool,
@@ -78,6 +79,7 @@ def eval_increment(
         offset: Configuration start adjusted for floating coordinates.
         num_dofs: Width of the velocity vector.
         node: Destination in the traversal.
+        interval: Source row for the parent and integration bounds.
         base: Incoming motion, or identity for an independent increment.
         compute_columns: Evaluate the spatial Jacobian.
         compute_bias_acceleration: Propagate velocity and convective acceleration.
@@ -88,7 +90,7 @@ def eval_increment(
         Whether the supplied motion was valid.
     """
     steps = motion_workspace.steps
-    parent = int(steps[node, traversal.PARENT])
+    parent = int(steps[interval, traversal.PARENT])
     valid = bool(True)
     kind = int(steps[node, traversal.KIND])
     start = int(steps[node, traversal.START])
@@ -167,14 +169,20 @@ def eval_increment(
                 transform[a, b] = steps[node, traversal.POSE + 4 * a + b]
     else:
         if kind == traversal.BACKBONE:
+            coordinate = motion_workspace.reference_abscissas[local_world_id, node]
+            if interval != node:
+                # Shared prefix rows store fractions. The requested endpoint is in meters.
+                coordinate /= packed_params[
+                    local_world_id, int(steps[node, traversal.FIELD])
+                ]
             samples, ok = eval_link_motion(
                 steps,
                 motion_workspace.strain_basis,
                 packed_params,
                 local_world_id,
-                node,
+                interval,
                 offset,
-                motion_workspace.reference_abscissas[local_world_id, node],
+                coordinate,
             )
             if not ok:
                 valid = False
@@ -343,6 +351,7 @@ def eval_frame_motion(
     compute_columns: bool,
     compute_bias_acceleration: bool,
     reuse_poses_and_columns: bool = False,
+    metric_grid_start: int = 0,
 ) -> bool:
     """Propagate poses and velocity columns through the shared path.
 
@@ -355,6 +364,7 @@ def eval_frame_motion(
         compute_columns: Evaluate the spatial Jacobian.
         compute_bias_acceleration: Propagate velocity and convective acceleration.
         reuse_poses_and_columns: Recompute rates with retained poses and columns.
+        metric_grid_start: First shared interval for metric frames, or zero.
 
     Returns:
         Whether all increments were valid.
@@ -370,7 +380,22 @@ def eval_frame_motion(
         if not wp.isfinite(packed_params[local_world_id, offset + j]):
             valid = False
     for node in range(1, steps.shape[0]):
-        parent = int(steps[node, traversal.PARENT])
+        interval = node
+        if (
+            metric_grid_start > 0
+            and node >= metric_grid_start
+            and steps[node, traversal.IS_ABSOLUTE_ABSCISSA] > wp.float64(0.0)
+        ):
+            length = packed_params[local_world_id, int(steps[node, traversal.FIELD])]
+            fraction = (
+                motion_workspace.reference_abscissas[local_world_id, node] / length
+            )
+            last = int(steps[node, traversal.PARENT])
+            for candidate in range(metric_grid_start, last + 1):
+                if fraction <= steps[candidate, traversal.UPPER]:
+                    interval = candidate
+                    break
+        parent = int(steps[interval, traversal.PARENT])
         ok = eval_increment(
             motion_workspace,
             packed_params,
@@ -378,6 +403,7 @@ def eval_frame_motion(
             offset,
             num_dofs,
             node,
+            interval,
             load_motion(motion_workspace, local_world_id, parent),
             compute_columns,
             compute_bias_acceleration,

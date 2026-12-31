@@ -559,6 +559,43 @@ def check_singular(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
         run.forward_dynamics(p, x)
 
 
+def check_metric_frames(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
+    """Compare shared metric poses and Jacobians with fractional queries.
+
+    Args:
+        prepare: Bind two double precision worlds.
+        array: Copy input fields to the backend.
+        host: Read a native result as a NumPy array.
+    """
+    spec = filtered_flexor().with_actuators()
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(order=3, strain_components=("kappa_y",))
+    )
+    run = prepare(model)
+    params = run.parameters()
+    state = run.state(
+        params, q=array(np.array([[0.8, -0.4, 0.2, 0.1], [1.2, -0.3, 0.1, -0.5]]))
+    )
+    samples = np.array([[0.18, 0.04, 0.0, 0.18, 0.2], [0.12, 0.02, 0.14, 0.12, 0.09]])
+    offset = (0.003, 0.004)
+    metric = spec.root.frame(s=samples.tolist(), offset_yz=offset)
+    for lengths in (np.array([0.2, 0.3]), np.array([0.36, 0.16])):
+        updated = params.at[spec.root].set(length=array(lengths))
+        fractions = spec.root.frame(
+            fraction=(samples / lengths[:, None]).tolist(), offset_yz=offset
+        )
+        for query in (run.forward_kinematics, run.jacobian):
+            np.testing.assert_allclose(
+                host(query(updated, state, metric)),
+                host(query(updated, state, fractions)),
+                atol=1e-12,
+                rtol=1e-11,
+            )
+    short = params.at[spec.root].set(length=array(np.array([0.15, 0.3])))
+    _, status = run.forward_kinematics(short, state, metric, errors="return")
+    np.testing.assert_array_equal(host(status.code) != 0, [True, False])
+
+
 def check_serial_frames(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     """Check the spatial Jacobian across cell, hinge and slide boundaries.
 
@@ -1123,6 +1160,7 @@ _REFERENCE_CASES = (
     check_rotary_stage,
     check_singular,
     check_serial_frames,
+    check_metric_frames,
     check_variable_strain,
     check_rigid_backbone,
     check_spatial_refinement,

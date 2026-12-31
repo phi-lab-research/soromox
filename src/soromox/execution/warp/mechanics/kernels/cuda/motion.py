@@ -69,6 +69,7 @@ def evaluate_increment_cuda(
         configuration_offset,
         num_dofs,
         index + 1,
+        index + 1,
         identity,
         True,
         compute_bias,

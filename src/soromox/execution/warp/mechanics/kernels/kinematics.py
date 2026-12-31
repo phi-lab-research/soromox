@@ -19,6 +19,7 @@ def evaluate_frames_kernel(
     configuration_offset: int,
     num_dofs: int,
     dof_indices: wp.array[int],
+    metric_grid_start: int,
     compute_columns: bool,
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],
@@ -32,6 +33,7 @@ def evaluate_frames_kernel(
         configuration_offset: Configuration start.
         num_dofs: Full model velocity count.
         dof_indices: Destination columns for a compact Jacobian.
+        metric_grid_start: First shared interval for metric frames, or zero.
         compute_columns: Request Jacobians.
         result: Flattened native results.
         status_codes: One diagnostic per group row.
@@ -49,6 +51,8 @@ def evaluate_frames_kernel(
         num_active_dofs,
         compute_columns,
         False,
+        False,
+        metric_grid_start,
     )
     if compute_columns and num_active_dofs < num_dofs:
         for j in range(result.shape[1]):
