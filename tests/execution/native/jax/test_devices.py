@@ -1,11 +1,15 @@
 """Native JAX device selection."""
 
+import os
+
 import jax
 import numpy as np
 import pytest
 
 import soromox as smx
+from soromox import model as sm
 from soromox.execution.jax.devices import configure_workers, select_device
+from tests.cases.mechanisms import uniform_rod
 from tests.execution.integration_cases import rotor
 
 
@@ -20,15 +24,28 @@ def test_cpu_selection() -> None:
     assert configure_workers(cpu, 4, None) == (None, None)
 
 
-@pytest.mark.parametrize("worlds", [1, 5])
-def test_world_mesh(worlds: int) -> None:
+@pytest.fixture
+def world_mesh() -> jax.sharding.Mesh:
+    """Require a real device boundary for mesh coverage.
+
+    Returns:
+        A pair of logical CPU devices with a world axis.
+    """
+    if jax.local_device_count(backend="cpu") < 2:
+        if int(os.environ.get("JAX_NUM_CPU_DEVICES", "1")) >= 2:
+            pytest.fail("JAX did not initialize the requested CPU devices")
+        pytest.skip("Set JAX_NUM_CPU_DEVICES=2 before initializing JAX")
+    return jax.make_mesh((2,), ("world",), devices=jax.local_devices(backend="cpu")[:2])
+
+
+@pytest.mark.parametrize("worlds", [1, 4, 5])
+def test_world_mesh(worlds: int, world_mesh: jax.sharding.Mesh) -> None:
     """Compare endpoints and sensitivities including an uneven final shard.
 
     Args:
         worlds: Number of independent rotors.
+        world_mesh: Two logical CPU devices.
     """
-    devices = jax.local_devices(backend="cpu")[:2]
-    mesh = jax.sharding.Mesh(np.array(devices), ("world",))
     model = rotor()
     commands = np.arange(worlds, dtype=np.float32)[:, None]
 
@@ -79,9 +96,106 @@ def test_world_mesh(worlds: int) -> None:
         gradient = jax.jit(
             jax.grad(lambda u: advance(u)[0].continuation.state.v.sum())
         )(motor)
+        shared_gradient = jax.jit(
+            jax.grad(lambda u: advance(u)[0].continuation.state.v.sum())
+        )(motor[:1])
         return tuple(
-            map(np.asarray, (result.state.v, resumed.continuation.state.v, gradient))
+            map(
+                np.asarray,
+                (
+                    result.state.v,
+                    resumed.continuation.state.v,
+                    gradient,
+                    shared_gradient,
+                ),
+            )
         )
 
-    for actual, expected in zip(evaluate(mesh), evaluate("cpu"), strict=True):
+    for actual, expected in zip(evaluate(world_mesh), evaluate("cpu"), strict=True):
         np.testing.assert_allclose(actual, expected, atol=1e-8)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_mesh_attachments(world_mesh: jax.sharding.Mesh, solver: str) -> None:
+    """Keep physical mounts and failures aligned across an uneven partition.
+
+    Args:
+        world_mesh: Two logical CPU devices.
+        solver: Method used to solve the equations of motion.
+    """
+    link = uniform_rod("rod", 0.2)
+    mount = link.frame(fraction=(0.2, 0.4, 0.6, 0.8, 0.9))
+    model = (
+        sm.ModelSpec(link, gravity=(0.0, -9.81, 0.0))
+        .with_inertias(sm.InertiaSpec("payload", mount, 0.1))
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=0, strain_components=("kappa_z",)
+            )
+        )
+    )
+
+    def evaluate(device: str | jax.sharding.Mesh) -> tuple[np.ndarray, ...]:
+        """Collect velocities and diagnostics in caller order.
+
+        Args:
+            device: One CPU or the two-device mesh.
+
+        Returns:
+            Accepted velocities, status codes and world indices.
+        """
+        run = model.prepare(
+            backend="jax", device=device, num_worlds=5, forward_dynamics_solver=solver
+        )
+        lengths = np.array([0.18, 0.19, 0.20, 0.21, -0.22], dtype=np.float32)
+        params = run.parameters().at[link].set(length=run.import_arrays(lengths))
+        state = run.state(params)
+        result, status = run.integrator(smx.LinearlyImplicitEuler(), dt=1e-3).rollout(
+            params, state, duration=0.002, errors="return"
+        )
+        return tuple(
+            map(np.asarray, (result.continuation.state.v, status.code, status.world_id))
+        )
+
+    expected = evaluate("cpu")
+    actual = evaluate(world_mesh)
+    np.testing.assert_array_equal(actual[2], np.arange(5))
+    np.testing.assert_array_equal(np.flatnonzero(actual[1]), [4])
+    np.testing.assert_array_equal(actual[1], expected[1])
+    np.testing.assert_allclose(actual[0], expected[0], rtol=2e-5, atol=1e-6)
+
+
+def test_mesh_closure(world_mesh: jax.sharding.Mesh) -> None:
+    """Keep distinct pin positions aligned with an unevenly partitioned state.
+
+    Args:
+        world_mesh: Two logical CPU devices.
+    """
+    rod = uniform_rod("rod", 0.2)
+    pin = rod.frame(fraction=(0.2, 0.5, 0.9))
+    model = (
+        sm.ModelSpec(rod, root_joint=sm.JointSpec.free())
+        .constrain("pin", sm.world_frame, pin, kind="point")
+        .build(spatial_discretization=sm.GVS.rigid())
+    )
+
+    def evaluate(device: str | jax.sharding.Mesh) -> np.ndarray:
+        """Advance a pinned rigid link.
+
+        Args:
+            device: Single CPU or the world mesh.
+
+        Returns:
+            Positions and orientations after the last projection.
+        """
+        run = model.prepare(backend="jax", device=device, num_worlds=3)
+        params = run.parameters()
+        start = run.state(params)
+        result = run.integrator(smx.SemiImplicitEuler(), dt=1e-4).rollout(
+            params, start, duration=2e-4
+        )
+        return np.asarray(result.continuation.state.q)
+
+    expected = evaluate("cpu")
+    np.testing.assert_allclose(expected[:, 4], [-0.04, -0.1, -0.18], atol=2e-6)
+    np.testing.assert_allclose(evaluate(world_mesh), expected, atol=2e-6)

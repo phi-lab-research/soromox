@@ -1,6 +1,5 @@
 """Differentiable fixed step execution and recording on JAX."""
 
-from dataclasses import replace
 from functools import partial
 
 import jax
@@ -13,7 +12,6 @@ from ...integration import Continuation, Rollout
 from ...integration.fixed import FixedStepIntegrator
 from ...queries import UnsupportedQueryError
 from ...status import OPERATION_IDS, Status
-from ..devices import primary_device
 from ..status import make_status, merge_status
 
 
@@ -42,7 +40,15 @@ def commit(state, proposal, status, out, *, scratch=None):
 
 
 @partial(jax.jit, static_argnames=("owner", "count", "ids"))
-def rollout(owner, params, state, control, count, ids, valid):
+def rollout(
+    owner: FixedStepIntegrator,
+    params: Parameters,
+    state: State,
+    control: Control | None,
+    count: int,
+    ids: tuple[int, ...],
+    valid: jax.Array | None,
+) -> tuple[Rollout, Status]:
     """Compile one scan per integrator, schedule and operand signature.
 
     Only the bound integrator and save schedule are static. The physical
@@ -60,135 +66,33 @@ def rollout(owner, params, state, control, count, ids, valid):
     Returns:
         History, continuation and status.
     """
-    if isinstance(owner.runtime.device, NamedSharding):
-        return _mesh_rollout(owner, params, state, control, count, ids, valid)
-    return _scan(owner, params, state, control, count, ids, valid)
-
-
-def _mesh_rollout(
-    owner: FixedStepIntegrator,
-    params: Parameters,
-    state: State,
-    control: Control | None,
-    count: int,
-    ids: tuple[int, ...],
-    valid: jax.Array | None,
-) -> tuple[Rollout, Status]:
-    """Partition the entire scan and trim the padded last shard.
-
-    Args:
-        owner: Integrator bound to a local world mesh.
-        params: Physical fields, shared or world specific.
-        state: Initial world rows.
-        control: Held commands, if supplied.
-        count: Number of steps.
-        ids: Endpoint indices to record.
-        valid: Optional global restart mask.
-
-    Returns:
-        Samples, checkpoint and diagnostics in the original world order.
-    """
     runtime = owner.runtime
-    mesh = runtime.device.mesh
-    worlds = runtime.num_worlds
-    padding = -worlds % mesh.size
-    device = primary_device(runtime.device)
-    local = runtime.models[0].prepare(
-        backend="jax",
-        dtype=runtime.dtype,
-        num_worlds=(worlds + padding) // mesh.size,
-        device=f"{device.platform}:{jax.local_devices(backend=device.platform).index(device)}",
-        forward_dynamics_solver=runtime.forward_dynamics_solver,
-    )
-    solver = replace(owner, runtime=local)
+    if isinstance(runtime.device, NamedSharding):
+        if any(
+            x.runtime is not runtime for x in (params, state, control) if x is not None
+        ):
+            raise ValueError("Rollout inputs must belong to the mesh runtime")
+        # Keep the global layout, including mounts and closure endpoints.
+        # XLA partitions the scan and handles uneven rows internally.
+        rows = NamedSharding(runtime.device.mesh, PartitionSpec("world"))
 
-    def pad(value: jax.Array) -> jax.Array:
-        """Repeat the last physical row for unused lanes.
+        def partition(value: jax.Array) -> jax.Array:
+            """Partition independent world rows and replicate singleton inputs.
 
-        Args:
-            value: World data or a broadcast field.
+            Args:
+                value: One numeric field with a leading world axis.
 
-        Returns:
-            Evenly divisible rows or the shared field.
-        """
-        if not padding or value.shape[0] == 1:
-            return value
-        return jnp.concatenate((value, jnp.repeat(value[-1:], padding, axis=0)))
+            Returns:
+                The same global array with its placement specified for the scan.
+            """
+            return jax.lax.with_sharding_constraint(
+                value, rows if value.shape[0] > 1 else runtime.device
+            )
 
-    def advance(
-        fields: Parameters,
-        initial: State,
-        commands: Control | None,
-        mask: jax.Array | None,
-    ) -> tuple[Rollout, Status]:
-        """Run one independent partition with local world indices.
-
-        Args:
-            fields: Local or shared model parameters.
-            initial: Local state rows.
-            commands: Local or shared control inputs.
-            mask: Local checkpoint validity.
-
-        Returns:
-            Local results with the original runtime and integrator identity.
-        """
-        result, status = _scan(
-            solver,
-            Parameters(local, fields._leaves),
-            State(local, initial._leaves),
-            None if commands is None else Control(local, commands._leaves),
-            count,
-            ids,
-            mask,
+        params, state, control, valid = jax.tree.map(
+            partition, (params, state, control, valid)
         )
-        checkpoint = result.continuation
-        return Rollout(
-            result.times,
-            State(runtime, result.state._leaves),
-            Continuation(
-                owner, State(runtime, checkpoint.state._leaves), checkpoint.valid
-            ),
-        ), status
 
-    if any(x.runtime is not runtime for x in (params, state, control) if x is not None):
-        raise ValueError("Rollout inputs must belong to the mesh runtime")
-    rows = PartitionSpec("world")
-    operands = jax.tree.map(pad, (params, state, control, valid))
-    specs = jax.tree.map(
-        lambda x: PartitionSpec() if x.shape[0] == 1 else rows, operands
-    )
-    # Constant direction vectors are replicated while their primals vary by
-    # world. Every result has a world axis, so no replication proof is needed.
-    mapped = jax.shard_map(
-        advance, mesh=mesh, in_specs=specs, out_specs=rows, check_vma=False
-    )
-    result, status = jax.tree.map(lambda x: x[:worlds], mapped(*operands))
-    return result, replace(status, world_id=jnp.arange(worlds, dtype=jnp.int32))
-
-
-def _scan(
-    owner: FixedStepIntegrator,
-    params: Parameters,
-    state: State,
-    control: Control | None,
-    count: int,
-    ids: tuple[int, ...],
-    valid: jax.Array | None,
-) -> tuple[Rollout, Status]:
-    """Integrate a batch of independent worlds on one device.
-
-    Args:
-        owner: Local integrator.
-        params: Physical fields.
-        state: Initial state.
-        control: Held commands.
-        count: Step count.
-        ids: Recorded endpoint indices.
-        valid: Optional restart mask.
-
-    Returns:
-        History, continuation and per-world diagnostics.
-    """
     status = make_status(
         jnp.zeros(owner.runtime.num_worlds, dtype=jnp.int32)
         if valid is None
