@@ -1,7 +1,7 @@
 """Pack worlds by execution layout and restore results for each original model."""
 
 from collections import defaultdict
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
 import warp as wp
@@ -228,7 +228,79 @@ def partition(
     return batches
 
 
-def split(group: LayoutGroup, result: Any) -> dict[Model, Any]:
+@dataclass
+class LayoutBatch:
+    """Execute several packed layouts together on CUDA.
+
+    Args:
+        runtime: One representative model per layout, with all its rows.
+        layouts: Original owners and row ranges for each representative.
+    """
+
+    runtime: ModelRuntime
+    layouts: list[LayoutGroup]
+    _bindings: dict[type, Data] = field(default_factory=dict, init=False)
+
+    def pack(self, data: Data, *, reuse: bool = False) -> Data:
+        """Bind each representative to its packed fields.
+
+        Args:
+            data: Fields in caller order.
+            reuse: Refresh existing transfers on the current stream.
+
+        Returns:
+            Fields for the combined CUDA launches.
+        """
+        leaves = {}
+        for layout in self.layouts:
+            leaves.update(layout.pack(data, reuse=reuse)._leaves)
+        # Preserve the descriptor binding across CUDA capture. Each transfer
+        # above must still run to pick up in-place edits of the source fields.
+        if reuse:
+            bound = self._bindings.get(type(data))
+            if (
+                bound is not None
+                and bound._leaves.keys() == leaves.keys()
+                and all(bound._leaves[key] is value for key, value in leaves.items())
+            ):
+                return bound
+        result = type(data)(self.runtime, leaves)
+        if reuse:
+            self._bindings[type(data)] = result
+        return result
+
+
+def execution_batches(run: ModelRuntime) -> list[LayoutGroup | LayoutBatch]:
+    """Keep compatible CUDA stages together after merging duplicate layouts.
+
+    Args:
+        run: Original ordered worlds.
+
+    Returns:
+        One batch for mixed unconstrained CUDA layouts, otherwise one per layout.
+    """
+    layouts = partition(run)
+    if not run.device.is_cuda or run.has_constraints or len(layouts) == 1:
+        return list(layouts)
+    scratch = run._workspaces
+    if not hasattr(scratch, "cuda_layout_batch"):
+        local = ModelRuntime.from_models(
+            [model for layout in layouts for model in layout.runtime.models],
+            backend="warp",
+            device=run.device,
+            dtype=run.dtype,
+            forward_dynamics_solver=run.forward_dynamics_solver,
+            max_concurrent_loads=run.max_concurrent_loads,
+        )
+        local._world_ids = tuple(
+            row for layout in layouts for row in layout.runtime._world_ids
+        )
+        local._frame_rows = run._frame_rows.copy()
+        scratch.cuda_layout_batch = LayoutBatch(local, layouts)
+    return [scratch.cuda_layout_batch]
+
+
+def split(group: LayoutGroup | LayoutBatch, result: Any) -> dict[Model, Any]:
     """Expose contiguous model views of a packed query result.
 
     Args:
@@ -239,6 +311,18 @@ def split(group: LayoutGroup, result: Any) -> dict[Model, Any]:
         Values keyed by original model.
     """
     parts = {}
+    if isinstance(group, LayoutBatch):
+        for layout in group.layouts:
+            owner = layout.runtime.models[0]
+            if isinstance(result, State):
+                part = State(
+                    layout.runtime,
+                    {key: x for key, x in result._leaves.items() if key[0] is owner},
+                )
+            else:
+                part = result[owner]
+            parts.update(split(layout, part))
+        return parts
     if len(group.spans) == 1 and not isinstance(result, State):
         return {group.runtime.models[0]: result}
     for model, (start, count) in group.spans.items():
@@ -383,7 +467,10 @@ def execute(
     """
     status = run.status()
     parts = {}
-    for group in partition(run):
+    batches = (
+        partition(run) if operation == "actuation_matrix" else execution_batches(run)
+    )
+    for group in batches:
         local = group.runtime
         args = []
         for x in inputs:
@@ -393,7 +480,12 @@ def execute(
                 args.append(group.pack(x, reuse=True))
             elif isinstance(x, dict):
                 data = Data(run, {(m, None, "input"): a for m, a in x.items()})
-                args.append(group.pack(data)._leaves[local.models[0], None, "input"])
+                packed = group.pack(data)._leaves
+                args.append(
+                    {m: packed[m, None, "input"] for m in local.groups}
+                    if isinstance(group, LayoutBatch)
+                    else packed[local.models[0], None, "input"]
+                )
             elif x is None:
                 args.append(None)
             else:

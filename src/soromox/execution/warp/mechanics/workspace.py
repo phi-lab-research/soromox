@@ -40,14 +40,12 @@ from .coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     allocate_impedance_workspace,
 )
+from .cuda.scheduling import CudaMechanicsBatch, bind_cuda_assembly, bind_cuda_trees
 from .cuda.workspace import (
-    CudaAssemblyBatch,
     CudaDenseStages,
     CudaRecursiveStages,
     allocate_cuda_dense_stages,
     allocate_cuda_tree_stages,
-    bind_cuda_assembly,
-    bind_cuda_trees,
     use_cuda_projection,
 )
 from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
@@ -279,7 +277,7 @@ class Workspace:
         target: Frame or per-model frame mapping.
         groups: Native buffers by model.
         status_codes: Scratch codes in global order.
-        _assembly: Shared CUDA ranges for compatible groups.
+        _cuda_batch: Shared CUDA ranges for compatible groups.
         _step: Owner of implicit scratch, absent for ordinary queries.
     """
 
@@ -288,7 +286,9 @@ class Workspace:
     target: Any
     groups: dict[sm.Model, _MechanicsBuffers | _StrainBuffers]
     status_codes: wp.array
-    _assembly: CudaAssemblyBatch | None = field(default=None, repr=False, compare=False)
+    _cuda_batch: CudaMechanicsBatch | None = field(
+        default=None, repr=False, compare=False
+    )
     _step: ReferenceType[FixedStepIntegrator] | None = field(
         default=None, repr=False, compare=False
     )

@@ -655,7 +655,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             outputs: Validated destinations in model order.
             status: Sticky diagnostics in caller order.
         """
-        batch = workspace._assembly
+        batch = workspace._cuda_batch
         if batch is not None:
             for group in workspace.groups.values():
                 if isinstance(group, _MechanicsBuffers) and (

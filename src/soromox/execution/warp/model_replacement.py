@@ -15,7 +15,7 @@ from ..arrays import Control, Data, Parameters, State
 from ..model_replacement import ModelReplacementResult, ModelReplacementStats
 from ..runtime import ModelRuntime
 from .fields import bind_fields, describe_fields
-from .groups import partition
+from .groups import LayoutBatch, can_group, execution_batches, partition
 from .layouts import entities, layout_signature, varying_mounts
 from .scheduling.cuda.graph import CudaGraph
 from .scheduling.cuda.streams import current_stream
@@ -296,6 +296,18 @@ class _ModelReplacement:
                     stats["discarded_workspaces"] += sum(
                         len(groups) for _, groups in cached.values()
                     )
+        batch = getattr(old._workspaces, "cuda_layout_batch", None)
+        if batch is not None:
+            # The combined CUDA schedule owns a separate set of per-layout
+            # workspaces. Rebuild its launch table and keep unchanged rows.
+            batches = execution_batches(self._next) if can_group(self._next) else []
+            if batches and isinstance(batches[0], LayoutBatch):
+                self._transfer_workspaces(batch.runtime, batches[0].runtime, stats)
+            else:
+                cached = getattr(batch.runtime._workspaces, "groups", {})
+                stats["discarded_workspaces"] += sum(
+                    len(groups) for _, groups in cached.values()
+                )
         self._next._derivative_cache.entries = old._derivative_cache.entries.copy()
 
     def _transfer_workspaces(
@@ -320,6 +332,9 @@ class _ModelReplacement:
                     stats["discarded_workspaces"] += 1
                     continue
                 model = self._mapping[m, None][0]
+                if old.groups[m] != new.groups.get(model):
+                    stats["discarded_workspaces"] += 1
+                    continue
                 keys = tuple(
                     (*self._mapping[m, entity], field)
                     for _, entity, field in group.layout.fields
