@@ -46,7 +46,9 @@ model = presets.pendulum(lengths=(0.2,), masses=(0.1,)).build()
     changing values as arguments. New array shapes or dtypes can trigger
     recompilation. The rollout already compiles its scan. Wrapping the
     function in `jax.jit` also lets you compile surrounding calculations,
-    such as computing a control input.
+    such as computing a control input. If you need only the final state,
+    omit `save_at` and `save_dt`. Returning the endpoint and status inside
+    `jax.jit` lets JAX discard unused trajectory outputs.
 
 === "Warp"
 
