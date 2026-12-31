@@ -20,6 +20,7 @@ from .. import groups as batches
 from ..scheduling import commands as submit
 from ..scheduling import run_sequence
 from ..scheduling.cuda.streams import current_stream
+from ..scheduling.queries import bind_query, can_reuse_commands, retain_for_capture
 from ..status import WarpStatus
 from . import kernels, recursive
 from .cuda.queries import (
@@ -70,6 +71,8 @@ def launch_pack_operands(
     is_grouped = isinstance(generalized_input, dict)
     operand = generalized_input[model] if is_grouped else generalized_input
     fields = submit.fields(group.bind_params, params)
+    if not submit.is_preparing() and device.is_capturing:
+        retain_for_capture(device, fields, params, group)
     submit.launch(
         kernels.pack_operands_kernel,
         dim=(num_worlds, len(group.layout.fields) + 3),
@@ -473,6 +476,12 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         Callable that refreshes the workspace and returns the original destination.
     """
     operation_id = OPERATION_IDS[name]
+    reusable = name in (
+        *mech.TERM_NAMES,
+        "dynamics_terms",
+        "forward_dynamics",
+        "inverse_dynamics",
+    )
 
     # Keep scratch private to the calling thread and stream. Only retain
     # the latest target, so varying frame grids cannot grow an unbounded cache.
@@ -548,7 +557,12 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             or workspace.target != target
         ):
             raise ValueError("Workspace does not match the query")
-        reuse = out is not None and status is not None
+        reuse = (
+            reusable
+            and implicit_integrator is None
+            and observe_solve.get() is None
+            and can_reuse_commands(runtime.device, out=out, status=status)
+        )
         if out is None:
             out = _allocate_output(
                 runtime, (group.layout for group in workspace.groups.values())
@@ -559,9 +573,10 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         occupied = [
             _storage(x) for d in (params, state) for x in d._leaves.values() if x.size
         ]
+        values = ()
         if generalized_input is not None:
             values = (
-                generalized_input.values()
+                tuple(generalized_input[model] for model in runtime.groups)
                 if isinstance(generalized_input, dict)
                 else (generalized_input,)
             )
@@ -598,41 +613,27 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             or status.code.size != runtime.num_worlds
         ):
             raise ValueError("Incompatible status buffer")
-        if (
-            runtime.device.is_cpu
-            and name == "dynamics_terms"
-            and reuse
-            and not submit.is_preparing()
-            and runtime.device.runtime.tape is None
-            and not runtime.device.is_capturing
-        ):
-            # Keep one binding per query and thread. The table owns its operand
-            # views, preventing address reuse while the commands are live.
-            destinations = tuple(
-                x for model in runtime.groups for x in _arrays(outputs[model])
-            )
+        if reuse:
             buffers = (
                 *state._leaves.values(),
-                *destinations,
+                *values,
+                *(x for model in runtime.groups for x in _arrays(outputs[model])),
                 status.code,
                 status.operation,
                 status.field,
                 status.step,
                 status.time,
             )
-            key = (
-                id(workspace),
-                tuple((x.ptr, x.shape, x.strides, x.dtype) for x in buffers),
+            scratch.binding = bind_query(
+                getattr(scratch, "binding", None),
+                workspace,
+                params,
+                buffers,
+                lambda: launch(
+                    workspace, params, state, generalized_input, outputs, status
+                ),
             )
-            if getattr(scratch, "binding_key", None) != key:
-                tables = submit.FieldTables()
-                with submit.prepare(tables) as calls:
-                    launch(workspace, params, state, generalized_input, outputs, status)
-                scratch.binding_key = key
-                scratch.binding = (tables, calls, workspace)
-            tables, calls, _ = scratch.binding
-            tables.refresh(params, None)
-            run_sequence(calls)
+            scratch.binding.replay()
         else:
             launch(workspace, params, state, generalized_input, outputs, status)
         return out, status

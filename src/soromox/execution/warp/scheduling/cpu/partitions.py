@@ -76,7 +76,20 @@ def cpu_world_commands(
         commands.append(
             launches[0] if len(launches) == 1 else partial(run_sequence, launches)
         )
-    return partial(run_world_ranges, pool, commands)
+    device = wp.get_device("cpu")
+
+    def execute() -> None:
+        """Record every range on the capturing thread or dispatch to workers.
+
+        Returns:
+            None. The CPU recorder only sees launches on the caller thread.
+        """
+        if device.is_capturing:
+            run_sequence(commands)
+        else:
+            run_world_ranges(pool, commands)
+
+    return execute
 
 
 class WorldPartition:
