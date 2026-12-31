@@ -130,6 +130,31 @@ class DynamicsLayout:
     planar_link_offsets: tuple[int, ...]
     """Start of each planar link block for reference strain validation."""
 
+    def validate_inertia_rank(self, num_dofs: int) -> None:
+        """Reject physical solves when even the maximum possible rank is insufficient.
+
+        Each sampled inertia acts on a six dimensional twist. Each scalar joint
+        can add at most one independent armature direction. A positive pivot
+        from roundoff cannot compensate for a missing direction.
+
+        Args:
+            num_dofs: Number of independent generalized velocities.
+
+        Returns:
+            None. Numerical pivot checks still run during factorization.
+
+        Raises:
+            ValueError: If the mass matrix must be singular for every world.
+        """
+        rank_bound = 6 * len(self.site_layout.active_site_indices) + len(
+            self.scalar_joint_offsets
+        )
+        if rank_bound < num_dofs:
+            raise ValueError(
+                f"Physical inertia is singular (rank at most {rank_bound} for {num_dofs} DOFs). "
+                "Increase the number of quadrature points or reduce the strain basis."
+            )
+
     @property
     def mass_traversal(self) -> traversal.Traversal:
         """Select the motion target of each projected mass.

@@ -104,6 +104,7 @@ def check_wheel(extra: str):
     assert installed & tracked == expected, (installed & tracked, expected)
     if extra == "warp":
         import_module("soromox.execution.warp.rod.strain")
+        import_module("soromox.execution.warp.mechanics.kernels.block_elimination")
         assert "warp" in sys.modules and "jax" not in sys.modules
     if extra == "jax":
         # These modules must also work as the first numerical import.

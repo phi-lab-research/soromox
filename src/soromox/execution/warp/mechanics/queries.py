@@ -322,15 +322,13 @@ def _launch_cuda_tree_dynamics(
             device=device,
             block_dim=32,
         )
-    eliminate = (
-        tree_kernels.eliminate_projected_branches_cuda_kernel
-        if sites.ranges is not None
-        else tree_kernels.eliminate_branches_cuda_kernel
-    )
+    config = recursive_stages.elimination
+    eliminate = tree_kernels.ELIMINATION_KERNELS[config]
+    launch_width = config.launch_width(num_worlds)
     for first_branch, count in reversed(recursive_stages.blocks.levels):
         submit.launch(
             eliminate,
-            dim=(count, num_worlds),
+            dim=(count, launch_width),
             inputs=[
                 *motion,
                 group.dynamics_workspace,
@@ -343,7 +341,7 @@ def _launch_cuda_tree_dynamics(
                 recursive_stages.block_status_codes,
             ],
             device=device,
-            block_dim=32,
+            block_dim=config.block_dim,
         )
     # Root branches substitute immediately in the elimination kernel.
     for first_branch, count in recursive_stages.blocks.levels[1:]:

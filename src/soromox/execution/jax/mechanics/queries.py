@@ -293,6 +293,9 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             else generalized_input
         )
 
+        if query_name == "forward_dynamics" and implicit_integrator is None:
+            assert dynamics_layout is not None
+            dynamics_layout.validate_inertia_rank(model.num_generalized_velocities)
         dt = implicit_integrator.dt if implicit_integrator else 0.0
         impedance_decomposition = (
             implicit_integrator._impedance_decomposition(model)

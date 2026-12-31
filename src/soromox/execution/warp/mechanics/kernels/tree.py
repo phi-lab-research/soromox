@@ -24,6 +24,12 @@ from ..recursive import (
     recover_block,
 )
 from ..strain_basis import strain_basis_column
+from .block_elimination import (
+    COOPERATIVE,
+    FUSED,
+    EliminationConfig,
+    make_block_elimination_cuda,
+)
 from .motion import compose_cuda_node_pose, initialize_cuda_motion
 
 wp.set_module_options({"enable_backward": False})
@@ -226,43 +232,6 @@ def project_block_sites_cuda_kernel(
 
 
 @wp.func
-def accumulate_cuda_site_material(
-    dynamics_workspace: DynamicsWorkspace,
-    sites: BlockSiteContributions,
-    site: int,
-    world: int,
-    num_dofs: int,
-) -> None:
-    """Accumulate a site's passive force and implicit inertia correction.
-
-    Args:
-        dynamics_workspace: Local block terms and packed site corrections.
-        sites: Projected material forces.
-        site: Mass site in quadrature order.
-        world: Local world index.
-        num_dofs: Velocity width.
-
-    Returns:
-        None. Only the owning block writes these rows.
-    """
-    strain_range = dynamics_workspace.site_stiffness_ranges[
-        resolve_cuda_site_index(dynamics_workspace, site)
-    ]
-    for j in range(strain_range[0], strain_range[1]):
-        a = j - strain_range[0]
-        dynamics_workspace.terms[world, j] += sites.passive_force[
-            sites.ranges[site][2] + a, world
-        ]
-        if dynamics_workspace.dt > wp.float64(0.0):
-            row = strain_range[2] + a * (a + 1) // 2
-            slot = 2 * num_dofs + j * dynamics_workspace.max_block_dofs
-            for k in range(a + 1):
-                dynamics_workspace.terms[world, slot + a - k] += (
-                    dynamics_workspace.site_inertia_corrections[row + k, world]
-                )
-
-
-@wp.func
 def recover_cuda_branch(
     recursive_factors: RecursiveFactors,
     motion_workspace: MotionWorkspace,
@@ -304,15 +273,22 @@ def recover_cuda_branch(
             )
 
 
-def _make_elimination_kernel(use_projected_sites: bool) -> wp.Kernel:
+def _make_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
     """Specialize the inward CUDA pass for the prepared site layout.
 
     Args:
-        use_projected_sites: Whether an independent launch already projected mass sites.
+        config: Launch and storage settings shared with workspace allocation.
 
     Returns:
         A branch kernel retaining only the applicable site assembly code.
     """
+
+    use_projected_sites = config.threads_per_group > 1
+    groups = config.groups
+    block_dim = config.block_dim
+    eliminate_projected_block = (
+        make_block_elimination_cuda(config) if use_projected_sites else None
+    )
 
     @wp.kernel(enable_backward=False, module="unique")
     def eliminate_branches_cuda_kernel(
@@ -349,13 +325,19 @@ def _make_elimination_kernel(use_projected_sites: bool) -> wp.Kernel:
             None. Store one contribution per block for its parent to read.
         """
         task, world = wp.tid()
+        lane = int(0)
+        if wp.static(use_projected_sites):
+            # Interleave worlds. A padded group exits with all its lanes.
+            lane = (world % block_dim) // groups
+            world = world // block_dim * groups + world % groups
+            if world >= result.shape[0]:
+                return
         branch = first_branch + task
         gravity = wp.vec3d(
             packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
         )
         for step in range(ranges[branch + 1] - ranges[branch]):
             block = nodes[ranges[branch + 1] - 1 - step]
-            # Only this block can write its strain coordinates in dynamics_workspace.terms.
             code = int(0)
             for item in range(
                 recursive_factors.elimination_blocks[block, 4],
@@ -374,14 +356,6 @@ def _make_elimination_kernel(use_projected_sites: bool) -> wp.Kernel:
                         world, resolve_cuda_site_index(dynamics_workspace, site)
                     ].mass < wp.float64(0.0):
                         code = _INVALID
-                    elif not dynamics_workspace.inertia_only:
-                        accumulate_cuda_site_material(
-                            dynamics_workspace,
-                            projected_sites,
-                            site,
-                            world,
-                            num_dofs,
-                        )
                 elif dynamics_workspace.rigid_group_sizes[site] == 0:
                     mass = eval_site_mass_properties(
                         dynamics_workspace,
@@ -396,8 +370,8 @@ def _make_elimination_kernel(use_projected_sites: bool) -> wp.Kernel:
                     if mass.mass < wp.float64(0.0):
                         code = _INVALID
                     dynamics_workspace.masses[world, site] = mass
-            if code == 0:
-                code = eliminate_block(
+            if wp.static(use_projected_sites):
+                eliminate_projected_block(
                     packed_params,
                     configuration_offset,
                     num_dofs,
@@ -407,14 +381,29 @@ def _make_elimination_kernel(use_projected_sites: bool) -> wp.Kernel:
                     projected_sites,
                     world,
                     block,
-                    gravity,
+                    lane,
                     result,
-                    wp.static(use_projected_sites),
+                    code,
+                    block_status_codes,
                 )
-            block_status_codes[block, world] = code
+            else:
+                if code == 0:
+                    code = eliminate_block(
+                        packed_params,
+                        configuration_offset,
+                        num_dofs,
+                        motion_workspace,
+                        dynamics_workspace,
+                        recursive_factors,
+                        world,
+                        block,
+                        gravity,
+                        result,
+                    )
+                block_status_codes[block, world] = code
 
         # No other branch contributes to a root after its inward pass.
-        if first_branch == 0 and not dynamics_workspace.inertia_only:
+        if lane == 0 and first_branch == 0 and not dynamics_workspace.inertia_only:
             recover_cuda_branch(
                 recursive_factors,
                 motion_workspace,
@@ -429,8 +418,9 @@ def _make_elimination_kernel(use_projected_sites: bool) -> wp.Kernel:
     return eliminate_branches_cuda_kernel
 
 
-eliminate_branches_cuda_kernel = _make_elimination_kernel(False)
-eliminate_projected_branches_cuda_kernel = _make_elimination_kernel(True)
+ELIMINATION_KERNELS = {
+    config: _make_elimination_kernel(config) for config in (FUSED, *COOPERATIVE)
+}
 
 
 @wp.kernel
