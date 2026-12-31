@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import warp as wp
 
+from ...scheduling.cuda.ranges import aligned_thread_count, lanes_per_world
 from ..kernels.cuda import batches, tree_batches
 from ..kernels.cuda.dense import dense_threads_per_world
 from ..kernels.cuda.recursive import PACKED_ELIMINATION_KERNELS
@@ -72,8 +73,8 @@ def bind_cuda_assembly(
                 count,
                 model.num_generalized_velocities * count,
                 stages.sites.loads.shape[0] * count,
-                stages.term_count * count,
-                ((count * width + 31) // 32) * 32 if solve else count * 32,
+                stages.assembly_size * count,
+                aligned_thread_count(count, width) if solve else count * 32,
             )
         )
     table = wp.array(descriptors, dtype=batches.AssemblyGroup, device=device)
@@ -93,7 +94,10 @@ def bind_cuda_assembly(
         for kernel, ends in zip(kernels, totals.T, strict=True)
         if ends[-1]
     )
-    return CudaMechanicsBatch(launches, int(totals[-1, 4]))
+    return CudaMechanicsBatch(
+        launches,
+        sum(g.cuda_dense_stages.term_count * len(g.layout.world_ids) for g in groups),
+    )
 
 
 def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | None:
@@ -144,6 +148,9 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row.ranges = stage.motion.ranges
             row.blocks = stage.blocks.nodes
             row.block_ranges = stage.blocks.ranges
+            row.motion_width = lanes_per_world(
+                group.motion_workspace.motion_columns.shape[2]
+            )
             row.elimination_width = stage.elimination_config.launch_width(count)
             row.sites = stage.projected_sites
             row.factors = group.factors
@@ -158,7 +165,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
         def append(
             kernel: wp.Kernel,
             sizes: list[int],
-            starts: list[int] | None = None,
+            starts: list[int] | list[tuple[int, int]] | None = None,
             *,
             descriptors: wp.array = table,
         ) -> None:
@@ -167,7 +174,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             Args:
                 kernel: CUDA operation at this depth.
                 sizes: Work per layout, zero for inactive groups.
-                starts: First branch per layout for tree passes.
+                starts: First branch and optional count per layout for tree passes.
                 descriptors: Bound workspaces for this boundary dimension.
             """
             if not sum(sizes):
@@ -192,8 +199,11 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             ]
             append(
                 tree_batches.compose_trees_cuda_kernel,
-                [n * size for n, (_, size) in zip(counts, levels, strict=True)],
-                [first for first, _ in levels],
+                [
+                    aligned_thread_count(n * size, row.motion_width)
+                    for n, (_, size), row in zip(counts, levels, rows, strict=True)
+                ],
+                levels,
             )
         append(
             tree_batches.project_trees_cuda_kernel,

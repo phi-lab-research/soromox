@@ -51,6 +51,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
             ranges: Half-open motion ranges.
             blocks: Elimination blocks in branch order.
             block_ranges: Half-open elimination ranges.
+            motion_width: Cooperative lanes per branch and world.
             elimination_width: Padded lanes per branch.
             sites: Distributed mass projections.
             factors: Local factorizations.
@@ -71,6 +72,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
         ranges: wp.array[int]
         blocks: wp.array[int]
         block_ranges: wp.array[int]
+        motion_width: int
         elimination_width: int
         sites: sites_type
         factors: factors_type
@@ -139,14 +141,14 @@ def initialize_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> No
 
 @wp.kernel(enable_backward=False, module="unique")
 def compose_trees_cuda_kernel(
-    rows: wp.array[Any], ends: wp.array[int], starts: wp.array[int]
+    rows: wp.array[Any], ends: wp.array[int], starts: wp.array2d[int]
 ) -> None:
     """Compose independent branches at one motion depth across layouts.
 
     Args:
         rows: Recursive descriptors for the same boundary dimension.
         ends: Inclusive final thread index per group.
-        starts: First branch of each group at this depth.
+        starts: First branch and branch count per layout at this depth.
 
     Returns:
         None. Write to the selected layout's buffers.
@@ -154,15 +156,22 @@ def compose_trees_cuda_kernel(
     index, local = locate_work(ends, wp.tid())
     row = rows[index]
     count = row.operands.shape[0]
+    width = row.motion_width
+    task = local // width
+    branch = task // count
+    if starts[index, 1] <= branch:
+        return
     compose_branches_cuda(
-        local // count,
-        local % count,
+        branch,
+        task % count,
+        local % width,
+        width,
         row.motion,
         row.factors,
         row.prefixes,
         row.nodes,
         row.ranges,
-        starts[index],
+        starts[index, 0],
         not row.dynamics.inertia_only,
     )
 

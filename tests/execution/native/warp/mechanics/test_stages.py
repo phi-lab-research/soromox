@@ -21,6 +21,7 @@ from tests.cases.mechanisms import (
     filtered_flexor,
     mixed_rod_tree,
     serial_model,
+    uniform_rod,
 )
 
 _FORWARD = "forward_dynamics"
@@ -469,3 +470,74 @@ def test_dense_panels(device: str, width: int, inertia_only: bool) -> None:
         np.repeat(loads, 2, axis=0),
         atol=1e-11,
     )
+
+
+@pytest.mark.parametrize("cells", [1, 2])
+@pytest.mark.parametrize("order", [2, 5])
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_motion_column_edges(device: str, order: int, solver: str, cells: int) -> None:
+    """Compare an odd tile boundary and a second pass through the CUDA warp.
+
+    Args:
+        device: Warp device alias.
+        order: Polynomial degree giving nine or thirty-six local columns.
+        solver: Staged forward dynamics method.
+        cells: Use two cells to exercise shifts across a clipped path.
+    """
+    if device == "cpu":
+        pytest.skip("Cooperative motion columns require CUDA")
+    components = ("kappa_x", "kappa_y", "kappa_z")
+    if order == 5:
+        components += ("sigma_x", "sigma_y", "sigma_z")
+    link = uniform_rod("rod", 0.2)
+    spec = sm.ModelSpec(link)
+    if cells == 2:
+        spec = spec.with_inertias(
+            sm.InertiaSpec("payload", link.frame(s=0.13), mass=0.035)
+        )
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=order,
+            cells=cells,
+            strain_components=components,
+            quadrature=sm.GaussLegendre(points=12, intervals=2),
+        )
+    )
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=5,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    params = run.parameters()
+    rng = np.random.default_rng(171)
+    shape = (5, model.num_generalized_velocities)
+    state = run.state(
+        params,
+        q=wp.array(rng.normal(scale=0.01, size=shape), device=device),
+        v=wp.array(rng.normal(scale=0.2, size=shape), device=device),
+    )
+    reference = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=5,
+        dtype="float64",
+        forward_dynamics_solver="dense",
+    )
+    dense_params = reference.parameters()
+    expected = reference.forward_dynamics(
+        dense_params,
+        reference.state(dense_params, q=state.q, v=state.v),
+        workspace=api.allocate_workspace(reference, _FORWARD, fused=True),
+    )
+    work = api.allocate_workspace(run, _FORWARD)
+    group = work.groups[model]
+    if solver == "recursive" and cells == 2:
+        prefixes = group.factors.column_prefixes.numpy()
+        assert np.any(prefixes[:, 2] == len(components) * (order + 1))
+    if solver == "dense":
+        axis = (shape[1] + 1) // 2
+        assert group.cuda_dense_stages.num_inertia_tiles == axis * (axis + 1) // 2
+    actual = run.forward_dynamics(params, state, workspace=work)
+    np.testing.assert_allclose(actual.numpy(), expected.numpy(), rtol=1e-8, atol=1e-8)

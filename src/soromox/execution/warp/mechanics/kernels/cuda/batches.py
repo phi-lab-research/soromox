@@ -5,7 +5,7 @@ import warp as wp
 from ....scheduling.cuda.ranges import locate_work
 from ...assembly import DynamicsWorkspace
 from ...motion import MotionWorkspace
-from .assembly import assemble_term, export_terms_cuda
+from .assembly import assemble_tile_or_force, export_terms_cuda
 from .dense import factor_dense_cuda
 from .motion import (
     compose_motion_column_cuda,
@@ -90,7 +90,7 @@ def assemble_groups_cuda_kernel(
     index, local = locate_work(ends, wp.tid())
     group = groups[index]
     count = group.operands.shape[0]
-    assemble_term(
+    assemble_tile_or_force(
         local // count,
         local % count,
         group.num_dofs,

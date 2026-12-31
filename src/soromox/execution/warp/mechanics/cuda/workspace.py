@@ -28,6 +28,8 @@ class CudaDenseStages:
         valid: One validity flag per increment and world.
         sites: Mass contributions projected independently for each site.
         term_count: Width of the requested matrix, vector or combined output when flattened.
+        num_inertia_tiles: Lower triangle work items per world.
+        assembly_size: Number of inertia tiles and load entries per world.
     """
 
     valid: wp.array
@@ -35,6 +37,8 @@ class CudaDenseStages:
     sites: CudaSiteContributions
     """Per-site scratch shared by projection, assembly and solve."""
     term_count: int
+    num_inertia_tiles: int
+    assembly_size: int
 
 
 def use_cuda_projection(num_dofs: int, motion_traversal: traversal.Traversal) -> bool:
@@ -101,7 +105,9 @@ def allocate_cuda_dense_stages(
         (len(motion_traversal.steps) - 1, num_worlds), dtype=wp.int32, device=device
     )
     count = num_loads if force_only else num_dofs**2 + num_loads
-    return CudaDenseStages(valid, sites, count)
+    side = (num_dofs + 1) // 2
+    tiles = 0 if force_only else side * (side + 1) // 2
+    return CudaDenseStages(valid, sites, count, tiles, tiles + num_loads)
 
 
 @dataclass(frozen=True)

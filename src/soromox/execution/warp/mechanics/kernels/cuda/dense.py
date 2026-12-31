@@ -6,6 +6,7 @@ from pathlib import Path
 import warp as wp
 
 from .....status import StatusCode
+from ....scheduling.cuda.ranges import lanes_per_world
 
 wp.set_module_options({"enable_backward": False})
 _CHOLESKY = Path(__file__).with_suffix(".cuh").read_text(encoding="utf-8")
@@ -21,7 +22,7 @@ def dense_threads_per_world(num_dofs: int) -> int:
         The smallest power of two covering one row per lane, capped at
         one warp. Larger systems advance in successive panels.
     """
-    return min(32, 1 << (num_dofs - 1).bit_length())
+    return lanes_per_world(num_dofs)
 
 
 @wp.func_native(

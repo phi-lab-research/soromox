@@ -23,16 +23,18 @@ from ..kinematics import (
 from ..links import eval_link_motion
 
 
-def _spatial_product(left: Array, right: Array) -> Array:
-    """Compose small spatial matrices in the working precision.
+def _motion_matrix_product_cpu(left: Array, right: Array) -> Array:
+    """Multiply matrices for pose and motion propagation on the CPU.
+
+    Preserve the explicit FP32 reduction order because rotation errors
+    accumulate along a chain. Use native matrix multiplication for FP64.
 
     Args:
-        left: Left operand with trailing matrix axes.
-        right: Right operand with broadcastable batch axes.
+        left: Matrix with shape (..., m, k).
+        right: Matrix with shape (..., k, n) and broadcastable batch axes.
 
     Returns:
-        Matrix product. Preserve the FP32 reduction order through long
-        chains where roundoff in the rotation propagates to every column.
+        Matrix product with shape (..., m, n).
     """
     if left.dtype == jnp.float32:
         return small_matrix_product(left, right)
@@ -52,7 +54,9 @@ def _compose_node_motion_cpu(
     Returns:
         Child pose and motion in world axes at the child origin.
     """
-    rotated = _spatial_product(jnp.concatenate((local[:3].T, local[3:])), parent[:3].T)
+    rotated = _motion_matrix_product_cpu(
+        jnp.concatenate((local[:3].T, local[3:])), parent[:3].T
+    )
     angular = parent[4::2]
     shift = jnp.cross(angular, rotated[3])
     spin = angular + rotated[4::2]
@@ -154,7 +158,7 @@ def compose_motion_cpu(
         derivatives = jnp.stack((velocity, bias), axis=1)
         rotation = poses[:, None, :3, :3]
         spin = jax.vmap(jax.vmap(vee))(
-            _spatial_product(derivatives[:, :, :3, :3], rotation.mT)
+            _motion_matrix_product_cpu(derivatives[:, :, :3, :3], rotation.mT)
         )
         rates = (jnp.concatenate((spin, derivatives[:, :, :3, 3]), axis=-1),)
     vectors = jnp.concatenate((columns.mT, *rates), axis=1)
@@ -178,7 +182,7 @@ def compose_motion_cpu(
         columns = retained_columns
     samples = world[motion_traversal.targets]
     rotation = samples[:, :3]
-    offset = _spatial_product(rotation, com[..., None])[..., 0]
+    offset = _motion_matrix_product_cpu(rotation, com[..., None])[..., 0]
     centers = jnp.broadcast_to(jnp.eye(4, dtype=poses.dtype), (len(samples), 4, 4))
     centers = (
         centers.at[:, :3, :3].set(rotation).at[:, :3, 3].set(samples[:, 3] + offset)

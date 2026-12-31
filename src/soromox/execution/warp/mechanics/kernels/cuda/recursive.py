@@ -23,7 +23,6 @@ from ...recursive import (
     PlanarRecursiveFactors,
     SpatialBlockSiteContributions,
     SpatialRecursiveFactors,
-    accumulate_columns,
     boundary_column,
     eliminate_block,
     eval_site_inertia_and_wrench,
@@ -140,10 +139,30 @@ def initialize_tree_cuda_kernel(
     )
 
 
+@wp.func_native("""
+#ifdef __CUDA_ARCH__
+const int first = (threadIdx.x % 32) / width * width;
+__syncwarp((0xffffffffu >> (32-width)) << first);
+#endif
+""")
+def _sync_motion_columns(width: int) -> None:
+    """Make a parent pose and its columns visible before visiting children.
+
+    Args:
+        width: Aligned power of two lanes assigned to one branch and world.
+
+    Returns:
+        None. Synchronize only the lanes sharing the node.
+    """
+    ...
+
+
 @wp.func
 def compose_branches_cuda(
     task: int,
     world: int,
+    lane: int,
+    width: int,
     motion_workspace: MotionWorkspace,
     recursive_factors: Any,
     prefixes: wp.array[int],
@@ -157,6 +176,8 @@ def compose_branches_cuda(
     Args:
         task: Branch within the current depth.
         world: Local world row.
+        lane: Local column index in the subgroup.
+        width: Lanes cooperating on this world.
         motion_workspace: Motion increments and local columns.
         recursive_factors: Local block metadata.
         prefixes: Prefix record per node, negative for a new block.
@@ -176,21 +197,52 @@ def compose_branches_cuda(
             continue
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         base = load_motion(motion_workspace, world, parent)
-        compose_cuda_node_pose(
-            motion_workspace, world, node, base, compute_bias_acceleration
-        )
+        if lane == 0:
+            compose_cuda_node_pose(
+                motion_workspace, world, node, base, compute_bias_acceleration
+            )
         start, stop = active_columns(motion_workspace, node)
-        for j in range(motion_workspace.motion_columns.shape[2]):
+        prefix = prefixes[node]
+        shift = int(0)
+        prefix_width = int(0)
+        if prefix >= 0:
+            shift = recursive_factors.column_prefixes[prefix, 2]
+            prefix_width = recursive_factors.column_prefixes[prefix, 3]
+        for j in range(lane, motion_workspace.motion_columns.shape[2], width):
             column = Vec6d()
             if j < stop - start:
                 column = transport(
                     base, motion_workspace.motion_columns[world, node, j]
                 )
+            if shift == 0 and j < prefix_width:
+                previous = recursive_factors.column_prefixes[prefix, 1]
+                column += motion_workspace.motion_columns[world, previous, j]
             motion_workspace.motion_columns[world, node, j] = column
-        if prefixes[node] >= 0:
-            accumulate_columns(
-                motion_workspace, recursive_factors, world, prefixes[node]
-            )
+        _sync_motion_columns(width)
+        if shift != 0:
+            # Move overlapping columns from high to low. All lanes must
+            # read this wave before a neighbour can overwrite its source.
+            previous = recursive_factors.column_prefixes[prefix, 1]
+            same_cell = int(motion_workspace.steps[previous, traversal.START]) == start
+            for offset in range(0, prefix_width, width):
+                j = prefix_width - 1 - offset - lane
+                shifted_column = Vec6d()
+                if j >= 0:
+                    shifted_column = motion_workspace.motion_columns[world, node, j]
+                    if same_cell:
+                        shifted_column += motion_workspace.motion_columns[
+                            world, previous, shift + j
+                        ]
+                _sync_motion_columns(width)
+                if j >= 0:
+                    motion_workspace.motion_columns[world, node, shift + j] = (
+                        shifted_column
+                    )
+            for k in range(lane, shift, width):
+                motion_workspace.motion_columns[world, node, k] = (
+                    motion_workspace.motion_columns[world, previous, k]
+                )
+            _sync_motion_columns(width)
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -202,6 +254,7 @@ def compose_branches_cuda_kernel(
     ranges: wp.array[int],
     first_branch: int,
     compute_bias_acceleration: bool,
+    width: int,
 ) -> None:
     """Advance each independent branch from its already composed parent.
 
@@ -213,14 +266,17 @@ def compose_branches_cuda_kernel(
         ranges: Half-open offsets for each branch.
         first_branch: First branch in the current level.
         compute_bias_acceleration: Propagate velocity and convective acceleration.
+        width: Number of lanes in each branch subgroup.
 
     Returns:
         None. Store world motions and block-local columns for the next level.
     """
-    task, world = wp.tid()
+    task, world, lane = wp.tid()
     compose_branches_cuda(
         task,
         world,
+        lane,
+        width,
         motion_workspace,
         recursive_factors,
         prefixes,
