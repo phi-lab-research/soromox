@@ -18,6 +18,8 @@ def solve_with_coordinate_impedance(
     block_loads: Array,
     impedance_factor: Array,
     projected_load: Array,
+    extra_loads: Array | None = None,
+    solve_additional_loads: Array | None = None,
 ) -> Array:
     """Solve for nonlocal impedance efforts with the local tree factors.
 
@@ -30,6 +32,8 @@ def solve_with_coordinate_impedance(
         block_loads: Local net loads excluding coupled elements.
         impedance_factor: Constant rows U of the coupled effective inertia U.T @ U.
         projected_load: Projected load at zero acceleration.
+        extra_loads: Additional load rows for the same effective inertia.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
 
     Returns:
         Acceleration under local and coupled loads.
@@ -120,4 +124,6 @@ def solve_with_coordinate_impedance(
         inertia_blocks,
         attachment_maps,
         (block_loads, projected_load),
+        extra_loads,
+        solve_additional_loads,
     )

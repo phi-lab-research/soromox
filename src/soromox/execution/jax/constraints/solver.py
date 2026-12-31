@@ -2,7 +2,6 @@
 
 from typing import Any
 
-import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -13,7 +12,6 @@ from ..math.linear_algebra import (
     least_squares_with_multipliers,
     positive_semidefinite_rank,
 )
-from ..mechanics.inertia_solve import solve_generalized_loads
 from ..status import make_status
 from .equations import _product
 
@@ -154,17 +152,18 @@ def _response(
         if force is None
         else jnp.broadcast_to(force, state.v.shape)
     )
-    free, solve, status = jax.linearize(
-        lambda x: query.evaluate(params, state, generalized_input=x, **options),
-        load,
-        has_aux=True,
+
+    # Only substitution depends on separation. Keep assembly and elimination
+    # outside the conditional, including under differentiation.
+    solve_additional_loads = None
+    if unilateral_gaps is not None and guard_response(state, jacobian):
+        solve_additional_loads = ~separated(unilateral_gaps)
+    loads = jnp.concatenate((load[:, None], jacobian), axis=1)
+    values, status = query.evaluate(
+        params,
+        state,
+        generalized_input=loads,
+        solve_additional_loads=solve_additional_loads,
+        **options,
     )
-    if unilateral_gaps is None or not guard_response(state, jacobian):
-        response = solve_generalized_loads(solve, jacobian)
-    else:
-        response = jax.lax.cond(
-            separated(unilateral_gaps),
-            lambda: jnp.zeros_like(jacobian.swapaxes(1, 2)),
-            lambda: solve_generalized_loads(solve, jacobian),
-        )
-    return free, response, status
+    return values[:, :, 0], values[:, :, 1:], status

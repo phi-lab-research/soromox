@@ -11,10 +11,11 @@ from ...constraints import (
     width,
 )
 from ...status import OPERATION_IDS, Status
+from ..mechanics.inertia_solve import inertia_response
 from ..status import make_status, merge_status
 from .active_set import _enforce
 from .equations import _constraint_kinematics, _product
-from .solver import _response, guard_response, separated
+from .solver import guard_response, separated
 
 
 @jax.default_matmul_precision("highest")
@@ -168,7 +169,7 @@ def project_state(
         """
         response = jacobian.swapaxes(1, 2)
         if state.v.shape[1] > 1:
-            _, response, inertia_status = _response(
+            response, inertia_status = inertia_response(
                 params, replace_configuration_and_velocity(state, q, state.v), jacobian
             )
         dv, _, _, check, _ = _enforce(

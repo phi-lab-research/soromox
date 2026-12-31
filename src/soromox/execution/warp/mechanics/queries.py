@@ -106,7 +106,7 @@ def _launch_cuda_dense_stages(
     submit.launch(
         kernels.evaluate_increments_cuda_kernel,
         dim=dense_stages.valid.shape,
-        inputs=[*motion, dense_stages.valid],
+        inputs=[*motion, not dynamics_workspace.inertia_only, dense_stages.valid],
         device=device,
         block_dim=32,
     )
@@ -126,7 +126,12 @@ def _launch_cuda_dense_stages(
     )
     submit.launch(
         kernels.assemble_terms_cuda_kernel,
-        dim=(dynamics_workspace.terms.shape[1], num_worlds),
+        dim=(
+            num_dofs**2
+            if dynamics_workspace.inertia_only
+            else dynamics_workspace.terms.shape[1],
+            num_worlds,
+        ),
         inputs=[num_dofs, dense_stages.sites, dynamics_workspace],
         device=device,
         block_dim=32,
@@ -134,7 +139,12 @@ def _launch_cuda_dense_stages(
     submit.launch(
         kernels.solve_forward_dynamics_cuda_kernel,
         dim=num_worlds,
-        inputs=[*operands, dynamics_workspace.terms, dense_stages.sites.loads],
+        inputs=[
+            *operands,
+            dynamics_workspace.terms,
+            dynamics_workspace.inertia_only,
+            dense_stages.sites.loads,
+        ],
         outputs=[group.result, group.status_codes],
         device=device,
         block_dim=32,
@@ -180,7 +190,11 @@ def _launch_cuda_tree_stages(
     submit.launch(
         kernels.evaluate_increments_cuda_kernel,
         dim=recursive_stages.valid.shape,
-        inputs=[*motion, recursive_stages.valid],
+        inputs=[
+            *motion,
+            not group.dynamics_workspace.inertia_only,
+            recursive_stages.valid,
+        ],
         device=device,
         block_dim=32,
     )
@@ -208,6 +222,7 @@ def _launch_cuda_tree_stages(
                 recursive_stages.motion.nodes,
                 recursive_stages.motion.ranges,
                 first_branch,
+                not group.dynamics_workspace.inertia_only,
             ],
             device=device,
             block_dim=32,
@@ -241,6 +256,8 @@ def _launch_cuda_tree_stages(
         )
     # Root branches substitute immediately in the elimination kernel.
     for first_branch, count in recursive_stages.blocks.levels[1:]:
+        if group.dynamics_workspace.inertia_only:
+            break
         submit.launch(
             tree_kernels.recover_branches_cuda_kernel,
             dim=(count, num_worlds),
@@ -368,8 +385,43 @@ def _launch_worlds(
         )
 
 
+def factor_inertia(
+    group: _MechanicsBuffers,
+    params: Parameters,
+    state: State,
+    status: WarpStatus,
+    world_batch: submit.WorldBatch | None = None,
+) -> None:
+    """Factor a homogeneous group's physical inertia for projection or impulses.
+
+    Args:
+        group: Ordinary dynamics scratch on the active stream.
+        params: Current physical inputs.
+        state: Configuration at which to evaluate the inertia.
+        status: Sticky per-world diagnostics in local order.
+        world_batch: Optional ordered kernel launches for the same worlds.
+
+    Returns:
+        None. Leave the physical factors in the shared mechanics buffers.
+    """
+    group = group.physical_inertia
+    launch_pack_operands(group, params, state, None)
+    operation = OPERATION_IDS["forward_dynamics"]
+    _launch_packed(group, operation, None, state.runtime, world_batch)
+    if world_batch is None:
+        status.record(group.status_codes, operation)
+    else:
+        world_batch.after_join.append(
+            partial(status.record, group.status_codes, operation)
+        )
+
+
 def _launch_packed(
-    group: _MechanicsBuffers, operation_id: int, output: Any, runtime: ModelRuntime
+    group: _MechanicsBuffers,
+    operation_id: int,
+    output: Any,
+    runtime: ModelRuntime,
+    world_batch: submit.WorldBatch | None = None,
 ) -> None:
     """Evaluate the selected operation using packed parameters and state.
 
@@ -378,6 +430,7 @@ def _launch_packed(
         operation_id: Stable ID for this mechanical operation.
         output: Validated destination array or dynamics terms.
         runtime: Owner of the CPU worker pool.
+        world_batch: Optional partition shared with the physical response.
 
     Returns:
         None. Write directly to the destination or convert the assembly scratch.
@@ -451,7 +504,12 @@ def _launch_packed(
             if device.is_cpu and group.impedance_workspace is not None:
                 kernel = forward_dynamics_with_impedance_cpu_kernel
                 inputs.append(group.impedance_workspace)
-        _launch_worlds(runtime, group, operation_id, kernel, inputs)
+        if world_batch is not None:
+            world_batch.launch(
+                kernel, inputs=inputs, outputs=[group.result, group.status_codes]
+            )
+        else:
+            _launch_worlds(runtime, group, operation_id, kernel, inputs)
     if device.is_cuda and group.impedance_workspace is not None:
         impedance = group.impedance_workspace
         if impedance.direction_status_codes is not None:
@@ -481,6 +539,8 @@ def _launch_packed(
                 group.dynamics_workspace.dt,
             ],
         )
+    if output is None:
+        return
     output_offset = 0
     for dest in _arrays(output):
         width = prod(dest.shape[1:])

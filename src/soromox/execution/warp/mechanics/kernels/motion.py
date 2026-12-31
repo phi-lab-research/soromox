@@ -31,6 +31,7 @@ def evaluate_increments_cuda_kernel(
     configuration_offset: int,
     num_dofs: int,
     motion_workspace: MotionWorkspace,
+    compute_bias: bool,
     valid: wp.array2d[int],
 ) -> None:
     """Evaluate relative motion concurrently over increments and worlds.
@@ -43,6 +44,7 @@ def evaluate_increments_cuda_kernel(
         configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
         motion_workspace: Descriptors and reusable motion buffers.
+        compute_bias: Propagate velocity and bias acceleration for the free solve.
         valid: One validity flag per increment and world.
 
     Returns:
@@ -60,7 +62,7 @@ def evaluate_increments_cuda_kernel(
         index + 1,
         identity,
         True,
-        True,
+        compute_bias,
         True,
     )
     valid[index, world] = wp.where(ok, 1, 0)
@@ -68,7 +70,11 @@ def evaluate_increments_cuda_kernel(
 
 @wp.func
 def compose_cuda_node_pose(
-    motion_workspace: MotionWorkspace, world: int, node: int, base: Motion
+    motion_workspace: MotionWorkspace,
+    world: int,
+    node: int,
+    base: Motion,
+    compute_bias_acceleration: bool,
 ) -> None:
     """Compose a relative pose and both motion derivatives.
 
@@ -77,6 +83,7 @@ def compose_cuda_node_pose(
         world: Local world.
         node: Current increment.
         base: Motion at its parent.
+        compute_bias_acceleration: Propagate velocity and convective acceleration.
 
     Returns:
         None. Store the world motion at the node.
@@ -85,11 +92,12 @@ def compose_cuda_node_pose(
     current = Motion()
     current.rotation = base.rotation * local.rotation
     current.position = base.position + base.rotation * local.position
-    composed_velocity, bias_acceleration = compose_velocity_and_bias_acceleration(
-        base, local.velocity, local.bias_acceleration
-    )
-    current.velocity = composed_velocity
-    current.bias_acceleration = bias_acceleration
+    if compute_bias_acceleration:
+        composed_velocity, bias_acceleration = compose_velocity_and_bias_acceleration(
+            base, local.velocity, local.bias_acceleration
+        )
+        current.velocity = composed_velocity
+        current.bias_acceleration = bias_acceleration
     motion_workspace.poses[world, node] = current
 
 
@@ -175,7 +183,9 @@ def compose_motion_cuda_kernel(
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         start, stop = active_columns(motion_workspace, node)
         base = motion_workspace.poses[world, parent]
-        compose_cuda_node_pose(motion_workspace, world, node, base)
+        compose_cuda_node_pose(
+            motion_workspace, world, node, base, not dynamics_workspace.inertia_only
+        )
         for j in range(num_dofs):
             column = motion_workspace.motion_columns[world, parent, j]
             if j >= start and j < stop:

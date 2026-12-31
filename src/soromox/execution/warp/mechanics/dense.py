@@ -71,20 +71,24 @@ def factor_and_solve(
     result: wp.array2d[wp.float64],
     world: int,
     num_dofs: int,
+    solve_load: bool = True,
 ) -> bool:
-    """Factor a positive definite system and solve a single load in place.
+    """Factor a positive definite system and optionally solve one load in place.
 
     Args:
         terms: Square matrix in the first columns of each row.
         result: Input load overwritten by the solution.
         world: Group row.
         num_dofs: Matrix dimension.
+        solve_load: Fuse substitution when a free effort is available.
 
     Returns:
         Whether all Cholesky pivots were finite and positive.
     """
     for i in range(num_dofs):
-        rhs = result[world, i]
+        rhs = wp.float64(0.0)
+        if solve_load:
+            rhs = result[world, i]
         for j in range(i + 1):
             entry = terms[world, i * num_dofs + j]
             for k in range(j):
@@ -96,9 +100,12 @@ def factor_and_solve(
             else:
                 factor = entry / terms[world, j * num_dofs + j]
                 terms[world, i * num_dofs + j] = factor
-                rhs -= factor * result[world, j]
-        result[world, i] = rhs / terms[world, i * num_dofs + i]
-    _back_substitute(terms, result, world, num_dofs)
+                if solve_load:
+                    rhs -= factor * result[world, j]
+        if solve_load:
+            result[world, i] = rhs / terms[world, i * num_dofs + i]
+    if solve_load:
+        _back_substitute(terms, result, world, num_dofs)
     return True
 
 

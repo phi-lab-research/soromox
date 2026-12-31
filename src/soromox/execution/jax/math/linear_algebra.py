@@ -11,12 +11,39 @@ from jax import Array
 solve_policy = ContextVar("solve_policy", default="autodiff")
 
 
-def cholesky_solve(matrix: Array, rhs: Array) -> tuple[Array, Array]:
+def _substitute_columns(
+    factor: Array, rhs: Array, solve_additional_loads: Array | None
+) -> Array:
+    """Apply a Cholesky factor, optionally skipping secondary columns.
+
+    Args:
+        factor: Lower Cholesky triangle.
+        rhs: Net force followed by optional independent load columns.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
+
+    Returns:
+        Solutions in input order with zeros for skipped columns.
+    """
+    if solve_additional_loads is None:
+        return jax.scipy.linalg.cho_solve((factor, True), rhs)
+    primary = jax.scipy.linalg.cho_solve((factor, True), rhs[:, :1])
+    secondary = jax.lax.cond(
+        solve_additional_loads,
+        lambda: jax.scipy.linalg.cho_solve((factor, True), rhs[:, 1:]),
+        lambda: jnp.zeros_like(rhs[:, 1:]),
+    )
+    return jnp.concatenate((primary, secondary), axis=1)
+
+
+def cholesky_solve(
+    matrix: Array, rhs: Array, solve_additional_loads: Array | None = None
+) -> tuple[Array, Array]:
     """Solve a symmetric positive definite system in one world.
 
     Args:
         matrix: Square coefficient matrix of shape ``(n, n)``.
         rhs: One load of shape ``(n,)`` or columns of shape ``(n, k)``.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
 
     Returns:
         Solution and a scalar failure flag. A failed factorization substitutes
@@ -25,26 +52,30 @@ def cholesky_solve(matrix: Array, rhs: Array) -> tuple[Array, Array]:
     factor = jnp.linalg.cholesky(matrix)
     singular = ~jnp.isfinite(factor).all()
     safe = jnp.where(singular, jnp.eye(matrix.shape[0], dtype=rhs.dtype), factor)
-    return jax.scipy.linalg.cho_solve((safe, True), rhs), singular
+    return _substitute_columns(safe, rhs, solve_additional_loads), singular
 
 
 @jax.custom_jvp
-def implicit_solve(matrix: Array, rhs: Array) -> Array:
+def implicit_solve(
+    matrix: Array, rhs: Array, solve_additional_loads: Array | None = None
+) -> Array:
     """Solve a positive definite system with a matrix action derivative.
 
     Args:
         matrix: Positive definite inertia of shape (nv, nv) in velocity order.
         rhs: One force or multiple force columns in velocity order.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
 
     Returns:
         Accelerations with the same shape as the loads.
     """
-    return cholesky_solve(matrix, rhs)[0]
+    return cholesky_solve(matrix, rhs, solve_additional_loads)[0]
 
 
 @implicit_solve.defjvp
 def _solve_jvp(
-    primals: tuple[Array, Array], tangents: tuple[Array, Array]
+    primals: tuple[Array, Array, Array | None],
+    tangents: tuple[Array, Array, Array | None],
 ) -> tuple[Array, Array]:
     """Apply the implicit function rule to the linear solve.
 
@@ -55,11 +86,11 @@ def _solve_jvp(
     Returns:
         Acceleration a and its variation computed by solving M da = dr - dM a.
     """
-    matrix, rhs = primals
-    dm, dr = tangents
+    matrix, rhs, solve_additional_loads = primals
+    dm, dr, _ = tangents
     factor = jnp.linalg.cholesky(matrix)
-    a = jax.scipy.linalg.cho_solve((factor, True), rhs)
-    return a, jax.scipy.linalg.cho_solve((factor, True), dr - dm @ a)
+    a = _substitute_columns(factor, rhs, solve_additional_loads)
+    return a, _substitute_columns(factor, dr - dm @ a, solve_additional_loads)
 
 
 def factor_block(matrix: Array) -> Array:
@@ -113,6 +144,8 @@ def solve_with_factors(
     blocks: Array,
     transport: Array,
     loads: _Loads,
+    extra_loads: Array | None = None,
+    solve_additional_loads: Array | None = None,
 ) -> Array:
     """Keep the fused primal and apply its factors to residual variations.
 
@@ -123,53 +156,144 @@ def solve_with_factors(
         blocks: Original local kinetic matrices.
         transport: Motion maps from parent blocks to child boundaries.
         loads: Local efforts including the spatial boundary loads.
+        extra_loads: Additional generalized loads in rows, without bias forces.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
 
     Returns:
         Generalized acceleration. The mixed rule reuses the same factors
         for both directions. Autodiff differentiates explicit elimination.
     """
-    if solve_policy.get() != "mixed":
-        return factor(blocks, transport, loads)[0]
 
-    @jax.custom_jvp
-    def implicit(matrices: Array, maps: Array, forces: _Loads) -> Array:
-        """Run the primal elimination for one world.
+    def forward(
+        matrices: Array,
+        maps: Array,
+        forces: _Loads,
+        rows: Array | None,
+        required: Array | None,
+    ) -> tuple[Array, _Factors]:
+        """Condense the first load and reuse its factors for any extra rows.
 
         Args:
             matrices: Local kinetic blocks.
             maps: Boundary transforms.
-            forces: Local net loads.
+            forces: Primary local and boundary loads.
+            rows: Optional additional generalized load rows.
+            required: Optional scalar predicate for the secondary solves.
 
         Returns:
-            Generalized acceleration.
+            Solution vector or columns, and reusable local factors.
         """
-        return factor(matrices, maps, forces)[0]
+        value, factors = factor(matrices, maps, forces)
+        if rows is None:
+            return value, factors
+        if not rows.shape[0]:
+            return value[:, None], factors
+        apply = jax.vmap(solve, in_axes=(None, None, 0), out_axes=1)
+        responses = (
+            apply(factors, maps, rows)
+            if required is None
+            else jax.lax.cond(
+                required,
+                lambda: apply(factors, maps, rows),
+                lambda: jnp.zeros_like(rows.T),
+            )
+        )
+        return jnp.concatenate((value[:, None], responses), axis=1), factors
+
+    if solve_policy.get() != "mixed":
+        return forward(blocks, transport, loads, extra_loads, solve_additional_loads)[0]
+
+    @jax.custom_jvp
+    def implicit(
+        matrices: Array,
+        maps: Array,
+        forces: _Loads,
+        rows: Array | None,
+        required: Array | None,
+    ) -> Array:
+        """Evaluate the primal without recording the elimination steps.
+
+        Args:
+            matrices: Local kinetic blocks.
+            maps: Boundary transforms.
+            forces: Primary local and boundary loads.
+            rows: Additional generalized load rows.
+            required: Optional scalar predicate for the secondary solves.
+
+        Returns:
+            Solution vector or columns.
+        """
+        return forward(matrices, maps, forces, rows, required)[0]
 
     @implicit.defjvp
     def differentiate(
         primals: tuple[Array, ...], tangents: tuple[Array, ...]
     ) -> tuple[Array, Array]:
-        """Differentiate the force balance with the acceleration held fixed.
+        """Differentiate force balance with the solutions held fixed.
 
         Args:
-            primals: Original blocks, maps and loads.
+            primals: Original blocks, maps, primary loads and additional rows.
             tangents: Their variations.
 
         Returns:
-            Acceleration and its variation with a symmetric transpose solve.
+            Solutions and their variations sharing the same symmetric solve.
         """
-        matrices, maps, forces = primals
-        value, factors = factor(*primals)
-        _, change = jax.jvp(lambda *args: residual(*args, value), primals, tangents)
-        tangent = jax.lax.custom_linear_solve(
-            lambda x: residual(matrices, maps, jax.tree.map(jnp.zeros_like, forces), x),
-            -change,
-            solve=lambda _, rhs: solve(factors, maps, rhs),
-            symmetric=True,
+        matrices, maps, forces, rows, required = primals
+        value, factors = forward(*primals)
+        zero = jax.tree.map(jnp.zeros_like, forces)
+
+        def balance(
+            blocks: Array, transport: Array, loads: _Loads, extra: Array | None
+        ) -> Array:
+            """Evaluate the residual of each independent system.
+
+            Args:
+                blocks: Local inertia matrices.
+                transport: Attachment maps.
+                loads: Primary loads including bias.
+                extra: Additional generalized loads without bias.
+
+            Returns:
+                One residual per solution column.
+            """
+            if extra is None:
+                return residual(blocks, transport, loads, value)
+            first = residual(blocks, transport, loads, value[:, 0])
+            if not extra.shape[0]:
+                return first[:, None]
+            action = jax.vmap(lambda x: residual(blocks, transport, zero, x))
+            return jnp.concatenate(
+                (first[:, None], (action(value[:, 1:].T) - extra).T), axis=1
+            )
+
+        _, change = jax.jvp(balance, primals[:4], tangents[:4])
+
+        def variation(rhs: Array) -> Array:
+            """Apply the saved inverse to one residual variation.
+
+            Args:
+                rhs: Negative directional derivative of force balance.
+
+            Returns:
+                One solution variation.
+            """
+            return jax.lax.custom_linear_solve(
+                lambda x: residual(matrices, maps, zero, x),
+                rhs,
+                solve=lambda _, b: solve(factors, maps, b),
+                symmetric=True,
+            )
+
+        tangent = (
+            variation(-change) if rows is None else jax.vmap(variation, 1, 1)(-change)
         )
+        if required is not None:
+            tangent = jnp.concatenate(
+                (tangent[:, :1], jnp.where(required, tangent[:, 1:], 0)), axis=1
+            )
         return value, tangent
 
-    return implicit(blocks, transport, loads)
+    return implicit(blocks, transport, loads, extra_loads, solve_additional_loads)
 
 
 def small_matrix_product(left: Array, right: Array) -> Array:

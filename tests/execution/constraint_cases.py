@@ -386,6 +386,12 @@ def check_floating_pin(prepare: Callable, host: Callable) -> None:
     np.testing.assert_allclose(host(rows.acceleration_bias), bias, atol=2e-9)
     result = runtime.constraint_dynamics(params, state)
     mass = host(runtime.inertia_matrix(params, state))
+    projected = runtime.project_state(params, state)
+    response = np.linalg.solve(mass, jacobian.swapaxes(1, 2))
+    impulse = np.linalg.solve(jacobian @ response, -jacobian @ velocity[..., None])
+    expected = velocity + (response @ impulse)[..., 0]
+    np.testing.assert_allclose(host(projected.v), expected, atol=1e-10)
+    np.testing.assert_allclose(host(projected.q), host(state.q), atol=1e-12)
     force = -sum(
         host(getattr(runtime, name)(params, state))
         for name in ("coriolis_force", "gravity_force", "passive_force")

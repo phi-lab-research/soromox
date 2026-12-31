@@ -25,6 +25,7 @@ from .workspace import _MechanicsBuffers
 
 @wp.kernel(enable_backward=False)
 def solve_generalized_loads_kernel(
+    first_world: int,
     dense_cholesky_factor: wp.array2d[wp.float64],
     recursive_factors: RecursiveFactors,
     motion_columns: wp.array3d[Vec6d],
@@ -38,6 +39,7 @@ def solve_generalized_loads_kernel(
     """Apply the factored effective inertia inverse to independent loads.
 
     Args:
+        first_world: Start of the worker partition.
         dense_cholesky_factor: Packed Cholesky factor, empty for recursive solves.
         recursive_factors: Elimination factors shared by all loads.
         motion_columns: Motion columns of the factored tree.
@@ -51,7 +53,9 @@ def solve_generalized_loads_kernel(
     Returns:
         None. Each worker reuses its own scratch across successive loads.
     """
-    slot, world = wp.tid()
+    index = wp.tid()
+    slot = index // solutions.shape[1]
+    world = first_world + index % solutions.shape[1]
     for load in range(slot, generalized_loads.shape[0], num_slots):
         solution = solutions[load]
         for dof in range(solution.shape[1]):
@@ -236,6 +240,7 @@ class EffectiveInertiaFactors:
             inputs=[*inputs, generalized_load],
             outputs=[solution],
             device=solution.device,
+            block_dim=32,
         )
 
     def solve_generalized_loads(
@@ -244,6 +249,7 @@ class EffectiveInertiaFactors:
         solutions: wp.array,
         *,
         max_concurrent_loads: int | None = None,
+        world_batch: submit.WorldBatch | None = None,
     ) -> None:
         """Solve independent generalized loads with the same effective inertia.
 
@@ -252,6 +258,7 @@ class EffectiveInertiaFactors:
             solutions: Independent double precision destination of shape (W, K, nv).
             max_concurrent_loads: Limit on simultaneous loads per world. Defaults
                 to one on CPU and all loads on CUDA.
+            world_batch: Optional ordered kernel launches for the same worlds.
 
         Returns:
             None. Write the accelerations to the supplied destination.
@@ -269,7 +276,7 @@ class EffectiveInertiaFactors:
         num_loads = generalized_loads.shape[1]
         if not num_loads or not self.num_dofs:
             return
-        if num_loads == 1:
+        if num_loads == 1 and world_batch is None:
             self.solve_generalized_load(
                 generalized_loads.reshape((generalized_loads.shape[0], self.num_dofs)),
                 solutions.reshape((self.num_worlds, self.num_dofs)),
@@ -278,6 +285,8 @@ class EffectiveInertiaFactors:
         num_slots = min(
             num_loads, max_concurrent_loads or (1 if device.is_cpu else num_loads)
         )
+        if world_batch is not None:
+            num_slots = 1
         boundary_vectors = projected_efforts = None
         if self.recursive_factors is not None:
             boundary_vectors = _load_scratch(
@@ -287,25 +296,33 @@ class EffectiveInertiaFactors:
                 projected_efforts = _load_scratch(
                     self.impedance_factors.projected_effort, num_slots
                 )
+        inputs = [
+            self.dense_cholesky_factor,
+            self.recursive_factors
+            if self.recursive_factors is not None
+            else RecursiveFactors(),
+            self.motion_columns,
+            self.impedance_factors
+            if self.impedance_factors is not None
+            else CoordinateImpedanceFactors(),
+            generalized_loads.transpose((1, 0, 2)),
+            num_slots,
+            boundary_vectors,
+            projected_efforts,
+        ]
+        outputs = [solutions.transpose((1, 0, 2))]
+        if world_batch is not None:
+            world_batch.launch(
+                solve_generalized_loads_kernel, inputs=inputs, outputs=outputs
+            )
+            return
         submit.launch(
             solve_generalized_loads_kernel,
-            (num_slots, self.num_worlds),
-            inputs=[
-                self.dense_cholesky_factor,
-                self.recursive_factors
-                if self.recursive_factors is not None
-                else RecursiveFactors(),
-                self.motion_columns,
-                self.impedance_factors
-                if self.impedance_factors is not None
-                else CoordinateImpedanceFactors(),
-                generalized_loads.transpose((1, 0, 2)),
-                num_slots,
-                boundary_vectors,
-                projected_efforts,
-            ],
-            outputs=[solutions.transpose((1, 0, 2))],
+            num_slots * self.num_worlds,
+            inputs=[0, *inputs],
+            outputs=outputs,
             device=device,
+            block_dim=32,
         )
 
 

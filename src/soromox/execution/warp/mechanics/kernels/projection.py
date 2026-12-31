@@ -74,7 +74,12 @@ def project_sites_cuda_kernel(
     sites.loads[site, world, 3 * num_dofs] = body.mass
     node = motion_workspace.targets[physical_site]
     position, tensor, acceleration, moment = point_dynamics(
-        dynamics_workspace, motion_workspace, world, node, body, True
+        dynamics_workspace,
+        motion_workspace,
+        world,
+        node,
+        body,
+        not dynamics_workspace.inertia_only,
     )
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
@@ -85,6 +90,8 @@ def project_sites_cuda_kernel(
         linear = linear_part(column)
         sites.columns[site, world, j] = column
         sites.moments[site, world, j] = tensor * angular
+        if dynamics_workspace.inertia_only:
+            continue
         sites.loads[site, world, j] = body.mass * wp.dot(linear, acceleration) + wp.dot(
             angular, moment
         )

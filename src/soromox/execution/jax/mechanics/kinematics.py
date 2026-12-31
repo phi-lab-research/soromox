@@ -1,10 +1,14 @@
 """Evaluate attached frames and their velocity maps with shared Lie group operations."""
 
+from collections.abc import Callable
+
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
+from ...mechanics.scheduling import LevelSchedule
 from ..math.lie_algebra import se2, se3
 from ..math.rotations import quaternion_to_rotation_matrix
 from .configuration import configuration_rate_matrix
@@ -89,6 +93,7 @@ def eval_node_motion(
     packed_params: Array,
     q: Array,
     reference_abscissas: Array,
+    targets: np.ndarray | None = None,
 ) -> tuple[Array, Array]:
     """Compose relative increments in parent order.
 
@@ -97,29 +102,159 @@ def eval_node_motion(
         packed_params: Physical fields in one world.
         q: One configuration.
         reference_abscissas: Endpoints for the world.
+        targets: Optional node indices in requested order.
 
     Returns:
-        Homogeneous poses in traversal order and a scalar validity flag.
+        Homogeneous poses in traversal or target order and a scalar validity flag.
     """
     increments, valid = eval_relative_motion(
         motion_traversal, packed_params, q, reference_abscissas
     )
-    parents = jnp.asarray(motion_traversal.steps[:, traversal.PARENT], dtype=int)
+    return compose_tree(motion_traversal, increments, jnp.matmul, targets), valid
 
-    def compose(index: int, poses: Array) -> Array:
-        """Propagate an increment from its parent.
+
+def compose_tree(
+    motion_traversal: traversal.Traversal,
+    local: Array,
+    compose: Callable[[Array, Array], Array],
+    targets: np.ndarray | None = None,
+) -> Array:
+    """Compose internal frames in order and evaluate terminal samples together.
+
+    Args:
+        motion_traversal: Static parent indices, with the world at node zero.
+        local: Local pose or motion data at each node.
+        compose: Combine the parent value with a child increment.
+        targets: Optional node indices in the order requested by a frame query.
+
+    Returns:
+        World motion in target order or full traversal order.
+    """
+    parents = motion_traversal.steps[:, traversal.PARENT].astype(np.int32)
+    internal, indices = np.unique(parents, return_inverse=True)
+    if len(internal) == 1:
+        return local if targets is None else local[targets]
+    incoming = indices[internal]
+    if np.array_equal(incoming[1:], np.arange(len(internal) - 1)):
+        # A serial scan needs neither a batch dimension nor a parent gather.
+        def advance(parent: Array, child: Array) -> tuple[Array, Array]:
+            """Compose a single child along the chain.
+
+            Args:
+                parent: Motion of the preceding node.
+                child: Relative motion of the next node.
+
+            Returns:
+                World motion as the carry and output of this step.
+            """
+            result = compose(parent, child)
+            return result, result
+
+        if len(internal) == len(parents) - 1:
+            # A single leaf means every node is already in chain order.
+            # Node zero is the world identity, so the first increment is global.
+            # Compose two increments per loop to amortize scan overhead while
+            # keeping the compiled loop body bounded for long chains.
+            _, chain = jax.lax.scan(advance, local[1], local[2:], unroll=2)
+            nodes = jnp.concatenate((local[:2], chain))
+            return nodes if targets is None else nodes[targets]
+        if (
+            targets is not None
+            and np.array_equal(parents[targets], internal[1:])
+            and not np.any(np.isin(targets, internal))
+        ):
+            # Each internal pose has one terminal sample. CPUs benefit from
+            # consuming the pose immediately. GPUs can batch all samples.
+            def sample(parent: Array, pair: tuple[Array, Array]) -> tuple[Array, Array]:
+                """Advance the chain and sample its side branch.
+
+                Args:
+                    parent: Previous chain pose.
+                    pair: Chain increment and relative sample.
+
+                Returns:
+                    Next chain pose and its terminal sample.
+                """
+                child = compose(parent, pair[0])
+                return child, compose(child, pair[1])
+
+            return jax.lax.platform_dependent(
+                local,
+                cpu=lambda steps: jax.lax.scan(
+                    sample, steps[0], (steps[internal[1:]], steps[targets]), unroll=4
+                )[1],
+                default=lambda steps: compose_tree(motion_traversal, steps, compose)[
+                    targets
+                ],
+            )
+        _, chain = jax.lax.scan(advance, local[0], local[internal[1:]])
+        nodes = jnp.concatenate((local[:1], chain))
+    else:
+        nodes = _compose_levels(incoming, internal, local, compose)
+    if targets is not None and not np.any(np.isin(targets, internal)):
+        return jax.vmap(compose)(nodes[indices[targets]], local[targets])
+    leaves = np.setdiff1d(np.arange(len(parents)), internal)
+    tips = jax.vmap(compose)(nodes[indices[leaves]], local[leaves])
+    order = np.argsort(np.concatenate((internal, leaves)))
+    return jnp.concatenate((nodes, tips))[order if targets is None else order[targets]]
+
+
+def _compose_levels(
+    incoming: np.ndarray,
+    internal: np.ndarray,
+    local: Array,
+    compose: Callable[[Array, Array], Array],
+) -> Array:
+    """Compose independent internal motions together at each depth.
+
+    Args:
+        incoming: Parent indices in the compact internal node table.
+        internal: Traversal indices of internal nodes.
+        local: Relative motions of all nodes.
+        compose: Combine the parent value with a child increment.
+
+    Returns:
+        World motions in internal node order.
+    """
+    # The known identity at node zero seeds the first level.
+    schedule = LevelSchedule.from_parents(incoming[1:] - 1)
+    internal = internal[1:]
+    batches = [local[:1]]
+
+    def advance(parent: Array, inputs: tuple[Array, Array]) -> tuple[Array, Array]:
+        """Advance all internal nodes of one level.
 
         Args:
-            index: Current node.
-            poses: World poses computed so far.
+            parent: Motions at the preceding level.
+            inputs: Parent offsets and local increments.
 
         Returns:
-            Pose table with one more resolved entry.
+            Composed motions as both carry and output.
         """
-        return poses.at[index].set(poses[parents[index]] @ increments[index])
+        offsets, increments = inputs
+        result = jax.vmap(compose)(parent[offsets], increments)
+        return result, result
 
-    poses = jax.lax.fori_loop(1, increments.shape[0], compose, increments)
-    return poses, valid
+    # Trace once per run of equal widths, even for long parallel chains.
+    last = local[:1]
+    for run in schedule.runs:
+        rows = run.nodes
+        offsets = run.parent_indices
+        width = rows.shape[1]
+        increments = local[internal[rows]]
+        if len(rows) == 1:
+            last, _ = advance(last, (offsets[0], increments[0]))
+            batches.append(last)
+        else:
+            # The first level may fork or shrink relative to the carry.
+            last, motions = jax.lax.scan(
+                advance,
+                last[offsets[0]],
+                (np.vstack([np.arange(width), offsets[1:]]), increments),
+            )
+            batches.append(motions.reshape(-1, *local.shape[1:]))
+    order = np.concatenate(([0], schedule.order + 1))
+    return jnp.concatenate(batches)[order]
 
 
 def eval_frame_motion(
@@ -139,10 +274,13 @@ def eval_frame_motion(
     Returns:
         Homogeneous poses in site order and a scalar validity flag.
     """
-    poses, valid = eval_node_motion(
-        motion_traversal, packed_params, q, reference_abscissas
+    return eval_node_motion(
+        motion_traversal,
+        packed_params,
+        q,
+        reference_abscissas,
+        np.asarray(motion_traversal.targets, dtype=np.int32),
     )
-    return poses[jnp.asarray(motion_traversal.targets)], valid
 
 
 def point_jacobians(poses: Array, derivatives: Array) -> Array:

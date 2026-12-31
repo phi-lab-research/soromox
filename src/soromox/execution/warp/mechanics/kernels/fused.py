@@ -13,7 +13,7 @@ from ..assembly import (
     initialize_armature_and_passive_terms,
     update_cached_params,
 )
-from ..dense import eval_forward_dynamics
+from ..dense import eval_forward_dynamics, factor_and_solve
 from ..kinematics import MotionWorkspace, eval_frame_motion, point_column
 
 wp.set_module_options({"enable_backward": False})
@@ -257,6 +257,8 @@ def evaluate_mechanics_kernel(
         or operation_id == _FORWARD_DYNAMICS
     )
     compute_inertia = combined or operation_id == _INERTIA_MATRIX
+    if dynamics_workspace.inertia_only:
+        combined = False
     compute_coriolis = combined or operation_id == _CORIOLIS_FORCE
     static_balance = operation_id == _STATIC_RESIDUAL
     compute_gravity = combined or operation_id == _GRAVITY_FORCE or static_balance
@@ -317,6 +319,14 @@ def evaluate_mechanics_kernel(
                 compute_coriolis,
                 compute_gravity,
             )
+    if dynamics_workspace.inertia_only:
+        solved = factor_and_solve(
+            dynamics_workspace.terms, result, world, num_dofs, False
+        )
+        if status == 0 and not solved:
+            status = _SINGULAR
+        status_codes[world] = status
+        return
     if operation_id == _FORWARD_DYNAMICS:
         solved = eval_forward_dynamics(
             dynamics_workspace.terms,
