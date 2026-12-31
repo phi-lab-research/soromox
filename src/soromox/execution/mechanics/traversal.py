@@ -208,22 +208,22 @@ class Traversal:
 
 
 @dataclass
-class _Backbone:
+class _BackboneIntegrationPath:
     """Track the common path from one link base through its resolved grid.
 
     Attributes:
         boundaries: Normalized endpoints of the motion increments.
-        cells: Strain cell owning each increment.
-        nodes: Traversal indices of complete boundaries reached so far,
+        cell_indices: Strain cell owning each increment.
+        boundary_nodes: Traversal indices of the boundaries reached so far,
             starting at the base. Partial frame increments stay independent.
     """
 
     boundaries: tuple[float, ...]
-    cells: tuple[int, ...]
-    nodes: list[int]
+    cell_indices: tuple[int, ...]
+    boundary_nodes: list[int]
 
     @classmethod
-    def from_link(cls, link: sm.LinkLayout, base: int) -> "_Backbone":
+    def from_link(cls, link: sm.LinkLayout, base: int) -> "_BackboneIntegrationPath":
         """Resolve the path once for all sites on a link.
 
         Args:
@@ -237,22 +237,22 @@ class _Backbone:
         gvs, grid = link.spatial_discretization, link.quadrature
         assert gvs is not None and grid is not None
         if gvs.is_constant:
-            cells = tuple(range(gvs.cells))
+            cell_indices = tuple(range(gvs.cells))
             return cls(
-                tuple(i / gvs.cells for i in range(gvs.cells + 1)), cells, [base]
+                tuple(i / gvs.cells for i in range(gvs.cells + 1)), cell_indices, [base]
             )
 
         # Each span ends with a zero-weight boundary. Reuse the exact node
         # fractions so a mass site never introduces a second, clipped step.
         points = gvs.quadrature.points
         boundaries = [0.0]
-        owners = []
+        cell_indices = []
         for i, right in enumerate(grid.boundaries[1:]):
             start = i * points
             boundaries.extend(grid.fractions[start : start + points])
             boundaries.append(right)
-            owners.extend([grid.cell_indices[start]] * (points + 1))
-        return cls(tuple(boundaries), tuple(owners), [base])
+            cell_indices.extend([grid.cell_indices[start]] * (points + 1))
+        return cls(tuple(boundaries), tuple(cell_indices), [base])
 
 
 class Builder:
@@ -293,7 +293,7 @@ class Builder:
         self.add_field(None, "gravity", 3)
         edges = {edge.child: edge for edge in model.spec.connections}
         self.bases: dict[int, int] = {}
-        self.backbones: dict[int, _Backbone] = {}
+        self.backbone_paths: dict[int, _BackboneIntegrationPath] = {}
         self.anchors: dict[int, tuple[int, int]] = {}
         indices: Iterable[int] = range(len(model.link_layouts))
         target_index = None
@@ -346,7 +346,7 @@ class Builder:
                 break
             choice = link_layout.spatial_discretization
             if choice is not None:
-                self.backbones[index] = _Backbone.from_link(
+                self.backbone_paths[index] = _BackboneIntegrationPath.from_link(
                     link_layout, self.bases[index]
                 )
                 self.offsets[link] = self.width
@@ -561,22 +561,22 @@ class Builder:
         link = self.model.link_layouts[index]
         gvs = link.spatial_discretization
         assert gvs is not None
-        path = self.backbones[index]
+        path = self.backbone_paths[index]
         bounds = path.boundaries
         if is_absolute_abscissa:
             # Length edits can move a sample across any interval. Shared
             # queries select the incoming pose for the last step at runtime.
-            stop = len(path.cells)
+            stop = len(path.cell_indices)
             complete = stop - 1 if self.metric_grid_start else 0
         else:
             complete = bisect_right(bounds, np.min(endpoint)) - 1
             stop = bisect_left(bounds, np.max(endpoint))
 
-        first = min(complete, len(path.nodes) - 1)
-        parent = path.nodes[first]
+        first = min(complete, len(path.boundary_nodes) - 1)
+        parent = path.boundary_nodes[first]
         width = gvs.num_coordinates // gvs.cells
         for i in range(first, stop):
-            cell = path.cells[i]
+            cell = path.cell_indices[i]
             start = link.v.start + cell * width
             parent = self.add(
                 parent,
@@ -594,7 +594,7 @@ class Builder:
                 coordinate=1.0 if i < complete else endpoint,
             )
             if i < complete:
-                path.nodes.append(parent)
+                path.boundary_nodes.append(parent)
         return parent
 
     def finish(

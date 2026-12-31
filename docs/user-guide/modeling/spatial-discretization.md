@@ -88,12 +88,6 @@ number of Gauss nodes in each interval. Their product must meet
 at least `order + 1` nodes. Increase the count to improve accuracy. A `CrossSectionProfile`
 adds interval boundaries at interior knots, including on a rigid rod.
 
-For variable strain, the backbone integration follows the Gauss nodes
-in each interval, from its start to its end. For example, five nodes give
-six Magnus increments to the tip. A frame between nodes uses a partial
-increment from the preceding node or interval boundary. To check convergence,
-increase `intervals` while keeping the strain basis fixed.
-
 ```python
 profile = smx.CrossSectionProfile(
     knots=(0.0, 0.4, 1.0),
