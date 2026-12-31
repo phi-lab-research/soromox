@@ -13,6 +13,7 @@ from ....mechanics import traversal
 from ....mechanics.blocks import BlockSchedule
 from ...math.lie_algebra import se2, se3
 from ...math.lie_algebra.so3 import vee
+from ...math.linear_algebra import small_matrix_product
 from ..kinematics import (
     block_entrances,
     compose_block_motion,
@@ -20,6 +21,22 @@ from ..kinematics import (
     point_jacobians,
 )
 from ..links import eval_link_motion
+
+
+def _spatial_product(left: Array, right: Array) -> Array:
+    """Compose small spatial matrices in the working precision.
+
+    Args:
+        left: Left operand with trailing matrix axes.
+        right: Right operand with broadcastable batch axes.
+
+    Returns:
+        Matrix product. Preserve the FP32 reduction order through long
+        chains where roundoff in the rotation propagates to every column.
+    """
+    if left.dtype == jnp.float32:
+        return small_matrix_product(left, right)
+    return jnp.matmul(left, right)
 
 
 def _compose_node_motion_cpu(
@@ -35,7 +52,7 @@ def _compose_node_motion_cpu(
     Returns:
         Child pose and motion in world axes at the child origin.
     """
-    rotated = jnp.matmul(jnp.concatenate((local[:3].T, local[3:])), parent[:3].T)
+    rotated = _spatial_product(jnp.concatenate((local[:3].T, local[3:])), parent[:3].T)
     angular = parent[4::2]
     shift = jnp.cross(angular, rotated[3])
     spin = angular + rotated[4::2]
@@ -137,7 +154,7 @@ def compose_motion_cpu(
         derivatives = jnp.stack((velocity, bias), axis=1)
         rotation = poses[:, None, :3, :3]
         spin = jax.vmap(jax.vmap(vee))(
-            jnp.matmul(derivatives[:, :, :3, :3], rotation.mT)
+            _spatial_product(derivatives[:, :, :3, :3], rotation.mT)
         )
         rates = (jnp.concatenate((spin, derivatives[:, :, :3, 3]), axis=-1),)
     vectors = jnp.concatenate((columns.mT, *rates), axis=1)
@@ -161,7 +178,7 @@ def compose_motion_cpu(
         columns = retained_columns
     samples = world[motion_traversal.targets]
     rotation = samples[:, :3]
-    offset = jnp.matmul(rotation, com[..., None])[..., 0]
+    offset = _spatial_product(rotation, com[..., None])[..., 0]
     centers = jnp.broadcast_to(jnp.eye(4, dtype=poses.dtype), (len(samples), 4, 4))
     centers = (
         centers.at[:, :3, :3].set(rotation).at[:, :3, 3].set(samples[:, 3] + offset)
@@ -216,6 +233,8 @@ def compose_planar_motion_cpu(
         """
         return compose_tree(motion_traversal, local, se2.compose_pose)
 
+    # In SE(2) the derivative of exp_pose already gives angular velocity
+    # and origin velocity. SE(3) must recover angular velocity separately.
     poses, transport = jax.linearize(poses_at, increments)
     velocity = transport(push(v)) if compute_bias else jnp.zeros_like(poses)
     if retained_columns is not None:

@@ -4,6 +4,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from .jacobian_coefficients import (
+    angle_minus_sine_over_angle_cubed,
     one_minus_cosine_over_angle_squared,
     sine_over_angle,
 )
@@ -78,6 +79,25 @@ def skew(vector: Array) -> Array:
     return jnp.array(
         [[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]],
         dtype=vector.dtype,
+    )
+
+
+def left_jacobian(omega: Array) -> Array:
+    """Map rotation vector rates into angular velocity in parent axes.
+
+    Args:
+        omega: Three exponential rotation coordinates in radians.
+
+    Returns:
+        Three by three left Jacobian, including its small angle limit.
+    """
+    angle = rotation_angle(omega)
+    cosine = one_minus_cosine_over_angle_squared(angle)
+    sine = angle_minus_sine_over_angle_cubed(angle)
+    return (
+        (1 - sine * (omega @ omega)) * jnp.eye(3, dtype=omega.dtype)
+        + cosine * skew(omega)
+        + sine * jnp.outer(omega, omega)
     )
 
 
