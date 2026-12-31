@@ -303,17 +303,28 @@ def cpu_world_commands(
 
 
 class WorldBatch:
-    """Bind dependent world kernels to a single worker submission per CPU range.
+    """Schedule an ordered sequence of Warp kernels across worlds on CPU or CUDA.
 
-    CUDA and single worker execution launch immediately. Only enqueue kernels
-    that operate on the same world partition with no cross-world dependencies.
+    On a multithreaded CPU, launch() queues kernels until finish() assigns
+    each worker a range of worlds. Each worker runs the kernels in order
+    for its range. The caller waits once for all workers.
+
+    On CUDA or a single CPU thread, launch() schedules each kernel over
+    all worlds. Recording a Warp tape also uses this path on either device.
+
+    Kernels may read earlier results from the same world. Call finish()
+    once per batch before other operations consume those results.
+
+    Attributes:
+        runtime: Device, world count and optional CPU worker pool.
+        kernels: Kernel arguments queued for the CPU workers.
     """
 
     def __init__(self, runtime: "ModelRuntime") -> None:
-        """Start an empty list of CPU operations.
+        """Start a batch for the worlds of one runtime.
 
         Args:
-            runtime: World layout and persistent workers.
+            runtime: Warp runtime that owns the worlds and selects the device.
         """
         self.runtime = runtime
         self.kernels: list[tuple[Any, list, list]] = []
@@ -326,16 +337,17 @@ class WorldBatch:
         outputs: list | None = None,
         block_dim: int = 256,
     ) -> None:
-        """Append work for this partition or issue it directly.
+        """Queue a kernel for CPU workers or schedule it over all worlds.
 
         Args:
-            kernel: Native operation with a leading world offset.
-            inputs: Per-world operands and layout data.
-            outputs: Optional result storage.
-            block_dim: CUDA threads per block.
+            kernel: Warp kernel that accepts a world index offset as its first argument.
+            inputs: Arguments after the offset. The batch supplies the offset.
+            outputs: Optional destination arrays.
+            block_dim: Threads per CUDA block. Ignored by CPU workers.
 
         Returns:
-            None. Pending CPU work is submitted by finish.
+            None. During step preparation, individual launches are recorded
+            for replay instead of executing immediately.
         """
         runtime = self.runtime
         if runtime._cpu_pool is not None and runtime.device.runtime.tape is None:
@@ -351,10 +363,14 @@ class WorldBatch:
             )
 
     def finish(self) -> None:
-        """Schedule the accumulated CPU work and join once per partition.
+        """Submit queued CPU kernels and wait for all workers.
+
+        During step preparation, the submission and wait run at replay time.
+        Individual launches require no further work here. In particular,
+        this method does not synchronize the CUDA stream.
 
         Returns:
-            None. Retain bound buffers for subsequent prepared calls.
+            None.
         """
         if self.kernels:
             runtime = self.runtime
@@ -390,7 +406,8 @@ def launch_worlds(
         block_dim: CUDA threads per block.
 
     Returns:
-        None. Join all CPU ranges before the next command.
+        None. Parallel CPU execution joins the workers before the next
+        command. CUDA launches follow the current stream's ordering.
     """
     if (
         runtime._cpu_pool is not None

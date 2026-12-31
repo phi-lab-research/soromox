@@ -8,7 +8,7 @@ from .equations import (
     InitialConstraintResponse,
     collect_constraint_owners,
     is_unilateral,
-    shifted,
+    replace_configuration_and_velocity,
     width,
 )
 from .projection import projection_tolerance
@@ -20,7 +20,7 @@ __all__ = [
     "ConstraintRows",
     "width",
     "ConstraintResult",
-    "shifted",
+    "replace_configuration_and_velocity",
     "collect_constraint_owners",
     "is_unilateral",
     "projection_tolerance",

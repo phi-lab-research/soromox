@@ -8,7 +8,7 @@ import warp as wp
 from ...arrays import Parameters, State
 from ...constraints import (
     is_unilateral,
-    shifted,
+    replace_configuration_and_velocity,
     width,
 )
 from ...status import OPERATION_IDS
@@ -176,7 +176,7 @@ def project_state(
     worlds = runtime.num_worlds
     q = wp.empty_like(state.q)
     submit.copy(q, state.q)
-    state = shifted(state, q, state.v)
+    state = replace_configuration_and_velocity(state, q, state.v)
     counts = wp.empty(worlds, dtype=int, device=runtime.device)
     active = wp.empty_like(counts)
     running = wp.empty(1, dtype=int, device=runtime.device)
@@ -246,4 +246,4 @@ def project_state(
         tolerance,
         position=False,
     )
-    return shifted(state, state.q, velocity), status
+    return replace_configuration_and_velocity(state, state.q, velocity), status

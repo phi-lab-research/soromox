@@ -116,16 +116,17 @@ class ConstraintResult(NamedTuple):
     ambiguous when positive. Use generalized_force for the net reaction."""
 
 
-def shifted(state: State, q: Any, v: Any) -> State:
-    """Change mechanical coordinates while preserving the clock and drive state.
+def replace_configuration_and_velocity(state: State, q: Any, v: Any) -> State:
+    """Return a state with the supplied configuration and generalized velocity.
 
     Args:
-        state: Original state.
-        q: Configuration after retraction.
-        v: Tangent velocity.
+        state: State for one model across all its worlds.
+        q: New generalized coordinates, with shape (W, nq).
+        v: New generalized velocities, with shape (W, nv).
 
     Returns:
-        Independent state container with shared unmodified leaves.
+        A new state that references q and v and shares the original time
+        and actuator state arrays. No arrays are copied or modified.
     """
     return State(
         state.runtime,

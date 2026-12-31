@@ -11,7 +11,7 @@ from ...arrays import Parameters, State
 from ...constraints import (
     InitialConstraintResponse,
     is_unilateral,
-    shifted,
+    replace_configuration_and_velocity,
     width,
 )
 from ...status import OPERATION_IDS
@@ -440,7 +440,7 @@ def project_coordinate_limits(
         device=q.device,
     )
     status.record(codes, OPERATION_IDS["constraint_dynamics"])
-    return shifted(trial_state, q, v), status
+    return replace_configuration_and_velocity(trial_state, q, v), status
 
 
 def resolve_constraint_activations(
@@ -577,4 +577,4 @@ def resolve_constraint_activations(
         device=runtime.device,
     )
     q = runtime.retract_configuration(base, delta)
-    return shifted(trial_state, q, velocity), status
+    return replace_configuration_and_velocity(trial_state, q, velocity), status

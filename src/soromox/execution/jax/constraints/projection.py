@@ -7,7 +7,7 @@ from jax import Array
 from ...arrays import Parameters, State
 from ...constraints import (
     is_unilateral,
-    shifted,
+    replace_configuration_and_velocity,
     width,
 )
 from ...status import OPERATION_IDS, Status
@@ -100,7 +100,7 @@ def project_state(
             )
             q = runtime.retract_configuration(q, delta)
             return q, *_constraint_kinematics(
-                params, shifted(state, q, state.v), owners
+                params, replace_configuration_and_velocity(state, q, state.v), owners
             )
 
         initial = (state.q, *_constraint_kinematics(params, state, owners))
@@ -169,7 +169,7 @@ def project_state(
         response = jacobian.swapaxes(1, 2)
         if state.v.shape[1] > 1:
             _, response, inertia_status = _response(
-                params, shifted(state, q, state.v), jacobian
+                params, replace_configuration_and_velocity(state, q, state.v), jacobian
             )
         dv, _, _, check, _ = _enforce(
             owners, gap, jacobian, response, _product(jacobian, state.v), 0.0
@@ -190,6 +190,6 @@ def project_state(
     else:
         dv, check = project_velocity()
     ok = converged(gap)
-    return shifted(state, q, state.v + dv), merge_status(
+    return replace_configuration_and_velocity(state, q, state.v + dv), merge_status(
         check, make_status(jnp.where(ok, 0, 3), OPERATION_IDS["constraint_dynamics"])
     )

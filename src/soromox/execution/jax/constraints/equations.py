@@ -9,7 +9,7 @@ from ...arrays import Parameters, State
 from ...constraints import (
     ConstraintRows,
     EquationBlock,
-    shifted,
+    replace_configuration_and_velocity,
 )
 from ..math.lie_algebra import so3
 
@@ -135,7 +135,9 @@ def evaluate_equations(
         Returns:
             Positions and tangent rows.
         """
-        return _constraint_kinematics(params, shifted(state, q, state.v), owners)
+        return _constraint_kinematics(
+            params, replace_configuration_and_velocity(state, q, state.v), owners
+        )
 
     (gap, jacobian), (_, rate) = jax.jvp(
         along, (state.q,), (state.runtime.configuration_derivative(state.q, state.v),)

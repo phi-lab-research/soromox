@@ -10,7 +10,7 @@ from ...arrays import Parameters, State
 from ...constraints import (
     InitialConstraintResponse,
     is_unilateral,
-    shifted,
+    replace_configuration_and_velocity,
     width,
 )
 from ...status import OPERATION_IDS, Status
@@ -155,7 +155,7 @@ def project_coordinate_limits(
         & jnp.isfinite(trial_state.v)
         & (lower_coordinate_limit <= upper_coordinate_limit)
     )
-    return shifted(
+    return replace_configuration_and_velocity(
         trial_state, jnp.clip(q, lower_coordinate_limit, upper_coordinate_limit), v
     ), make_status(
         jnp.where(valid[:, 0], jnp.where(ambiguous[:, 0], 5, 0), 3),
@@ -382,6 +382,6 @@ def resolve_constraint_activations(
         response, motion
     )
     corrected = runtime.retract_configuration(initial_state.q, displacement)
-    return shifted(
+    return replace_configuration_and_velocity(
         trial_state, jnp.where(hit, corrected, trial_state.q), velocity
     ), status
