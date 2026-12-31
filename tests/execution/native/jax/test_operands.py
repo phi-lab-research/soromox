@@ -18,7 +18,7 @@ def test_inputs_and_shared_gradients() -> None:
     spec = filtered_flexor()
     rod = spec.root
     run = spec.build(spatial_discretization=sm.GVS.legendre(order=0)).prepare(
-        backend="jax", device="cpu", num_worlds=2
+        backend="jax", num_worlds=2
     )
     params = run.parameters()
     state = run.state(params, q=jnp.zeros((1, 6), dtype="float32"))

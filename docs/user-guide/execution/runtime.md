@@ -28,8 +28,15 @@ Set `num_threads=1` to run inline, for example when the application already
 runs simulations in parallel. Omit the option on JAX and CUDA.
 
 Forward dynamics with either solver, inverse dynamics, inertia products and
-frame queries split independent worlds among workers. Steps and rollouts
-reuse the same workers. Each world advances in time order.
+frame queries split independent worlds among workers. During a CPU rollout,
+each worker advances its worlds through all requested steps. Reuse the
+integrator on the same calling thread to amortize graph recording. Warp
+records rollouts with and without explicit controls separately on first use.
+Changing values or the number of steps reuses the corresponding recording.
+
+Warp records CPU graphs across the whole process. SoRoMoX coordinates
+recording between CPU rollouts and lets prepared rollouts run concurrently.
+Schedule unrelated Warp CPU work outside the first recording of each variant.
 
 JAX batches worlds with `vmap`. XLA schedules the compiled computation on
 CPU. To limit the CPUs available to JAX on Linux, set the process affinity

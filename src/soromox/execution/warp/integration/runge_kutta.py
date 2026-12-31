@@ -8,7 +8,7 @@ import warp as wp
 from ...actuation.queries import StateDerivative
 from ...arrays import State
 from ...integration.runge_kutta import RK4_WEIGHTS
-from .. import commands as submit
+from ..scheduling import commands as submit
 from .state_updates import add_rate, destination
 
 

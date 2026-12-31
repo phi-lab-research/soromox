@@ -15,8 +15,8 @@ from ...constraints import (
     width,
 )
 from ...status import OPERATION_IDS
-from .. import commands as submit
 from .. import groups
+from ..scheduling import commands as submit
 from ..status import WarpStatus
 from .equations import (
     _constraint_kinematics,

@@ -641,6 +641,22 @@ def _sample_intervals(
     return values.swapaxes(-1, -2).reshape(len(reference_abscissas), -1, 3)
 
 
+def attachment_frame(frame: sm.Frame, frame_rows: tuple[int, ...] | None) -> sm.Frame:
+    """Select a physical attachment before evaluating it as a frame query.
+
+    Args:
+        frame: One physical attachment in the original model order.
+        frame_rows: Original rows of the current worlds, or None for all rows.
+
+    Returns:
+        The frame with local coordinates. Shared attachments need no selection.
+    """
+    coordinate = frame.coordinate
+    if frame_rows is None or not isinstance(coordinate, tuple) or len(coordinate) == 1:
+        return frame
+    return replace(frame, coordinate=tuple(coordinate[i] for i in frame_rows))
+
+
 def kinematics(
     model: sm.Model,
     num_worlds: int,

@@ -6,11 +6,11 @@ from typing import TYPE_CHECKING, Any
 import warp as wp
 
 from ...arrays import Parameters, State
-from .. import commands as submit
 from ..math.linear_algebra import factor_ldl_entry, solve_ldl
 from ..mechanics.inertia_solve import EffectiveInertiaFactors
 from ..mechanics.queries import factor_inertia
 from ..mechanics.workspace import _MechanicsBuffers, runtime_workspace
+from ..scheduling import commands as submit
 from ..status import WarpStatus
 from .active_set import _select_pivot
 

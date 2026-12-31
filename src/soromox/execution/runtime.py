@@ -88,18 +88,13 @@ class ModelRuntime(ConstrainedDynamics):
         self.backend = backend
         self._ops = backends.load_backend(backend)
         self.device = self._ops.select_device(device, dtype)
-        self._cpu_pool = None
-        self._num_threads: int | None = None
-        is_warp_cpu = backend == "warp" and getattr(self.device, "is_cpu", False)
-        if num_threads is not None:
-            if type(num_threads) is not int or num_threads < 1:
-                raise ValueError("num_threads must be a positive integer")
-            if not is_warp_cpu:
-                raise ValueError("num_threads requires Warp on CPU")
-        if is_warp_cpu:
-            self._num_threads, self._cpu_pool = self._ops.cpu_workers(
-                self.num_worlds, num_threads
-            )
+        if num_threads is not None and (
+            type(num_threads) is not int or num_threads < 1
+        ):
+            raise ValueError("num_threads must be a positive integer")
+        self._num_threads, self._cpu_pool = self._ops.configure_workers(
+            self.device, self.num_worlds, num_threads
+        )
         self._queries: dict[str, Query] = {}
         self._retired = False
         self._workspaces = local()

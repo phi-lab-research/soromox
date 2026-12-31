@@ -3,19 +3,17 @@
 
 import warp as wp
 
-from ....mechanics import layout, traversal
-from ....status import StatusCode
-from ...math.spatial import Vec6d
-from ..assembly import (
+from .....mechanics import layout, traversal
+from .....status import StatusCode
+from ....math.spatial import Vec6d
+from ...assembly import (
     DynamicsWorkspace,
-    eval_cuda_projection_site,
     eval_site_mass_properties,
     has_projection,
-    resolve_cuda_site_index,
     update_cached_params,
 )
-from ..kinematics import MotionWorkspace, active_columns, transport
-from ..recursive import (
+from ...kinematics import MotionWorkspace, active_columns, transport
+from ...recursive import (
     BlockSiteContributions,
     RecursiveFactors,
     accumulate_columns,
@@ -23,7 +21,7 @@ from ..recursive import (
     eval_site_inertia_and_wrench,
     recover_block,
 )
-from ..strain_basis import strain_basis_column
+from ...strain_basis import strain_basis_column
 from .block_elimination import (
     COOPERATIVE,
     FUSED,
@@ -31,6 +29,7 @@ from .block_elimination import (
     make_block_elimination_cuda,
 )
 from .motion import compose_cuda_node_pose, initialize_cuda_motion
+from .projection import eval_cuda_projection_site, resolve_cuda_site_index
 
 wp.set_module_options({"enable_backward": False})
 _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
@@ -273,21 +272,21 @@ def recover_cuda_branch(
             )
 
 
-def _make_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
+def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel:
     """Specialize the inward CUDA pass for the prepared site layout.
 
     Args:
-        config: Launch and storage settings shared with workspace allocation.
+        elimination_config: Launch and storage settings shared with workspace allocation.
 
     Returns:
         A branch kernel retaining only the applicable site assembly code.
     """
 
-    use_projected_sites = config.threads_per_group > 1
-    groups = config.groups
-    block_dim = config.block_dim
+    use_projected_sites = elimination_config.threads_per_group > 1
+    groups = elimination_config.groups
+    block_dim = elimination_config.block_dim
     eliminate_projected_block = (
-        make_block_elimination_cuda(config) if use_projected_sites else None
+        make_block_elimination_cuda(elimination_config) if use_projected_sites else None
     )
 
     @wp.kernel(enable_backward=False, module="unique")
@@ -419,7 +418,8 @@ def _make_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
 
 
 ELIMINATION_KERNELS = {
-    config: _make_elimination_kernel(config) for config in (FUSED, *COOPERATIVE)
+    elimination_config: _make_elimination_kernel(elimination_config)
+    for elimination_config in (FUSED, *COOPERATIVE)
 }
 
 

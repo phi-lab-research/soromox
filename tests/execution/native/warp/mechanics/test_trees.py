@@ -368,7 +368,7 @@ def test_branch_elimination(device: str, order: int, threads: int, dtype: str) -
     work = api.allocate_workspace(recursive, "forward_dynamics")
     stages = work.groups[model].cuda_recursive_stages
     if device != "cpu":
-        assert stages.elimination.threads_per_group == threads
+        assert stages.elimination_config.threads_per_group == threads
         sites = stages.projected_sites
         if order == 6:
             # The two 42-coordinate blocks run concurrently in separate scratch.

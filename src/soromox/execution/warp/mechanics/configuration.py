@@ -7,7 +7,7 @@ from typing import Any
 import warp as wp
 
 from ...arrays import State
-from .. import commands as submit
+from ..scheduling import commands as submit
 
 _RATE = 0
 _RETRACT = 1

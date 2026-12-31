@@ -3,19 +3,75 @@
 
 import warp as wp
 
-from ....mechanics import layout, traversal
-from ...math.spatial import Vec6d, angular_part, linear_part
-from ..assembly import (
+from .....mechanics import layout, traversal
+from ....math.spatial import Vec6d, angular_part, linear_part
+from ...assembly import (
     DynamicsWorkspace,
-    eval_cuda_projection_site,
+    MassProperties,
+    eval_mass_site,
     has_projection,
     point_dynamics,
-    resolve_cuda_site_index,
 )
-from ..kinematics import MotionWorkspace, point_column
-from ..strain_basis import strain_basis_column
+from ...kinematics import MotionWorkspace, point_column
+from ...strain_basis import strain_basis_column
 
 wp.set_module_options({"enable_backward": False})
+
+
+@wp.func
+def resolve_cuda_site_index(
+    dynamics_workspace: DynamicsWorkspace, projected_site: int
+) -> int:
+    """Resolve a projected row in the original quadrature table.
+
+    Args:
+        dynamics_workspace: Projection layout for this model group.
+        projected_site: Compact row after rigid aggregation.
+
+    Returns:
+        Original site index, using the first sample for a rigid link.
+    """
+    if dynamics_workspace.active_site_indices.shape[0] > 0:
+        return dynamics_workspace.active_site_indices[projected_site]
+    return projected_site
+
+
+@wp.func
+def eval_cuda_projection_site(
+    dynamics_workspace: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
+    world: int,
+    configuration_offset: int,
+    num_dofs: int,
+    site: int,
+) -> tuple[MassProperties, Vec6d, wp.float64]:
+    """Read a cached rigid inertia or evaluate an independent mass site.
+
+    Args:
+        dynamics_workspace: Mass table and current rigid inertias.
+        motion_workspace: Motion nodes and strain basis.
+        packed_params: Physical parameters and state.
+        world: Local world index.
+        configuration_offset: Velocity aligned configuration start.
+        num_dofs: Velocity width.
+        site: Physical site index.
+
+    Returns:
+        Local mass properties, stress and material integration weight.
+        Rigid aggregates have zero stress and weight.
+    """
+    if dynamics_workspace.rigid_group_sizes[site] > 0:
+        return dynamics_workspace.masses[world, site], Vec6d(), wp.float64(0.0)
+    return eval_mass_site(
+        dynamics_workspace,
+        motion_workspace,
+        packed_params,
+        world,
+        configuration_offset,
+        num_dofs,
+        site,
+    )
 
 
 @wp.struct

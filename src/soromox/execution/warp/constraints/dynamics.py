@@ -19,10 +19,10 @@ from ...constraints import (
 )
 from ...queries import UnsupportedQueryError
 from ...status import OPERATION_IDS
-from .. import commands as submit
 from .. import groups
 from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
 from ..operands import gather
+from ..scheduling import commands as submit
 from ..status import WarpStatus
 from .active_set import freeze_constraint_reactions_kernel
 from .equations import _local_groups, evaluate_equations

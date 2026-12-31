@@ -13,11 +13,11 @@ from ...actuation.queries import ActuationTerms
 from ...arrays import Control, Parameters, State
 from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status
-from .. import commands as submit
 from .. import groups as batches
 from ..fields import bind_fields
 from ..mechanics.frame_response import frame_response
 from ..operands import gather
+from ..scheduling import commands as submit
 
 
 @wp.struct

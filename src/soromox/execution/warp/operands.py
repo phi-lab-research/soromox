@@ -10,19 +10,6 @@ from ..runtime import ModelRuntime
 from .status import WarpStatus, allocate
 
 
-def select_device(device: str | None, dtype: str) -> object:
-    """Resolve the device for native Warp buffers.
-
-    Args:
-        device: Warp device name or default.
-        dtype: Requested precision.
-
-    Returns:
-        Selected Warp device.
-    """
-    return wp.get_device(device)
-
-
 def status(runtime: ModelRuntime) -> WarpStatus:
     """Create cleared device diagnostics.
 

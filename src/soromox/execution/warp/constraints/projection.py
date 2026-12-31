@@ -12,9 +12,9 @@ from ...constraints import (
     width,
 )
 from ...status import OPERATION_IDS
-from .. import commands as submit
 from .. import groups
 from ..mechanics.queries import factor_inertia, launch_projection_motion
+from ..scheduling import commands as submit
 from ..status import WarpStatus
 from .equations import _constraint_kinematics, _local_groups
 from .independent_blocks import ProjectionBlocks, projection_blocks

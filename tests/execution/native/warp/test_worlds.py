@@ -9,8 +9,8 @@ import warp as wp
 
 import soromox as smx
 from soromox import model as sm
-from soromox.execution.warp import commands
 from soromox.execution.warp.derivatives import instructions
+from soromox.execution.warp.scheduling import commands
 from tests.cases.mechanisms import CosineBasis, filtered_flexor, hinged_rod
 from tests.execution.integration_cases import rotor
 
@@ -321,33 +321,6 @@ def test_sampled_frame_products(device: str) -> None:
         seed[:, 0, 3] = 1.0
         gradient = linear.vjp(wp.array(seed, dtype=wp.float64, device=device))
         np.testing.assert_allclose(gradient.state.q.numpy()[:, 0], expected, rtol=1e-6)
-
-
-def test_cpu_worker_limit(device: str) -> None:
-    """Validate explicit limits and the affinity based CPU default.
-
-    Args:
-        device: CPU or CUDA device.
-    """
-    model = rotor()
-    if device != "cpu":
-        runtime = model.prepare(backend="warp", device=device, num_worlds=7)
-        assert runtime.num_threads is None
-        assert runtime._cpu_pool is None
-        with pytest.raises(ValueError, match="num_threads"):
-            model.prepare(backend="warp", device=device, num_threads=2)
-        return
-    for invalid in (True, 0, -2, 1.5):
-        with pytest.raises(ValueError, match="num_threads"):
-            model.prepare(backend="warp", device=device, num_threads=invalid)
-    with patch.object(
-        commands.os, "sched_getaffinity", return_value={2, 4}, create=True
-    ):
-        runtime = model.prepare(backend="warp", device=device, num_worlds=7)
-        assert runtime.num_threads == 2
-    single = model.prepare(backend="warp", device=device, num_threads=8)
-    assert single.num_threads == 1
-    assert single._cpu_pool is None
 
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])

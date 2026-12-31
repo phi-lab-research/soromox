@@ -9,7 +9,6 @@ import warp as wp
 
 from ..integration.fixed import FixedStepIntegrator
 from ..queries import UnsupportedQueryError
-from .capture import BoundOperation, CudaGraph, bind
 from .fields import describe_fields
 from .mechanics.workspace import (
     Layout,
@@ -19,6 +18,8 @@ from .mechanics.workspace import (
     layouts,
 )
 from .model_replacement import _move_kernel
+from .scheduling.binding import BoundOperation, bind
+from .scheduling.cuda.graph import CudaGraph
 
 __all__ = [
     "BoundOperation",

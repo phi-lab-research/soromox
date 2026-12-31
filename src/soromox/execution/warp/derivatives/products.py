@@ -13,13 +13,14 @@ from ...derivatives import DifferentiableQuery, InputCotangents, Linearization, 
 from ...mechanics import OPERATIONS, DynamicsTerms
 from ...queries import UnsupportedQueryError
 from ...status import OPERATION_IDS
-from .. import commands as submit
 from ..constraints import force_response, observe_activation_counts
 from ..fields import describe_fields
 from ..math.expressions import graph as ops
 from ..math.expressions.evaluation import eval_operation
 from ..mechanics.inertia_solve import EffectiveInertiaFactors, ForwardDynamicsStage
 from ..mechanics.workspace import allocate_workspace, observe_solve
+from ..scheduling import commands as submit
+from ..scheduling.cuda.streams import current_stream
 from . import groups
 from .autodiff import local_partials
 from .forward_dynamics import (
@@ -392,7 +393,7 @@ def _force_products(
     """
     runtime = binding.runtime
     cache = binding._cache
-    stream = wp.get_stream(runtime.device) if runtime.device.is_cuda else None
+    stream = current_stream(runtime.device)
     if not hasattr(cache, "workspace") or cache.stream != stream:
         cache.workspace = allocate_workspace(runtime, binding.name)
         cache.indices = wp.array(
@@ -541,7 +542,7 @@ def linearize(
         tuple(x.shape[1:] for x in leaves),
         tuple(selected),
         num_activation_times,
-        wp.get_stream(device) if device.is_cuda else None,
+        current_stream(device),
     )
     cache = binding._cache
     if getattr(cache, "key", None) != key:

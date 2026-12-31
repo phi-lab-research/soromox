@@ -23,6 +23,26 @@ def entities(model: sm.Model) -> tuple:
     return (None, *spec.links, *spec.joints, *members, *spec.inertias, *spec.actuators)
 
 
+def varying_mounts(model: sm.Model) -> tuple[sm.Frame, ...]:
+    """Find physical frames whose coordinates depend on the original world.
+
+    Args:
+        model: Built mechanism before partitioning or model replacement.
+
+    Returns:
+        Per-world link mounts, inertia attachments and closure endpoints.
+    """
+    frames = [edge.parent for edge in model.spec.connections]
+    frames.extend(inertia.frame for inertia in model.spec.inertias)
+    for closure in model.spec.closures:
+        frames.extend((closure.first, closure.second))
+    return tuple(
+        frame
+        for frame in frames
+        if isinstance(frame.coordinate, tuple) and len(frame.coordinate) > 1
+    )
+
+
 def layout_signature(model: sm.Model) -> tuple:
     """Compare captured constants and distinguish them from editable fields.
 

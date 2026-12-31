@@ -11,7 +11,8 @@ from soromox.execution import NumericalError
 from soromox.execution.mechanics import layout
 from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
-from soromox.execution.warp.mechanics import kernels, workspace
+from soromox.execution.warp.mechanics import kernels
+from soromox.execution.warp.mechanics.cuda import workspace
 from tests.cases.mechanisms import (
     bending_rod,
     filtered_flexor,
@@ -33,8 +34,8 @@ _STAGES = (
 def test_rod_eligibility() -> None:
     """Bind staged execution by motion and mass layout alone."""
     motion_traversal = layout.build_dynamics_layout(serial_model(), 1).motion_traversal
-    assert workspace._use_cuda_projection(8, motion_traversal)
-    assert not workspace._use_cuda_projection(0, motion_traversal)
+    assert workspace.use_cuda_projection(8, motion_traversal)
+    assert not workspace.use_cuda_projection(0, motion_traversal)
 
 
 @pytest.mark.parametrize("intervals", [1, 4])
