@@ -9,7 +9,7 @@ from jax import Array
 
 from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
-from ..math.lie_algebra import se2
+from ..math.lie_algebra import se3
 from ..math.lie_algebra.so3 import skew
 from ..math.linear_algebra import small_matrix_product
 from .configuration import configuration_rate_matrix
@@ -334,7 +334,7 @@ def _planar_motion(
         bias = velocity
     sites = motion_traversal.targets
     origins = jnp.pad(poses[:, 1:], ((0, 0), (0, 1)))
-    centers = jax.vmap(se2.pose)(*poses[sites].T)
+    centers = jax.vmap(se3.from_planar_pose)(poses[sites])
     offset = small_matrix_product(centers[:, :3, :3], com[..., None])[..., 0]
     centers = centers.at[:, :3, 3].add(offset)
     omega = jnp.pad(velocity[sites, :1], ((0, 0), (2, 0)))

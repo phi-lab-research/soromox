@@ -27,7 +27,7 @@ def _planar_increments(xi: Array) -> tuple[Array, Array]:
         Embedded poses and a flag indicating that all motions lie in the xy plane.
     """
     valid = jnp.all(xi[:, jnp.array([0, 1, 5])] == 0.0)
-    return jax.vmap(se2.exp)(xi[:, 2:5]), valid
+    return jax.vmap(se3.from_planar_pose)(jax.vmap(se2.exp_pose)(xi[:, 2:5])), valid
 
 
 def eval_relative_motion(
@@ -85,7 +85,7 @@ def eval_relative_motion(
                 .set(q[4:7])
             )
         if kind == traversal.PLANAR:
-            increments = increments.at[i].set(se2.pose(q[0], q[1], q[2]))
+            increments = increments.at[i].set(se3.from_planar_pose(q[:3]))
     return increments, valid
 
 
@@ -459,6 +459,6 @@ def eval_planar_increments(
     )
     xi = jnp.concatenate(increments)
     valid &= jnp.all(xi[:, jnp.array([0, 1, 5])] == 0)
-    local = jax.vmap(se2.exp_to_pose_coordinates)(xi[:, 2:5])
+    local = jax.vmap(se2.exp_pose)(xi[:, 2:5])
     ordered = jnp.concatenate((jnp.asarray(fixed, dtype=q.dtype), local))[groups.order]
     return ordered, valid

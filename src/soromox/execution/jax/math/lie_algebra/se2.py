@@ -1,4 +1,4 @@
-"""Planar transformations in spatial coordinates."""
+"""Planar rigid motions in angular z, linear x and linear y order."""
 
 import jax.numpy as jnp
 from jax import Array
@@ -7,40 +7,22 @@ from . import so2
 from .jacobian_coefficients import sine_over_angle
 
 
-def pose(angle: Array, x: Array, y: Array) -> Array:
-    """Embed a planar displacement.
-
-    Args:
-        angle: Orientation in radians.
-        x: Translation along the first axis.
-        y: Translation along the second axis.
-
-    Returns:
-        Homogeneous transform.
-    """
-    return (
-        jnp.eye(4, dtype=angle.dtype)
-        .at[:3, :3]
-        .set(so2.exp(angle))
-        .at[:2, 3]
-        .set(jnp.stack([x, y]))
-    )
-
-
 def exp(xi: Array) -> Array:
-    """Map planar exponential coordinates to a homogeneous transform.
+    """Compute the SE(2) exponential.
 
     Args:
-        xi: Rotation in radians and translations in meters in z, x, y order.
+        xi: Rotation and two linear exponential coordinates.
 
     Returns:
-        Embedded planar exponential.
+        3 by 3 homogeneous planar transform.
     """
-    return pose(*exp_to_pose_coordinates(xi))
+    pose = exp_pose(xi)
+    rotation = so2.exp(pose[0])
+    return jnp.eye(3, dtype=xi.dtype).at[:2, :2].set(rotation).at[:2, 2].set(pose[1:])
 
 
-def exp_to_pose_coordinates(xi: Array) -> Array:
-    """Evaluate the planar exponential without embedding a spatial matrix.
+def exp_pose(xi: Array) -> Array:
+    """Map planar exponential coordinates to a compact pose.
 
     Args:
         xi: Rotation and two linear exponential coordinates.

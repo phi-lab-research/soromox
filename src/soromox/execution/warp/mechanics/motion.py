@@ -4,8 +4,14 @@
 import warp as wp
 
 from ...mechanics import traversal
-from ..math.lie_algebra import se3
-from ..math.spatial import Vec6d, angular_part, linear_part
+from ..math.lie_algebra import se3, so3
+from ..math.spatial import (
+    Vec6d,
+    angular_part,
+    linear_part,
+    planar_components,
+    spatial_components,
+)
 from .strain_basis import StrainBasisTable
 
 
@@ -169,36 +175,6 @@ def point_column(value: Vec6d, position: wp.vec3d) -> Vec6d:
 
 
 @wp.func
-def planar_components(value: Vec6d) -> wp.vec3d:
-    """Restrict a spatial vector to the declared xy plane.
-
-    Args:
-        value: Angular and linear motion.
-
-    Returns:
-        Angular z followed by linear x and y.
-    """
-    return wp.vec3d(value[2], value[3], value[4])
-
-
-@wp.func
-def spatial_components(value: wp.vec3d) -> Vec6d:
-    """Embed a planar velocity or acceleration in spatial axes.
-
-    Args:
-        value: Angular z followed by linear x and y.
-
-    Returns:
-        Six motion components with zero out-of-plane entries.
-    """
-    out = Vec6d()
-    out[2] = value[0]
-    out[3] = value[1]
-    out[4] = value[2]
-    return out
-
-
-@wp.func
 def store_motion(
     workspace: MotionWorkspace, world: int, node: int, value: Motion
 ) -> None:
@@ -240,7 +216,7 @@ def load_motion(workspace: MotionWorkspace, world: int, node: int) -> Motion:
     c = value.rotation[0]
     s = value.rotation[1]
     z = wp.float64(0.0)
-    out.rotation = wp.mat33d(c, -s, z, s, c, z, z, z, wp.float64(1.0))
+    out.rotation = so3.from_planar_rotation(wp.mat22d(c, -s, s, c))
     out.position = wp.vec3d(value.position[0], value.position[1], z)
     out.velocity = spatial_components(value.velocity)
     out.bias_acceleration = spatial_components(value.bias_acceleration)

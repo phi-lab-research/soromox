@@ -10,7 +10,12 @@ from soromox.execution.warp.math.lie_algebra.jacobian_coefficients import (
     spatial_left_jacobian_coefficients,
     spatial_left_jacobian_derivatives,
 )
-from soromox.execution.warp.math.spatial import Vec6d, angular_part
+from soromox.execution.warp.math.spatial import (
+    Vec6d,
+    angular_part,
+    planar_components,
+    spatial_components,
+)
 from tests.execution.math_cases import (
     COORDINATE_ACCELERATION,
     DIRECTION,
@@ -60,18 +65,32 @@ def _evaluate_maps_kernel(
     rotations[i] = so3.exp(omega)
     angle_squared_rate = wp.float64(2.0) * wp.dot(omega, angular_part(xi_dot))
     if is_planar:
-        transforms[i] = se2.exp(wp.vec3d(xi[2], xi[3], xi[4]))
+        planar_xi = planar_components(xi)
+        planar_rate = planar_components(xi_dot)
+        planar_value = planar_components(value)
+        transforms[i] = se3.from_planar_pose(se2.exp_pose(planar_xi))
         planar_coefficients = planar_left_jacobian_coefficients(xi[2], wp.float64(2.0))
         planar_rates = (
             planar_left_jacobian_derivatives(xi[2], planar_coefficients)
             * angle_squared_rate
         )
-        actions[i] = se2.left_jacobian_action(xi, value, planar_coefficients)
-        action_rates[i] = se2.left_jacobian_action_derivative(
-            xi, xi_dot, value, value_dot, planar_coefficients, planar_rates
+        actions[i] = spatial_components(
+            se2.left_jacobian_action(planar_xi, planar_value, planar_coefficients)
         )
-        accelerations[i] = se2.spatial_acceleration(
-            xi, xi_dot, xi_ddot, planar_coefficients
+        action_rates[i] = spatial_components(
+            se2.left_jacobian_action_derivative(
+                planar_xi,
+                planar_rate,
+                planar_value,
+                planar_components(value_dot),
+                planar_coefficients,
+                planar_rates,
+            )
+        )
+        accelerations[i] = spatial_components(
+            se2.spatial_acceleration(
+                planar_xi, planar_rate, planar_components(xi_ddot), planar_coefficients
+            )
         )
     else:
         transforms[i] = se3.exp(xi)

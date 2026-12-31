@@ -8,7 +8,7 @@ import warp as wp
 from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule
 from ...status import OPERATION_IDS, StatusCode
-from ..math.spatial import Mat6, Vec6d, angular_part, linear_part
+from ..math.spatial import Mat6, Vec6d, angular_part, linear_part, planar_components
 from .assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
@@ -21,7 +21,6 @@ from .mechanical_properties import update_cached_params
 from .motion import (
     MotionWorkspace,
     load_motion,
-    planar_components,
     point_column,
     spatial_vector,
 )

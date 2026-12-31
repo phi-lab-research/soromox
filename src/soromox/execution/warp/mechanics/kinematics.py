@@ -4,12 +4,18 @@
 import warp as wp
 
 from ...mechanics import traversal
-from ..math.lie_algebra import se2, se3, so2
+from ..math.lie_algebra import se2, se3, so2, so3
 from ..math.lie_algebra.jacobian_coefficients import (
     planar_left_jacobian_coefficients,
     spatial_left_jacobian_coefficients,
 )
-from ..math.spatial import Vec6d, angular_part, linear_part
+from ..math.spatial import (
+    Vec6d,
+    angular_part,
+    linear_part,
+    planar_components,
+    spatial_components,
+)
 from . import magnus
 from .joints import eval_joint_motion
 from .links import eval_link_motion
@@ -114,7 +120,9 @@ def eval_increment(
             shift = 2
             count = 3
             base_angle = packed_params[local_world_id, offset]
-            root_motion.rotation = base.rotation * so2.exp(base_angle)
+            root_motion.rotation = base.rotation * so3.from_planar_rotation(
+                so2.exp(base_angle)
+            )
             for k in range(2):
                 position[k] = packed_params[local_world_id, offset + 1 + k]
         if node == motion_workspace.translation_node:
@@ -181,7 +189,7 @@ def eval_increment(
             xi = screw * packed_params[local_world_id, offset + start]
         if not reuse_poses_and_columns:
             if is_planar:
-                transform = se2.exp(wp.vec3d(xi[2], xi[3], xi[4]))
+                transform = se3.from_planar_pose(se2.exp_pose(planar_components(xi)))
             else:
                 transform = se3.exp(xi)
     current = Motion()
@@ -260,8 +268,12 @@ def eval_increment(
                     if not is_constant_strain:
                         delta_xi = magnus.direction(samples, left, right)
                     if is_planar:
-                        local = se2.left_jacobian_action(
-                            xi, delta_xi, planar_coefficients
+                        local = spatial_components(
+                            se2.left_jacobian_action(
+                                planar_components(xi),
+                                planar_components(delta_xi),
+                                planar_coefficients,
+                            )
                         )
                     else:
                         local = se3.left_jacobian_action(
@@ -284,11 +296,20 @@ def eval_increment(
                         * wp.float64(0.28867513459481287)
                     )
                 if is_planar:
-                    local_velocity = se2.left_jacobian_action(
-                        xi, xi_dot, planar_coefficients
+                    planar_xi = planar_components(xi)
+                    planar_rate = planar_components(xi_dot)
+                    local_velocity = spatial_components(
+                        se2.left_jacobian_action(
+                            planar_xi, planar_rate, planar_coefficients
+                        )
                     )
-                    local_bias_acceleration = se2.spatial_acceleration(
-                        xi, xi_dot, xi_ddot, planar_coefficients
+                    local_bias_acceleration = spatial_components(
+                        se2.spatial_acceleration(
+                            planar_xi,
+                            planar_rate,
+                            planar_components(xi_ddot),
+                            planar_coefficients,
+                        )
                     )
                 else:
                     local_velocity = se3.left_jacobian_action(
