@@ -18,6 +18,8 @@ from .specs import Coordinate, InertiaSpec, JointSpec, LinkSpec
 from .views import Actuator, CoordinateView, Entity, Handle, Inertia, Joint, Link, _Spec
 
 if TYPE_CHECKING:
+    from jax.sharding import Mesh
+
     from .actuation.passive import CoordinateImpedance
     from .graph import ModelSpec
 
@@ -115,7 +117,7 @@ class Model:
         *,
         backend: str,
         num_worlds: int = 1,
-        device: str | None = None,
+        device: str | Mesh | None = None,
         dtype: str = "float32",
         num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
@@ -126,7 +128,7 @@ class Model:
         Args:
             backend: Explicit backend, jax or warp.
             num_worlds: Number of independent instances.
-            device: Device name, for example cpu or cuda:0.
+            device: Device name or a local JAX mesh with one world axis.
             dtype: Floating point precision, float32 or float64.
             num_threads: Maximum CPU workers for Warp mechanics. Defaults to the
                 available CPUs, capped by world count. One runs inline. Leave

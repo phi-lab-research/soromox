@@ -7,6 +7,7 @@ from jax import Array
 
 from ...arrays import Parameters, State
 from ...status import OPERATION_IDS, Status
+from ..devices import primary_device
 from ..math.linear_algebra import (
     equilibrate_symmetric,
     least_squares_with_multipliers,
@@ -109,7 +110,9 @@ def guard_response(state: State, jacobian: Array) -> bool:
         Whether to test separation before applying the response. The scalar
         GPU solve fuses with its mask and avoids a device control flow boundary.
     """
-    return jacobian.shape[1] != 1 or state.runtime.device.platform != "gpu"
+    return (
+        jacobian.shape[1] != 1 or primary_device(state.runtime.device).platform != "gpu"
+    )
 
 
 def separated(gaps: Array) -> Array:

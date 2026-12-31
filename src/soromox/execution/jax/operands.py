@@ -8,6 +8,7 @@ import numpy as np
 
 from ..arrays import Control, Parameters, State
 from ..runtime import ModelRuntime
+from .devices import primary_device
 from .status import make_status
 
 
@@ -76,7 +77,12 @@ def validate(runtime: ModelRuntime, value: Any, name: str) -> None:
         isinstance(value, jax.Array) or is_tracer(value)
     ) or value.dtype != np.dtype(runtime.dtype):
         raise TypeError(f"{name}: expected JAX {runtime.dtype}")
-    if can_read_on_host(value) and value.devices() != {runtime.device}:
+    devices = (
+        runtime.device.device_set
+        if isinstance(runtime.device, jax.sharding.NamedSharding)
+        else {runtime.device}
+    )
+    if can_read_on_host(value) and value.devices() != devices:
         raise ValueError(f"{name}: expected {runtime.device}")
 
 
@@ -96,7 +102,11 @@ def import_array(runtime: ModelRuntime, value: Any, copy: bool) -> jax.Array:
     if not isinstance(value, jax.Array):
         if not hasattr(value, "__dlpack__"):
             raise TypeError("Expected an array with DLPack support")
-        value = jax.dlpack.from_dlpack(value, device=runtime.device, copy=copy)
+        value = jax.dlpack.from_dlpack(
+            value, device=primary_device(runtime.device), copy=copy
+        )
+        if copy and isinstance(runtime.device, jax.sharding.NamedSharding):
+            value = jax.device_put(value, runtime.device)
     elif copy:
         value = jax.device_put(value, runtime.device).copy()
     validate(runtime, value, "import")
