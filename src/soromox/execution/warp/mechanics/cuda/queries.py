@@ -126,7 +126,7 @@ def launch_cuda_dense_dynamics(
     submit.launch(
         kernels.assemble_terms_cuda_kernel,
         dim=(
-            ((num_dofs + 1) // 2) ** 2
+            dense_stages.num_inertia_tiles
             if dynamics_workspace.inertia_only
             else dense_stages.assembly_size,
             num_worlds,

@@ -23,7 +23,6 @@ from ...recursive import (
     PlanarRecursiveFactors,
     SpatialBlockSiteContributions,
     SpatialRecursiveFactors,
-    accumulate_columns,
     boundary_column,
     eliminate_block,
     eval_site_inertia_and_wrench,
@@ -220,10 +219,29 @@ def compose_branches_cuda(
                 column += motion_workspace.motion_columns[world, previous, j]
             motion_workspace.motion_columns[world, node, j] = column
         _sync_motion_columns(width)
-        # Shifted prefixes overlap the input. Preserve descending order.
         if shift != 0:
-            if lane == 0:
-                accumulate_columns(motion_workspace, recursive_factors, world, prefix)
+            # Move overlapping columns from high to low. All lanes must
+            # read this wave before a neighbour can overwrite its source.
+            previous = recursive_factors.column_prefixes[prefix, 1]
+            same_cell = int(motion_workspace.steps[previous, traversal.START]) == start
+            for offset in range(0, prefix_width, width):
+                j = prefix_width - 1 - offset - lane
+                shifted_column = Vec6d()
+                if j >= 0:
+                    shifted_column = motion_workspace.motion_columns[world, node, j]
+                    if same_cell:
+                        shifted_column += motion_workspace.motion_columns[
+                            world, previous, shift + j
+                        ]
+                _sync_motion_columns(width)
+                if j >= 0:
+                    motion_workspace.motion_columns[world, node, shift + j] = (
+                        shifted_column
+                    )
+            for k in range(lane, shift, width):
+                motion_workspace.motion_columns[world, node, k] = (
+                    motion_workspace.motion_columns[world, previous, k]
+                )
             _sync_motion_columns(width)
 
 

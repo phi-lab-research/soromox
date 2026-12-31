@@ -118,23 +118,29 @@ def assemble_tile_or_force(
         None. Add site contributions in order and fill both matrix triangles.
     """
     terms = dynamics_workspace.terms
-    tiles_per_axis = (num_dofs + 1) // 2
-    if dynamics_workspace.force_only or index >= tiles_per_axis * tiles_per_axis:
+    side = (num_dofs + 1) // 2
+    tile_count = side * (side + 1) // 2
+    if dynamics_workspace.force_only or index >= tile_count:
         load = index
         offset = index
         value = wp.float64(0.0)
         if not dynamics_workspace.force_only:
-            load = index - tiles_per_axis * tiles_per_axis
+            load = index - tile_count
             offset = num_dofs * num_dofs + load
             value = terms[world, offset]
         for site in range(sites.loads.shape[0]):
             value += sites.loads[site, world, load]
         terms[world, offset] = value
         return
-    row = 2 * (index // tiles_per_axis)
-    column = 2 * (index % tiles_per_axis)
-    if row < column:
-        return
+    # Pair the shortest and longest rows, then the second shortest and
+    # second longest. Every pair contains exactly side + 1 tiles.
+    tile_row = index // (side + 1)
+    tile_column = index % (side + 1)
+    if tile_column > tile_row:
+        tile_row = side - 1 - tile_row
+        tile_column = side - tile_column
+    row = 2 * tile_row
+    column = 2 * tile_column
     cached = has_projection(dynamics_workspace, world)
     entry_00 = _initial_entry(dynamics_workspace, world, num_dofs, row, column, cached)
     entry_01 = _initial_entry(

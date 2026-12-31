@@ -472,24 +472,33 @@ def test_dense_panels(device: str, width: int, inertia_only: bool) -> None:
     )
 
 
+@pytest.mark.parametrize("cells", [1, 2])
 @pytest.mark.parametrize("order", [2, 5])
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
-def test_motion_column_edges(device: str, order: int, solver: str) -> None:
+def test_motion_column_edges(device: str, order: int, solver: str, cells: int) -> None:
     """Compare an odd tile boundary and a second pass through the CUDA warp.
 
     Args:
         device: Warp device alias.
         order: Polynomial degree giving nine or thirty-six local columns.
         solver: Staged forward dynamics method.
+        cells: Use two cells to exercise shifts across a clipped path.
     """
     if device == "cpu":
         pytest.skip("Cooperative motion columns require CUDA")
     components = ("kappa_x", "kappa_y", "kappa_z")
     if order == 5:
         components += ("sigma_x", "sigma_y", "sigma_z")
-    model = sm.ModelSpec(uniform_rod("rod", 0.2)).build(
+    link = uniform_rod("rod", 0.2)
+    spec = sm.ModelSpec(link)
+    if cells == 2:
+        spec = spec.with_inertias(
+            sm.InertiaSpec("payload", link.frame(s=0.13), mass=0.035)
+        )
+    model = spec.build(
         spatial_discretization=sm.GVS.legendre(
             order=order,
+            cells=cells,
             strain_components=components,
             quadrature=sm.GaussLegendre(points=12, intervals=2),
         )
@@ -522,5 +531,13 @@ def test_motion_column_edges(device: str, order: int, solver: str) -> None:
         reference.state(dense_params, q=state.q, v=state.v),
         workspace=api.allocate_workspace(reference, _FORWARD, fused=True),
     )
-    actual = run.forward_dynamics(params, state)
+    work = api.allocate_workspace(run, _FORWARD)
+    group = work.groups[model]
+    if solver == "recursive" and cells == 2:
+        prefixes = group.factors.column_prefixes.numpy()
+        assert np.any(prefixes[:, 2] == len(components) * (order + 1))
+    if solver == "dense":
+        axis = (shape[1] + 1) // 2
+        assert group.cuda_dense_stages.num_inertia_tiles == axis * (axis + 1) // 2
+    actual = run.forward_dynamics(params, state, workspace=work)
     np.testing.assert_allclose(actual.numpy(), expected.numpy(), rtol=1e-8, atol=1e-8)
