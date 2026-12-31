@@ -31,7 +31,7 @@ def inertia_response(
     state: State,
     loads: Array,
     *,
-    retained: InitialConstraintResponse | None = None,
+    projected_inertia_cache: InitialConstraintResponse | None = None,
 ) -> tuple[Array, Status]:
     """Apply physical inverse inertia at the accepted configuration.
 
@@ -39,7 +39,7 @@ def inertia_response(
         params: Physical parameters.
         state: Current world states.
         loads: Generalized loads in rows of shape (W, num_loads, nv).
-        retained: Optional destination for physical inertia before factorization.
+        projected_inertia_cache: Stores physical inertia before factorization for reuse at this pose.
 
     Returns:
         Response columns and per-world solve diagnostics.
@@ -49,8 +49,8 @@ def inertia_response(
         state,
         generalized_input=loads,
         inertia_only=True,
-        retain_inertia=retained is not None,
+        retain_inertia=projected_inertia_cache is not None,
     )
-    if retained is not None:
-        value, retained.inertia = value
+    if projected_inertia_cache is not None:
+        value, projected_inertia_cache.inertia = value
     return value, status

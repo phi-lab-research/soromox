@@ -27,7 +27,7 @@ def project_state(
     max_iterations: int,
     tolerance: float,
     *,
-    retained: InitialConstraintResponse | None = None,
+    projected_inertia_cache: InitialConstraintResponse | None = None,
 ) -> tuple[State, Status]:
     """Use tangent Newton corrections and a final velocity projection.
 
@@ -37,7 +37,7 @@ def project_state(
         owners: Ordered declarations.
         max_iterations: Maximum position corrections per world.
         tolerance: Absolute position tolerance in each row's units.
-        retained: Optional destination for accepted inertia in a bilateral rollout.
+        projected_inertia_cache: Optional destination for accepted inertia in a bilateral rollout.
 
     Returns:
         Projected state and consistency check.
@@ -177,7 +177,7 @@ def project_state(
                 params,
                 replace_configuration_and_velocity(state, q, state.v),
                 jacobian,
-                retained=retained,
+                projected_inertia_cache=projected_inertia_cache,
             )
         dv, _, _, check, _ = _enforce(
             owners, gap, jacobian, response, _product(jacobian, state.v), 0.0

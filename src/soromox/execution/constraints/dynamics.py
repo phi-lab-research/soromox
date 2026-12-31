@@ -93,7 +93,7 @@ class ConstrainedDynamics:
         state: State,
         max_iterations: int,
         tolerance: float | None,
-        retained: InitialConstraintResponse | None = None,
+        projected_inertia_cache: InitialConstraintResponse | None = None,
     ) -> tuple[State, Status]:
         """Project one state, optionally retaining inertia for the next stage.
 
@@ -102,7 +102,7 @@ class ConstrainedDynamics:
             state: Trial state.
             max_iterations: Bound on position corrections.
             tolerance: Absolute position tolerance or the runtime default.
-            retained: Destination for the accepted physical inertia in a functional rollout.
+            projected_inertia_cache: Stores physical inertia at the projected pose for the next step.
 
         Returns:
             Projected state and per-world diagnostics.
@@ -113,7 +113,11 @@ class ConstrainedDynamics:
             max_iterations = 1
         if not owners:
             return state, self.status()
-        options = {} if retained is None else {"retained": retained}
+        options = (
+            {}
+            if projected_inertia_cache is None
+            else {"projected_inertia_cache": projected_inertia_cache}
+        )
         return self._ops.constraints.project_state(
             params, state, owners, max_iterations, tolerance, **options
         )

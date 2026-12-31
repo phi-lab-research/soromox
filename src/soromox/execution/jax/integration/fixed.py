@@ -85,14 +85,14 @@ def rollout(owner, params, state, control, count, ids, valid):
         )
         initial = InitialConstraintResponse() if retain else None
         entry, status = owner.project_trial_state(
-            params, state, status, retained=initial
+            params, state, status, projected_inertia_cache=initial
         )
         if initial is not None:
             inertia = initial.inertia
 
     def step(carry, index):
         x, diagnostics, h, physical = carry
-        retained = (
+        projected_inertia_cache = (
             InitialConstraintResponse(inertia=physical)
             if physical is not None
             else None
@@ -106,10 +106,15 @@ def rollout(owner, params, state, control, count, ids, valid):
                 lambda original, current: jnp.where(first, original, current), state, x
             )
         x, diagnostics = owner._advance(
-            params, x, control, diagnostics, projected=projected, retained=retained
+            params,
+            x,
+            control,
+            diagnostics,
+            projected=projected,
+            projected_inertia_cache=projected_inertia_cache,
         )
         h = jax.lax.cond(index >= 0, lambda: save(h, x, index), lambda: h)
-        if retained is not None:
+        if projected_inertia_cache is not None:
             # Failed rows keep their previous state and cannot commit trial inertia.
             physical = jax.tree.map(
                 lambda new, old: jnp.where(
@@ -117,7 +122,7 @@ def rollout(owner, params, state, control, count, ids, valid):
                     new,
                     old,
                 ),
-                retained.inertia,
+                projected_inertia_cache.inertia,
                 physical,
             )
         return (x, diagnostics, h, physical), None
