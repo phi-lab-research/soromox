@@ -99,18 +99,36 @@ def rollout(
         else ~valid,
         OPERATION_IDS["fixed_step"],
     )
-    slots = [-1] * (count + 1)
-    for slot, i in enumerate(ids):
-        slots[i] = slot
-    history = jax.tree.map(
-        lambda x: jnp.zeros((x.shape[0], len(ids), x.shape[1]), dtype=x.dtype), state
-    )
 
-    def save(history, x, index):
-        return jax.tree.map(lambda h, v: h.at[:, index].set(v), history, x)
+    def save(history: State, current: State, index: int | jax.Array) -> State:
+        """Write a requested state to the trajectory.
 
-    if ids[0] == 0:
-        history = save(history, state, 0)
+        Args:
+            history: Saved fields with world and sample axes.
+            current: Last accepted state in each world.
+            index: Destination on the sample axis.
+
+        Returns:
+            History with one updated sample.
+        """
+        return jax.tree.map(lambda h, v: h.at[:, index].set(v), history, current)
+
+    # The accepted endpoint already lives in the scan carry. With only
+    # that sample requested, no slot table or history belongs in the loop.
+    history = None
+    indices = None
+    if ids != (count,):
+        slots = [-1] * count
+        for slot, tick in enumerate(ids):
+            if tick:
+                slots[tick - 1] = slot
+        indices = jnp.asarray(slots)
+        history = jax.tree.map(
+            lambda x: jnp.zeros((x.shape[0], len(ids), x.shape[1]), dtype=x.dtype),
+            state,
+        )
+        if ids[0] == 0:
+            history = save(history, state, 0)
 
     entry = state
     use_implicit_layout = owner.uses_implicit_passive_forces
@@ -158,7 +176,8 @@ def rollout(
             projected=projected,
             projected_inertia_cache=projected_inertia_cache,
         )
-        h = jax.lax.cond(index >= 0, lambda: save(h, x, index), lambda: h)
+        if index is not None:
+            h = jax.lax.cond(index >= 0, lambda: save(h, x, index), lambda: h)
         if projected_inertia_cache is not None:
             # Failed rows keep their previous state and cannot commit trial inertia.
             physical = jax.tree.map(
@@ -172,13 +191,14 @@ def rollout(
             )
         return (x, diagnostics, h, physical), None
 
-    indices = jnp.asarray(slots[1:])
     schedule = (
         (jnp.arange(count) == 0, indices) if owner.runtime.has_constraints else indices
     )
     (last, status, history, _), _ = jax.lax.scan(
-        step, (entry, status, history, inertia), schedule
+        step, (entry, status, history, inertia), schedule, length=count
     )
+    if history is None:
+        history = jax.tree.map(lambda value: value[:, None, :], last)
     return Rollout(
         history.time[:, :, 0], history, Continuation(owner, last, status.code == 0)
     ), status

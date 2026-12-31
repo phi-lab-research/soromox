@@ -112,3 +112,34 @@ def test_linearly_implicit_euler(solver: str, case: str) -> None:
             check_linearly_implicit_euler(
                 "jax", "cuda:0", solver, case, np.asarray, jax.jit
             )
+
+
+def test_endpoint_history() -> None:
+    """Compare the default sample with a trajectory, including a failed world."""
+    run = rotor().prepare(backend="jax", device="cpu", num_worlds=2)
+    solver = run.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    params = run.parameters()
+    state = run.state(params)
+    control = run.control(
+        motor=run.import_arrays(np.array([[1.0], [np.nan]], dtype=np.float32))
+    )
+    result, status = solver.rollout(
+        params, state, control, duration=0.003, errors="return"
+    )
+    history, diagnostics = solver.rollout(
+        params, state, control, duration=0.003, save_dt=0.001, errors="return"
+    )
+    np.testing.assert_array_equal(result.continuation.valid, [True, False])
+    for actual, expected in zip(
+        jax.tree.leaves(status), jax.tree.leaves(diagnostics), strict=True
+    ):
+        np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(result.times, history.times[:, -1:])
+    for actual, expected, last in zip(
+        jax.tree.leaves(result.state),
+        jax.tree.leaves(history.state),
+        jax.tree.leaves(result.continuation.state),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(actual, expected[:, -1:])
+        np.testing.assert_array_equal(actual[:, 0], last)
