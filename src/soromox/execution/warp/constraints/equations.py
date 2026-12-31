@@ -164,15 +164,15 @@ def assemble_closure_rows_kernel(
 
 @wp.func
 def constraint_rate(
-    jacobian: wp.array3d[wp.float64], v: wp.array2d[Any], world: int, row: int
+    world: int, row: int, jacobian: wp.array3d[wp.float64], v: wp.array2d[Any]
 ) -> wp.float64:
     """Compute the mechanical contribution to one rate.
 
     Args:
-        jacobian: Tangent rows.
-        v: Generalized velocities.
         world: World index.
         row: Constraint index.
+        jacobian: Tangent rows.
+        v: Generalized velocities.
 
     Returns:
         Relative speed along the constraint.
@@ -203,7 +203,7 @@ def evaluate_world_rates_cpu_kernel(
     """
     world = first_world + wp.tid()
     for i in range(jacobian.shape[1]):
-        rate[world, i] = constraint_rate(jacobian, v, world, i)
+        rate[world, i] = constraint_rate(world, i, jacobian, v)
 
 
 @wp.kernel(enable_backward=False)
@@ -223,7 +223,7 @@ def evaluate_constraint_rates_kernel(
         None. Write device outputs in place.
     """
     w, i = wp.tid()
-    rate[w, i] = constraint_rate(jacobian, v, w, i)
+    rate[w, i] = constraint_rate(w, i, jacobian, v)
 
 
 @wp.kernel(enable_backward=False)
@@ -295,7 +295,7 @@ def _constraint_kinematics(
     owners: tuple,
     *,
     with_bias: bool = False,
-    batch: submit.WorldBatch | None = None,
+    world_batch: submit.WorldBatch | None = None,
 ) -> tuple[wp.array, wp.array, wp.array]:
     """Stack frame and scalar coordinate rows on the runtime device.
 
@@ -304,7 +304,7 @@ def _constraint_kinematics(
         state: Trial configuration and velocity.
         owners: Ordered declarations.
         with_bias: Request transmission acceleration for dynamics or row extraction.
-        batch: Optional CPU operations completed with the row solve.
+        world_batch: Optional ordered kernel launches for the same worlds.
 
     Returns:
         Position residuals, tangent columns and convective acceleration.
@@ -324,19 +324,23 @@ def _constraint_kinematics(
     transmissions = None
     row = 0
     frames = {}
-    finish = batch is None
+    finish = world_batch is None
     if finish:
-        batch = submit.WorldBatch(runtime)
+        world_batch = submit.WorldBatch(runtime)
     for entry in owners:
         for frame in (entry.first, entry.second) if isinstance(entry, Closure) else ():
             if frame not in frames:
                 frames[frame] = frame_response(
-                    params, state, frame, compute_bias=with_bias, batch=batch
+                    params,
+                    state,
+                    frame,
+                    compute_bias=with_bias,
+                    world_batch=world_batch,
                 )
         if isinstance(entry, Closure):
             first, left, va, ba = frames[entry.first]
             second, right, vb, bb = frames[entry.second]
-            batch.launch(
+            world_batch.launch(
                 assemble_closure_rows_kernel,
                 inputs=[
                     first,
@@ -373,7 +377,7 @@ def _constraint_kinematics(
                     acceleration_bias=acceleration_bias,
                 )[0][model]
             index = model[entry.actuator].effort.start + entry.channel
-            batch.launch(
+            world_batch.launch(
                 assemble_transmission_constraint_kernel,
                 inputs=[
                     transmissions.transmission_coordinates,
@@ -390,7 +394,7 @@ def _constraint_kinematics(
             )
         else:
             column = model[entry.coordinate]
-            batch.launch(
+            world_batch.launch(
                 assemble_coordinate_constraint_kernel,
                 inputs=[
                     state.q,
@@ -405,7 +409,7 @@ def _constraint_kinematics(
             )
         row += width(entry)
     if finish:
-        batch.finish()
+        world_batch.finish()
     return gap, jacobian, bias
 
 
@@ -414,7 +418,7 @@ def evaluate_equations(
     state: State,
     owners: tuple,
     *,
-    batch: submit.WorldBatch | None = None,
+    world_batch: submit.WorldBatch | None = None,
 ) -> EquationBlock:
     """Evaluate the equations using the spatial acceleration of each frame.
 
@@ -422,17 +426,19 @@ def evaluate_equations(
         params: Physical fields.
         state: Current state.
         owners: Ordered declarations.
-        batch: Optional CPU operations completed with the row solve.
+        world_batch: Optional ordered kernel launches for the same worlds.
 
     Returns:
         All physical equations in declaration order.
     """
     gap, jacobian, bias = _constraint_kinematics(
-        params, state, owners, with_bias=True, batch=batch
+        params, state, owners, with_bias=True, world_batch=world_batch
     )
     rate = wp.empty_like(gap)
-    if gap.size and batch is not None:
-        batch.launch(evaluate_world_rates_cpu_kernel, inputs=[jacobian, state.v, rate])
+    if gap.size and world_batch is not None:
+        world_batch.launch(
+            evaluate_world_rates_cpu_kernel, inputs=[jacobian, state.v, rate]
+        )
     elif gap.size:
         submit.launch(
             evaluate_constraint_rates_kernel,

@@ -287,7 +287,7 @@ def _solve_rows(
     out: wp.array | None = None,
     speed: wp.array | None = None,
     position_tolerance: float | None = None,
-    batch: submit.WorldBatch | None = None,
+    world_batch: submit.WorldBatch | None = None,
 ) -> tuple[wp.array, wp.array, wp.array, wp.array, wp.array, wp.array]:
     """Solve a batched response problem and record inconsistent rows.
 
@@ -304,7 +304,7 @@ def _solve_rows(
         out: Optional caller storage.
         speed: Relative speeds at the current configuration.
         position_tolerance: Override the final position check only.
-        batch: Pending factorization and response operations for the same rows.
+        world_batch: Pending factorization and response operations for the same rows.
 
     Returns:
         Corrections, multipliers, forces, ranks, dependent counts and status codes.
@@ -343,9 +343,9 @@ def _solve_rows(
         codes,
         out,
     ]
-    if batch is not None:
-        batch.launch(solve_constraint_rows_kernel, inputs=inputs)
-        batch.finish()
+    if world_batch is not None:
+        world_batch.launch(solve_constraint_rows_kernel, inputs=inputs)
+        world_batch.finish()
     else:
         submit.launch_worlds(
             runtime, solve_constraint_rows_kernel, worlds, inputs=inputs, block_dim=32
@@ -381,7 +381,7 @@ def _response(
     *,
     unilateral_gaps: wp.array | None = None,
     inertia_only: bool = False,
-    batch: submit.WorldBatch | None = None,
+    world_batch: submit.WorldBatch | None = None,
     **options: Any,
 ) -> tuple[wp.array | None, wp.array, WarpStatus]:
     """Apply the selected inertia inverse to all transposed rows.
@@ -392,7 +392,7 @@ def _response(
         jacobian: Constraint Jacobian.
         unilateral_gaps: Signed gaps for a purely unilateral instantaneous solve.
         inertia_only: Factor physical inertia for velocity projection or impulses.
-        batch: Optional CPU batch completed by the constraint row solve.
+        world_batch: Optional ordered kernel launches for the same worlds.
         **options: Optional load, implicit method and solve storage.
 
     Returns:
@@ -423,13 +423,13 @@ def _response(
             None. Write the inverse inertia products into response.
         """
         if inertia_only:
-            factor_inertia(group, params, state, status, batch)
+            factor_inertia(group, params, state, status, world_batch)
         factors = EffectiveInertiaFactors.from_workspace(group, copy=False)
         factors.solve_generalized_loads(
             jacobian,
             response,
             max_concurrent_loads=runtime.max_concurrent_loads,
-            batch=batch,
+            world_batch=world_batch,
         )
 
     if unilateral_gaps is None:

@@ -11,22 +11,24 @@ from jax import Array
 solve_policy = ContextVar("solve_policy", default="autodiff")
 
 
-def _substitute_columns(factor: Array, rhs: Array, solve_extra: Array | None) -> Array:
+def _substitute_columns(
+    factor: Array, rhs: Array, solve_additional_loads: Array | None
+) -> Array:
     """Apply a Cholesky factor, optionally skipping secondary columns.
 
     Args:
         factor: Lower Cholesky triangle.
         rhs: Net force followed by optional independent load columns.
-        solve_extra: Optional scalar predicate for additional load columns.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
 
     Returns:
         Solutions in input order with zeros for skipped columns.
     """
-    if solve_extra is None:
+    if solve_additional_loads is None:
         return jax.scipy.linalg.cho_solve((factor, True), rhs)
     primary = jax.scipy.linalg.cho_solve((factor, True), rhs[:, :1])
     secondary = jax.lax.cond(
-        solve_extra,
+        solve_additional_loads,
         lambda: jax.scipy.linalg.cho_solve((factor, True), rhs[:, 1:]),
         lambda: jnp.zeros_like(rhs[:, 1:]),
     )
@@ -34,14 +36,14 @@ def _substitute_columns(factor: Array, rhs: Array, solve_extra: Array | None) ->
 
 
 def cholesky_solve(
-    matrix: Array, rhs: Array, solve_extra: Array | None = None
+    matrix: Array, rhs: Array, solve_additional_loads: Array | None = None
 ) -> tuple[Array, Array]:
     """Solve a symmetric positive definite system in one world.
 
     Args:
         matrix: Square coefficient matrix of shape ``(n, n)``.
         rhs: One load of shape ``(n,)`` or columns of shape ``(n, k)``.
-        solve_extra: Optional scalar predicate for additional load columns.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
 
     Returns:
         Solution and a scalar failure flag. A failed factorization substitutes
@@ -50,24 +52,24 @@ def cholesky_solve(
     factor = jnp.linalg.cholesky(matrix)
     singular = ~jnp.isfinite(factor).all()
     safe = jnp.where(singular, jnp.eye(matrix.shape[0], dtype=rhs.dtype), factor)
-    return _substitute_columns(safe, rhs, solve_extra), singular
+    return _substitute_columns(safe, rhs, solve_additional_loads), singular
 
 
 @jax.custom_jvp
 def implicit_solve(
-    matrix: Array, rhs: Array, solve_extra: Array | None = None
+    matrix: Array, rhs: Array, solve_additional_loads: Array | None = None
 ) -> Array:
     """Solve a positive definite system with a matrix action derivative.
 
     Args:
         matrix: Positive definite inertia of shape (nv, nv) in velocity order.
         rhs: One force or multiple force columns in velocity order.
-        solve_extra: Optional scalar predicate for additional load columns.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
 
     Returns:
         Accelerations with the same shape as the loads.
     """
-    return cholesky_solve(matrix, rhs, solve_extra)[0]
+    return cholesky_solve(matrix, rhs, solve_additional_loads)[0]
 
 
 @implicit_solve.defjvp
@@ -84,11 +86,11 @@ def _solve_jvp(
     Returns:
         Acceleration a and its variation computed by solving M da = dr - dM a.
     """
-    matrix, rhs, solve_extra = primals
+    matrix, rhs, solve_additional_loads = primals
     dm, dr, _ = tangents
     factor = jnp.linalg.cholesky(matrix)
-    a = _substitute_columns(factor, rhs, solve_extra)
-    return a, _substitute_columns(factor, dr - dm @ a, solve_extra)
+    a = _substitute_columns(factor, rhs, solve_additional_loads)
+    return a, _substitute_columns(factor, dr - dm @ a, solve_additional_loads)
 
 
 def factor_block(matrix: Array) -> Array:
@@ -143,7 +145,7 @@ def solve_with_factors(
     transport: Array,
     loads: _Loads,
     extra_loads: Array | None = None,
-    solve_extra: Array | None = None,
+    solve_additional_loads: Array | None = None,
 ) -> Array:
     """Keep the fused primal and apply its factors to residual variations.
 
@@ -155,7 +157,7 @@ def solve_with_factors(
         transport: Motion maps from parent blocks to child boundaries.
         loads: Local efforts including the spatial boundary loads.
         extra_loads: Additional generalized loads in rows, without bias forces.
-        solve_extra: Optional scalar predicate for additional load columns.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
 
     Returns:
         Generalized acceleration. The mixed rule reuses the same factors
@@ -199,7 +201,7 @@ def solve_with_factors(
         return jnp.concatenate((value[:, None], responses), axis=1), factors
 
     if solve_policy.get() != "mixed":
-        return forward(blocks, transport, loads, extra_loads, solve_extra)[0]
+        return forward(blocks, transport, loads, extra_loads, solve_additional_loads)[0]
 
     @jax.custom_jvp
     def implicit(
@@ -291,7 +293,7 @@ def solve_with_factors(
             )
         return value, tangent
 
-    return implicit(blocks, transport, loads, extra_loads, solve_extra)
+    return implicit(blocks, transport, loads, extra_loads, solve_additional_loads)
 
 
 def small_matrix_product(left: Array, right: Array) -> Array:

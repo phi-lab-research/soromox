@@ -155,11 +155,15 @@ def _response(
 
     # Only substitution depends on separation. Keep assembly and elimination
     # outside the conditional, including under differentiation.
-    solve_extra = None
+    solve_additional_loads = None
     if unilateral_gaps is not None and guard_response(state, jacobian):
-        solve_extra = ~separated(unilateral_gaps)
+        solve_additional_loads = ~separated(unilateral_gaps)
     loads = jnp.concatenate((load[:, None], jacobian), axis=1)
     values, status = query.evaluate(
-        params, state, generalized_input=loads, solve_extra=solve_extra, **options
+        params,
+        state,
+        generalized_input=loads,
+        solve_additional_loads=solve_additional_loads,
+        **options,
     )
     return values[:, :, 0], values[:, :, 1:], status

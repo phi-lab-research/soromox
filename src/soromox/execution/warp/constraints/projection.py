@@ -95,7 +95,7 @@ def _project_rows(
     tolerance: float,
     *,
     position: bool,
-    batch: submit.WorldBatch | None = None,
+    world_batch: submit.WorldBatch | None = None,
 ) -> wp.array:
     """Apply a position or velocity correction to each independent system.
 
@@ -110,7 +110,7 @@ def _project_rows(
         status: Per-world projection diagnostics.
         tolerance: Maximum absolute position violation.
         position: Solve for a configuration correction instead of velocity.
-        batch: Pending operations on the same CPU world partition.
+        world_batch: Pending operations on the same worlds.
 
     Returns:
         Position increments or projected velocities in the original world layout.
@@ -131,7 +131,7 @@ def _project_rows(
         1 if position else 2,
         0.0,
         position_tolerance=tolerance,
-        batch=batch,
+        world_batch=world_batch,
     )
     if not position:
         if blocks is not None:
@@ -228,11 +228,11 @@ def project_state(
         )
     submit.repeat_while(running, correct + evaluate, max_iterations)
     response = jacobian
-    batch = None
+    world_batch = None
     if state.v.shape[1] > 1:
         # A conditional response or packed row layout has a different work domain.
         if bilateral and blocks is None and runtime._cpu_pool is not None:
-            batch = submit.WorldBatch(runtime)
+            world_batch = submit.WorldBatch(runtime)
         _, response, status = _response(
             params,
             state,
@@ -240,7 +240,7 @@ def project_state(
             status=status,
             unilateral_gaps=gap if bilateral == 0 else None,
             inertia_only=True,
-            batch=batch,
+            world_batch=world_batch,
         )
     velocity = _project_rows(
         runtime,
@@ -253,6 +253,6 @@ def project_state(
         status,
         tolerance,
         position=False,
-        batch=batch,
+        world_batch=world_batch,
     )
     return replace_configuration_and_velocity(state, state.q, velocity), status

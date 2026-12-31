@@ -249,7 +249,7 @@ class EffectiveInertiaFactors:
         solutions: wp.array,
         *,
         max_concurrent_loads: int | None = None,
-        batch: submit.WorldBatch | None = None,
+        world_batch: submit.WorldBatch | None = None,
     ) -> None:
         """Solve independent generalized loads with the same effective inertia.
 
@@ -258,7 +258,7 @@ class EffectiveInertiaFactors:
             solutions: Independent double precision destination of shape (W, K, nv).
             max_concurrent_loads: Limit on simultaneous loads per world. Defaults
                 to one on CPU and all loads on CUDA.
-            batch: Optional CPU partition for consecutive world operations.
+            world_batch: Optional ordered kernel launches for the same worlds.
 
         Returns:
             None. Write the accelerations to the supplied destination.
@@ -276,7 +276,7 @@ class EffectiveInertiaFactors:
         num_loads = generalized_loads.shape[1]
         if not num_loads or not self.num_dofs:
             return
-        if num_loads == 1 and batch is None:
+        if num_loads == 1 and world_batch is None:
             self.solve_generalized_load(
                 generalized_loads.reshape((generalized_loads.shape[0], self.num_dofs)),
                 solutions.reshape((self.num_worlds, self.num_dofs)),
@@ -285,7 +285,7 @@ class EffectiveInertiaFactors:
         num_slots = min(
             num_loads, max_concurrent_loads or (1 if device.is_cpu else num_loads)
         )
-        if batch is not None:
+        if world_batch is not None:
             num_slots = 1
         boundary_vectors = projected_efforts = None
         if self.recursive_factors is not None:
@@ -311,8 +311,10 @@ class EffectiveInertiaFactors:
             projected_efforts,
         ]
         outputs = [solutions.transpose((1, 0, 2))]
-        if batch is not None:
-            batch.launch(solve_generalized_loads_kernel, inputs=inputs, outputs=outputs)
+        if world_batch is not None:
+            world_batch.launch(
+                solve_generalized_loads_kernel, inputs=inputs, outputs=outputs
+            )
             return
         submit.launch(
             solve_generalized_loads_kernel,

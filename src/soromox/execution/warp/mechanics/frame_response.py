@@ -15,14 +15,14 @@ from .workspace import _allocate_workspace
 @wp.kernel(enable_backward=False)
 def _frame_response_kernel(
     first_world: int,
-    compute_bias: bool,
     motion: MotionWorkspace,
     packed: wp.array2d[wp.float64],
     offset: int,
     indices: wp.array[int],
     configuration: wp.array2d[wp.float64],
+    compute_bias: bool,
     pose: wp.array3d[wp.float64],
-    jac: wp.array3d[wp.float64],
+    jacobian: wp.array3d[wp.float64],
     velocity: wp.array2d[wp.float64],
     bias: wp.array2d[wp.float64],
 ) -> None:
@@ -30,14 +30,14 @@ def _frame_response_kernel(
 
     Args:
         first_world: Start of the assigned range.
-        compute_bias: Include velocity and convective acceleration.
         motion: Traversal and private motion storage.
         packed: Physical fields and state.
         offset: Start of the velocity aligned configuration.
         indices: Full velocity columns for a compact traversal.
         configuration: Last valid projected coordinates within this rollout.
+        compute_bias: Include velocity and convective acceleration.
         pose: Rotation and translation rows.
-        jac: Angular and point velocity columns.
+        jacobian: Angular and point velocity columns.
         velocity: Angular and origin velocity.
         bias: Angular and origin acceleration at zero generalized acceleration.
 
@@ -82,10 +82,10 @@ def _frame_response_kernel(
     for j in range(count):
         column = point_column(motion.motion_columns[w, node, j], frame.position)
         index = j
-        if count < jac.shape[2]:
+        if count < jacobian.shape[2]:
             index = indices[j]
         for i in range(6):
-            jac[w, i, index] = column[i]
+            jacobian[w, i, index] = column[i]
 
 
 def frame_response(
@@ -95,7 +95,7 @@ def frame_response(
     model: Model | None = None,
     *,
     compute_bias: bool = True,
-    batch: submit.WorldBatch | None = None,
+    world_batch: submit.WorldBatch | None = None,
 ) -> tuple[wp.array, wp.array, wp.array, wp.array]:
     """Reuse a stream-local frame layout for all quantities at an attachment.
 
@@ -105,7 +105,7 @@ def frame_response(
         frame: One material point per world.
         model: Owner of the frame in a heterogeneous batch.
         compute_bias: Propagate motion for acceleration equations.
-        batch: Optional homogeneous CPU batch shared with row assembly.
+        world_batch: Optional ordered kernel launches for the same worlds.
 
     Returns:
         Pose rows, full Jacobian, velocity and convective acceleration in world axes.
@@ -168,16 +168,16 @@ def frame_response(
             )
         configuration = configurations[key]
     inputs = [
-        compute_bias,
         group.motion_workspace,
         group.packed_params,
         group.config_start + model.num_generalized_coordinates - dofs,
         group.dof_indices,
         configuration,
+        compute_bias,
     ]
     outputs = [pose, columns, velocity, bias]
-    if batch is not None:
-        batch.launch(
+    if world_batch is not None:
+        world_batch.launch(
             _frame_response_kernel, inputs=inputs, outputs=outputs, block_dim=32
         )
     else:

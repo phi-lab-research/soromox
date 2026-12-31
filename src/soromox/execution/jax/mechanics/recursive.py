@@ -36,7 +36,7 @@ def eval_recursive_dynamics(
     name: str,
     generalized_input: Array,
     reference_abscissas: Array,
-    solve_extra: Array | None = None,
+    solve_additional_loads: Array | None = None,
     dt: float = 0.0,
     impedance_decomposition: CoordinateImpedanceDecomposition | None = None,
 ) -> tuple[Array, Array]:
@@ -51,7 +51,7 @@ def eval_recursive_dynamics(
         name: Mechanical query to evaluate.
         generalized_input: Prescribed acceleration or effort with optional extra load rows.
         reference_abscissas: Reference endpoints in meters or link fractions.
-        solve_extra: Optional scalar predicate for additional load columns.
+        solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
         dt: Implicit passive interval in seconds, or zero.
         impedance_decomposition: Nonlocal impedance directions or None for independent blocks.
 
@@ -392,7 +392,7 @@ def eval_recursive_dynamics(
             impedance_factor,
             projected_load,
             extra_loads,
-            solve_extra,
+            solve_additional_loads,
         )
     elif forward:
         value = solve_with_factors(
@@ -403,7 +403,7 @@ def eval_recursive_dynamics(
             transport,
             loads,
             extra_loads,
-            solve_extra,
+            solve_additional_loads,
         )
     else:
         value = effort_residual(blocks, transport, loads, generalized_input)

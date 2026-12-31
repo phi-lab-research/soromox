@@ -160,7 +160,7 @@ def eval_increment(
     compute_columns: bool,
     compute_bias_acceleration: bool,
     independent: bool,
-    reuse_geometry: bool = False,
+    reuse_poses_and_columns: bool = False,
 ) -> bool:
     """Evaluate one motion increment in its parent frame or in world axes.
 
@@ -175,7 +175,7 @@ def eval_increment(
         compute_columns: Evaluate the spatial Jacobian.
         compute_bias_acceleration: Propagate velocity and convective acceleration.
         independent: Write only local contributions without reading parent columns.
-        reuse_geometry: Retain the poses and motion columns at the same configuration.
+        reuse_poses_and_columns: Retain the poses and motion columns at the same configuration.
 
     Returns:
         Whether the supplied motion was valid.
@@ -272,13 +272,13 @@ def eval_increment(
                 packed_params, local_world_id, int(steps[node, traversal.FIELD]), kind
             )
             xi = screw * packed_params[local_world_id, offset + start]
-        if not reuse_geometry:
+        if not reuse_poses_and_columns:
             if is_planar:
                 transform = se2.exp(wp.vec3d(xi[2], xi[3], xi[4]))
             else:
                 transform = se3.exp(xi)
     current = Motion()
-    if reuse_geometry:
+    if reuse_poses_and_columns:
         current = motion_workspace.poses[local_world_id, node]
     else:
         current.position = base.position + base.rotation * wp.vec3d(
@@ -300,7 +300,7 @@ def eval_increment(
             )
         lo = int(0)
         hi = num_dofs
-        if motion_workspace.recursive or independent or reuse_geometry:
+        if motion_workspace.recursive or independent or reuse_poses_and_columns:
             lo = start
             hi = stop
         shift_col = int(0)
@@ -344,7 +344,7 @@ def eval_increment(
                         left_rate += left * speed
                         if not is_constant_strain:
                             right_rate += right * speed
-                    if reuse_geometry:
+                    if reuse_poses_and_columns:
                         continue
                     delta_xi = left * samples.length
                     if not is_constant_strain:
@@ -358,7 +358,7 @@ def eval_increment(
                             xi, delta_xi, spatial_coefficients
                         )
                 col = col + transport(base, local)
-            if not reuse_geometry:
+            if not reuse_poses_and_columns:
                 motion_workspace.motion_columns[local_world_id, node, j - shift_col] = (
                     col
                 )
@@ -413,7 +413,7 @@ def eval_frame_motion(
     num_dofs: int,
     compute_columns: bool,
     compute_bias_acceleration: bool,
-    reuse_geometry: bool = False,
+    reuse_poses_and_columns: bool = False,
 ) -> bool:
     """Propagate poses and velocity columns through the shared path.
 
@@ -425,7 +425,7 @@ def eval_frame_motion(
         num_dofs: Generalized velocity width.
         compute_columns: Evaluate the spatial Jacobian.
         compute_bias_acceleration: Propagate velocity and convective acceleration.
-        reuse_geometry: Recompute rates with retained poses and columns.
+        reuse_poses_and_columns: Recompute rates with retained poses and columns.
 
     Returns:
         Whether all increments were valid.
@@ -453,7 +453,7 @@ def eval_frame_motion(
             compute_columns,
             compute_bias_acceleration,
             False,
-            reuse_geometry,
+            reuse_poses_and_columns,
         )
         if not ok:
             valid = False

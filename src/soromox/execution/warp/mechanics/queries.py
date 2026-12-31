@@ -390,7 +390,7 @@ def factor_inertia(
     params: Parameters,
     state: State,
     status: WarpStatus,
-    batch: submit.WorldBatch | None = None,
+    world_batch: submit.WorldBatch | None = None,
 ) -> None:
     """Factor a homogeneous group's physical inertia for projection or impulses.
 
@@ -399,7 +399,7 @@ def factor_inertia(
         params: Current physical inputs.
         state: Configuration at which to evaluate the inertia.
         status: Sticky per-world diagnostics in local order.
-        batch: Optional shared CPU partition for factorization and row solves.
+        world_batch: Optional ordered kernel launches for the same worlds.
 
     Returns:
         None. Leave the physical factors in the shared mechanics buffers.
@@ -407,11 +407,13 @@ def factor_inertia(
     group = group.physical_inertia
     launch_pack_operands(group, params, state, None)
     operation = OPERATION_IDS["forward_dynamics"]
-    _launch_packed(group, operation, None, state.runtime, batch)
-    if batch is None:
+    _launch_packed(group, operation, None, state.runtime, world_batch)
+    if world_batch is None:
         status.record(group.status_codes, operation)
     else:
-        batch.after_join.append(partial(status.record, group.status_codes, operation))
+        world_batch.after_join.append(
+            partial(status.record, group.status_codes, operation)
+        )
 
 
 def _launch_packed(
@@ -419,7 +421,7 @@ def _launch_packed(
     operation_id: int,
     output: Any,
     runtime: ModelRuntime,
-    batch: submit.WorldBatch | None = None,
+    world_batch: submit.WorldBatch | None = None,
 ) -> None:
     """Evaluate the selected operation using packed parameters and state.
 
@@ -428,7 +430,7 @@ def _launch_packed(
         operation_id: Stable ID for this mechanical operation.
         output: Validated destination array or dynamics terms.
         runtime: Owner of the CPU worker pool.
-        batch: Optional partition shared with the physical response.
+        world_batch: Optional partition shared with the physical response.
 
     Returns:
         None. Write directly to the destination or convert the assembly scratch.
@@ -502,8 +504,8 @@ def _launch_packed(
             if device.is_cpu and group.impedance_workspace is not None:
                 kernel = forward_dynamics_with_impedance_cpu_kernel
                 inputs.append(group.impedance_workspace)
-        if batch is not None:
-            batch.launch(
+        if world_batch is not None:
+            world_batch.launch(
                 kernel, inputs=inputs, outputs=[group.result, group.status_codes]
             )
         else:
