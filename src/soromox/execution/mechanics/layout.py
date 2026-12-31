@@ -140,6 +140,9 @@ class DynamicsLayout:
         Args:
             num_dofs: Number of independent generalized velocities.
 
+        Returns:
+            None. Numerical pivot checks still run during factorization.
+
         Raises:
             ValueError: If the mass matrix must be singular for every world.
         """

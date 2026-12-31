@@ -30,7 +30,11 @@ class EliminationConfig:
 
     @property
     def groups(self) -> int:
-        """Return the number of independent worlds per thread block."""
+        """Count the cooperative groups in one CUDA block.
+
+        Returns:
+            Number of independent worlds per thread block.
+        """
         return self.block_dim // self.threads_per_group
 
     def launch_width(self, num_worlds: int) -> int:
