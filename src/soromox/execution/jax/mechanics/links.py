@@ -20,6 +20,7 @@ def eval_link_motion(
     reference_abscissas: Array,
     *,
     directions: Array | None = None,
+    metric_intervals: tuple[np.ndarray, Array] | None = None,
 ) -> tuple[tuple[Array, ...], tuple[Array, ...], Array]:
     """Clip the last interval to each requested reference coordinate.
 
@@ -30,6 +31,7 @@ def eval_link_motion(
         q: Configuration.
         reference_abscissas: Endpoints in meters or link fractions.
         directions: Optional compressed velocity columns in coordinate order.
+        metric_intervals: Sample rows and their lower bounds after length normalization.
 
     Returns:
         Increments and optional direction columns per strain group, and
@@ -47,6 +49,9 @@ def eval_link_motion(
     )
     valid = jnp.all((length > 0) & (end >= 0) & (end <= 1))
     lo = steps[:, traversal.LOWER]
+    if metric_intervals is not None:
+        rows, lower = metric_intervals
+        lo = lo.at[rows].set(lower)
     span = jnp.clip(end, lo, steps[:, traversal.UPPER]) - lo
     reference = packed_params[field[:, None] + 1 + jnp.arange(6)]
     planar_indices = np.flatnonzero(motion_traversal.steps[:, traversal.IS_PLANAR])

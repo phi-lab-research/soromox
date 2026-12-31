@@ -50,14 +50,16 @@ def eval_relative_motion(
         Parent relative poses in traversal order and a scalar validity flag.
     """
     steps = jnp.asarray(motion_traversal.steps, dtype=q.dtype)
-    if metric_intervals is not None:
-        rows, lower = metric_intervals
-        steps = steps.at[rows, traversal.LOWER].set(lower)
     fixed = steps[:, traversal.POSE : traversal.COEFFICIENT_START].reshape(-1, 4, 4)
     uses_quaternion_base = q.shape[0] != len(motion_traversal.strain_basis.components)
     values = q[1:] if uses_quaternion_base else q
     links, _, valid = eval_link_motion(
-        motion_traversal, steps, packed_params, values, reference_abscissas
+        motion_traversal,
+        steps,
+        packed_params,
+        values,
+        reference_abscissas,
+        metric_intervals=metric_intervals,
     )
     groups = motion_traversal.motion_groups
     # Keep the local exponentials compact through differentiation. Only
@@ -361,7 +363,7 @@ def eval_frame_motion(
         length = packed_params[int(rows[first, traversal.FIELD])]
         boundaries = jnp.asarray(rows[first : last + 1, traversal.UPPER], dtype=q.dtype)
         fraction = reference_abscissas[samples] / length
-        interval = jnp.searchsorted(boundaries, fraction)
+        interval = jnp.searchsorted(boundaries, fraction, method="scan_unrolled")
         lower = jnp.concatenate((jnp.zeros(1, dtype=q.dtype), boundaries))[interval]
         # Repeated targets refer to the same sample, including its derivative.
         unique, indices = np.unique(samples, return_index=True)
