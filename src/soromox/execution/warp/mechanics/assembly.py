@@ -130,6 +130,8 @@ def initialize_armature_and_passive_terms(
         )
         if wp.abs(wp.length(direction) - wp.float64(1.0)) >= wp.float64(1e-5):
             valid = False
+        if dynamics_workspace.force_only:
+            continue
         slot = index * num_dofs + index
         if dynamics_workspace.recursive:
             slot = num_dofs + index
@@ -152,7 +154,7 @@ def initialize_armature_and_passive_terms(
             dynamics_workspace.terms[world, slot] += h * (damping + h * stiffness)
         dynamics_workspace.terms[world, passive + index] = effort
 
-    if dynamics_workspace.inertia_only:
+    if dynamics_workspace.inertia_only or dynamics_workspace.force_only:
         return valid
     # Visit only the nonzero pairs. Each row contributes its preload once.
     previous_row = int(-1)
@@ -228,6 +230,8 @@ def eval_mass_site(
         )
         if cached:
             dynamics_workspace.sections[site, world] = section
+            if dynamics_workspace.dt == wp.float64(0.0):
+                dynamics_workspace.section_ready[site, world] = 1
     out = section.mass_properties
     ds = section.weight
     if ds == wp.float64(0.0):
@@ -236,6 +240,7 @@ def eval_mass_site(
     linear_modulus = section.linear_modulus
     if (
         dynamics_workspace.inertia_only
+        or dynamics_workspace.force_only
         or dynamics_workspace.rigid_group_sizes[site] != 0
     ):
         return out, Vec6d(), wp.float64(0.0)
@@ -441,6 +446,8 @@ def point_dynamics(
     motion = load_motion(motion_workspace, world, node)
     position = motion.position + motion.rotation * body.com
     tensor = wp.mat33d()
+    if dynamics_workspace.gravity_only:
+        return position, tensor, wp.vec3d(), wp.vec3d()
     if dynamics_workspace.supports_planar_inertia:
         tensor[2, 2] = body.inertia_com[2, 2]
     else:

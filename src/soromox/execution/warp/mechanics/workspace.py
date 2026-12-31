@@ -41,10 +41,12 @@ from .coordinate_impedance import (
     allocate_impedance_workspace,
 )
 from .cuda.workspace import (
+    CudaAssemblyBatch,
     CudaDenseStages,
     CudaRecursiveStages,
     allocate_cuda_dense_stages,
     allocate_cuda_tree_stages,
+    bind_cuda_assembly,
     use_cuda_projection,
 )
 from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
@@ -276,6 +278,7 @@ class Workspace:
         target: Frame or per-model frame mapping.
         groups: Native buffers by model.
         status_codes: Scratch codes in global order.
+        _assembly: Shared CUDA ranges for compatible groups.
         _step: Owner of implicit scratch, absent for ordinary queries.
     """
 
@@ -284,6 +287,7 @@ class Workspace:
     target: Any
     groups: dict[sm.Model, _MechanicsBuffers | _StrainBuffers]
     status_codes: wp.array
+    _assembly: CudaAssemblyBatch | None = field(default=None, repr=False, compare=False)
     _step: ReferenceType[FixedStepIntegrator] | None = field(
         default=None, repr=False, compare=False
     )
@@ -635,6 +639,7 @@ def _allocate_workspace(
         recursive = name in EFFORT_QUERIES or recursive_forward
         factors = None
         cuda_recursive_stages = None
+        cuda_dense_stages = None
         project_sites = False
         width = num_dofs
         impedance_decomposition = (
@@ -715,6 +720,31 @@ def _allocate_workspace(
                     device=device,
                 )
             terms_width = num_dofs * num_dofs + 3 * num_dofs
+            if (
+                device.is_cuda
+                and name
+                in (
+                    "forward_dynamics",
+                    "dynamics_terms",
+                    "inertia_matrix",
+                    "coriolis_force",
+                    "gravity_force",
+                )
+                and not recursive
+                and not fused
+                and isinstance(description, offsets.DynamicsLayout)
+                and use_cuda_projection(num_dofs, motion_traversal)
+            ):
+                cuda_dense_stages = allocate_cuda_dense_stages(
+                    num_worlds, num_dofs, description.mass_traversal, device, name
+                )
+                dynamics_workspace.inertia_only = name == "inertia_matrix"
+                dynamics_workspace.force_only = name in (
+                    "gravity_force",
+                    "coriolis_force",
+                )
+                dynamics_workspace.gravity_only = name == "gravity_force"
+                terms_width = cuda_dense_stages.term_count
             if recursive_forward:
                 terms_width = 2 * num_dofs
                 project_sites = device.is_cuda and use_cuda_projection(
@@ -802,18 +832,6 @@ def _allocate_workspace(
         direct = (
             name in DERIVED_MATRICES or name in FORCE_COMPONENTS or name in ENERGIES
         )
-        cuda_dense_stages = None
-        if (
-            device.is_cuda
-            and name == "forward_dynamics"
-            and not recursive
-            and not fused
-            and isinstance(description, offsets.DynamicsLayout)
-            and use_cuda_projection(num_dofs, motion_traversal)
-        ):
-            cuda_dense_stages = allocate_cuda_dense_stages(
-                num_worlds, num_dofs, description.mass_traversal, device
-            )
         if (
             project_sites or cuda_dense_stages is not None
         ) and description.site_layout.rigid_site_ranges:
@@ -918,6 +936,17 @@ def _allocate_workspace(
         dict(target) if isinstance(target, dict) else target,
         {m: groups[m] for m in runtime.groups if m in groups},
         wp.empty(runtime.num_worlds, dtype=wp.int32, device=device),
+        bind_cuda_assembly(
+            [
+                groups[m]
+                for m in runtime.groups
+                if m in groups
+                and isinstance(groups[m], _MechanicsBuffers)
+                and groups[m].cuda_dense_stages is not None
+            ]
+        )
+        if device.is_cuda
+        else None,
         ref(implicit_integrator) if implicit_integrator is not None else None,
     )
 

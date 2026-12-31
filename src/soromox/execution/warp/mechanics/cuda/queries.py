@@ -5,6 +5,7 @@ import warp as wp
 from ...scheduling import commands as submit
 from .. import kernels
 from ..kernels.cuda import recursive as tree_kernels
+from ..kernels.cuda.assembly import export_terms_cuda_kernel
 from ..workspace import _MechanicsBuffers
 
 
@@ -69,7 +70,8 @@ def launch_cuda_dense_motion(
         configuration_offset,
         num_dofs,
         dense_stages.valid,
-        compute_bias=not dynamics_workspace.inertia_only,
+        compute_bias=not dynamics_workspace.inertia_only
+        and not dynamics_workspace.gravity_only,
     )
     submit.launch(
         kernels.compose_motion_cuda_kernel,
@@ -88,14 +90,21 @@ def launch_cuda_dense_motion(
 
 
 def launch_cuda_dense_dynamics(
-    group: _MechanicsBuffers, configuration_offset: int, num_dofs: int
+    group: _MechanicsBuffers,
+    configuration_offset: int,
+    num_dofs: int,
+    *,
+    assembled: bool = False,
+    solve: bool = True,
 ) -> None:
-    """Assemble and factor dense inertia from composed CUDA motion.
+    """Finish the requested dense dynamics operation after motion composition.
 
     Args:
         group: Bound descriptors, operands, stage storage and destinations.
         configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
+        assembled: Projection and reduction already ran across layouts.
+        solve: Factor the matrix for forward dynamics or a response load.
 
     Returns:
         None. Enqueue a fixed number of commands independent of refinement.
@@ -107,25 +116,43 @@ def launch_cuda_dense_dynamics(
     num_worlds = len(group.layout.world_ids)
     operands = [group.packed_params, configuration_offset, num_dofs]
     motion = [*operands, group.motion_workspace]
-    submit.launch(
-        kernels.project_sites_cuda_kernel,
-        dim=(dense_stages.sites.loads.shape[0], num_worlds),
-        inputs=[*motion, dynamics_workspace, dense_stages.sites],
-        device=device,
-        block_dim=32,
-    )
-    submit.launch(
-        kernels.assemble_terms_cuda_kernel,
-        dim=(
-            num_dofs**2
-            if dynamics_workspace.inertia_only
-            else dynamics_workspace.terms.shape[1],
-            num_worlds,
-        ),
-        inputs=[num_dofs, dense_stages.sites, dynamics_workspace],
-        device=device,
-        block_dim=32,
-    )
+    if not assembled:
+        submit.launch(
+            kernels.project_sites_cuda_kernel,
+            dim=(dense_stages.sites.loads.shape[0], num_worlds),
+            inputs=[*motion, dynamics_workspace, dense_stages.sites],
+            device=device,
+            block_dim=32,
+        )
+        submit.launch(
+            kernels.assemble_terms_cuda_kernel,
+            dim=(
+                num_dofs**2
+                if dynamics_workspace.inertia_only
+                else dense_stages.term_count,
+                num_worlds,
+            ),
+            inputs=[
+                num_dofs,
+                dense_stages.sites,
+                dynamics_workspace,
+            ],
+            device=device,
+            block_dim=32,
+        )
+    if not solve:
+        submit.launch(
+            export_terms_cuda_kernel,
+            dim=num_worlds,
+            inputs=[
+                dynamics_workspace.terms,
+                dense_stages.sites.loads,
+            ],
+            outputs=[group.result, group.status_codes],
+            device=device,
+            block_dim=32,
+        )
+        return
     submit.launch(
         kernels.solve_forward_dynamics_cuda_kernel,
         dim=num_worlds,

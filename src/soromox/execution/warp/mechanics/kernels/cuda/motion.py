@@ -205,7 +205,11 @@ def compose_motion_cuda_kernel(
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         base = load_motion(motion_workspace, world, parent)
         compose_cuda_node_pose(
-            motion_workspace, world, node, base, not dynamics_workspace.inertia_only
+            motion_workspace,
+            world,
+            node,
+            base,
+            not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
         )
     # Refresh each rigid aggregate once before parallel site projection.
     if update_cached_params(dynamics_workspace, packed_params, world):

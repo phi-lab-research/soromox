@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import warp as wp
@@ -13,11 +13,15 @@ from ....mechanics.blocks import BlockSchedule
 from ....mechanics.scheduling import dependency_levels
 from ...math.spatial import Mat6, Vec6d
 from ..kernels import CudaSiteContributions
+from ..kernels.cuda.batches import AssemblyGroup
 from ..kernels.cuda.block_elimination import COOPERATIVE, FUSED, EliminationConfig
 from ..recursive import (
     BlockSiteContributions,
     PlanarBlockSiteContributions,
 )
+
+if TYPE_CHECKING:
+    from ..workspace import _MechanicsBuffers
 
 
 @dataclass(frozen=True)
@@ -27,12 +31,14 @@ class CudaDenseStages:
     Args:
         valid: One validity flag per increment and world.
         sites: Mass contributions projected independently for each site.
+        term_count: Width of the requested matrix, vector or combined output when flattened.
     """
 
     valid: wp.array
     """Increment validity in traversal order."""
     sites: CudaSiteContributions
     """Per-site scratch shared by projection, assembly and solve."""
+    term_count: int
 
 
 def use_cuda_projection(num_dofs: int, motion_traversal: traversal.Traversal) -> bool:
@@ -60,7 +66,11 @@ def use_cuda_projection(num_dofs: int, motion_traversal: traversal.Traversal) ->
 
 
 def allocate_cuda_dense_stages(
-    num_worlds: int, num_dofs: int, motion_traversal: traversal.Traversal, device: Any
+    num_worlds: int,
+    num_dofs: int,
+    motion_traversal: traversal.Traversal,
+    device: Any,
+    name: str = "forward_dynamics",
 ) -> CudaDenseStages:
     """Allocate dense projection scratch for active sites only.
 
@@ -69,19 +79,33 @@ def allocate_cuda_dense_stages(
         num_dofs: Generalized velocity width.
         motion_traversal: Motion traversal and mass samples.
         device: CUDA device of the runtime.
+        name: Mechanical query selecting the required columns.
 
     Returns:
         Private buffers reused by direct queries and prepared launches.
     """
-    shape = (len(motion_traversal.targets), num_worlds)
+    num_sites = len(motion_traversal.targets)
     sites = CudaSiteContributions()
-    sites.columns = wp.empty((*shape, num_dofs), dtype=Vec6d, device=device)
-    sites.moments = wp.empty((*shape, num_dofs), dtype=wp.vec3d, device=device)
-    sites.loads = wp.empty((*shape, 3 * num_dofs + 1), dtype=wp.float64, device=device)
+    force_only = name in ("coriolis_force", "gravity_force")
+    # Adjacent threads handle adjacent worlds at the same site and column.
+    # Expose the same (site, world, column) indexing to every consumer.
+    if not force_only:
+        shape = (num_sites, num_dofs, num_worlds)
+        sites.columns = wp.empty(shape, dtype=Vec6d, device=device).transpose((0, 2, 1))
+        sites.moments = wp.empty(shape, dtype=wp.vec3d, device=device).transpose(
+            (0, 2, 1)
+        )
+    num_loads = num_dofs if force_only else 3 * num_dofs
+    if name == "inertia_matrix":
+        num_loads = 0
+    sites.loads = wp.empty(
+        (num_sites, num_loads + 1, num_worlds), dtype=wp.float64, device=device
+    ).transpose((0, 2, 1))
     valid = wp.empty(
         (len(motion_traversal.steps) - 1, num_worlds), dtype=wp.int32, device=device
     )
-    return CudaDenseStages(valid, sites)
+    count = num_loads if force_only else num_dofs**2 + num_loads
+    return CudaDenseStages(valid, sites, count)
 
 
 @dataclass(frozen=True)
@@ -293,4 +317,66 @@ def allocate_cuda_tree_stages(
             if motion_traversal.is_planar
             else BlockSiteContributions()
         ),
+    )
+
+
+@dataclass(frozen=True)
+class CudaAssemblyBatch:
+    """Device descriptors and exact launch sizes for mixed layouts.
+
+    Attributes:
+        groups: Pointers into the workspace's stable group buffers.
+        site_ends: Inclusive ends of the projection ranges.
+        term_ends: Inclusive ends of the reduction ranges.
+        num_sites: Total number of site and world pairs.
+        num_terms: Total requested entries over all worlds.
+    """
+
+    groups: wp.array
+    site_ends: wp.array
+    term_ends: wp.array
+    num_sites: int
+    num_terms: int
+
+
+def bind_cuda_assembly(groups: list[_MechanicsBuffers]) -> CudaAssemblyBatch | None:
+    """Bind mixed CUDA layouts once, before capture or replay.
+
+    Args:
+        groups: Dense CUDA groups in runtime order.
+
+    Returns:
+        Packed ranges or None for independent execution of a single layout.
+    """
+    if len(groups) < 2:
+        return None
+    device = groups[0].packed_params.device
+    descriptors = []
+    sites = [0]
+    terms = [0]
+    for group in groups:
+        model = group.layout.model
+        stages = group.cuda_dense_stages
+        assert stages is not None
+        row = AssemblyGroup()
+        row.operands = group.packed_params
+        row.num_dofs = model.num_generalized_velocities
+        row.offset = (
+            group.config_start
+            + model.num_generalized_coordinates
+            - model.num_generalized_velocities
+        )
+        row.motion = group.motion_workspace
+        row.dynamics = group.dynamics_workspace
+        row.sites = stages.sites
+        descriptors.append(row)
+        count = len(group.layout.world_ids)
+        sites.append(sites[-1] + stages.sites.loads.shape[0] * count)
+        terms.append(terms[-1] + stages.term_count * count)
+    return CudaAssemblyBatch(
+        wp.array(descriptors, dtype=AssemblyGroup, device=device),
+        wp.array(np.asarray(sites[1:]) - 1, dtype=int, device=device),
+        wp.array(np.asarray(terms[1:]) - 1, dtype=int, device=device),
+        sites[-1],
+        terms[-1],
     )
