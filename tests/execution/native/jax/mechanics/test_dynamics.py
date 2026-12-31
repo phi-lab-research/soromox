@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from soromox import LinearlyImplicitEuler
 from soromox import model as sm
 from soromox.execution import Status, UnsupportedQueryError
 from soromox.execution.status import StatusCode
@@ -245,3 +246,67 @@ def test_planar_dynamics(solver: str, rolling: bool) -> None:
             np.asarray,
             rolling=rolling,
         )
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_cubic_chain_precision(solver: str) -> None:
+    """Compare FP32 endpoints with FP64 through four spatial cubic links.
+
+    Args:
+        solver: Inertia factorization used in both precisions.
+    """
+    links = [
+        sm.LinkSpec(
+            f"link{i}",
+            length=0.2,
+            density=1000.0,
+            cross_section=sm.CrossSection.circular(radius=0.015),
+            material=sm.IsotropicMaterial(2.5e5, 0.25),
+        )
+        for i in range(4)
+    ]
+    spec = sm.ModelSpec(links[0], gravity=(0.0, -9.81, 0.0))
+    for parent, child in zip(links[:-1], links[1:], strict=True):
+        spec = spec.attach(child, parent=parent.tip)
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=3, quadrature=sm.GaussLegendre(points=8)
+        )
+    )
+    phase = (
+        np.arange(model.num_generalized_velocities)[None, :]
+        + np.arange(4)[:, None] * 0.01
+    )
+
+    def endpoint(dtype: str) -> np.ndarray:
+        """Evaluate identical initial conditions on CPU.
+
+        Args:
+            dtype: Floating point precision.
+
+        Returns:
+            Terminal velocities in each world.
+        """
+        run = model.prepare(
+            backend="jax",
+            device="cpu",
+            num_worlds=4,
+            dtype=dtype,
+            forward_dynamics_solver=solver,
+        )
+        params = run.parameters()
+        state = run.state(
+            params,
+            q=run.import_arrays((0.0004 * np.cos(phase + 0.2)).astype(dtype)),
+            v=run.import_arrays((0.002 * np.sin(phase + 0.5)).astype(dtype)),
+        )
+        result = run.integrator(LinearlyImplicitEuler(), dt=1e-4).rollout(
+            params, state, duration=1e-3
+        )
+        return np.asarray(result.continuation.state.v)
+
+    with jax.enable_x64(True):
+        reference = endpoint("float64")
+        difference = endpoint("float32") - reference
+    error = np.linalg.norm(difference, axis=1) / np.linalg.norm(reference, axis=1)
+    assert np.max(error) < (0.002 if solver == "dense" else 0.0003)

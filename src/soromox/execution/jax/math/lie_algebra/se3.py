@@ -1,5 +1,6 @@
 """Rigid transformations from angular and linear exponential coordinates."""
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -55,3 +56,22 @@ def from_planar_pose(pose: Array) -> Array:
     """
     rotation = so3.from_planar_rotation(so2.exp(pose[0]))
     return jnp.eye(4, dtype=pose.dtype).at[:3, :3].set(rotation).at[:2, 3].set(pose[1:])
+
+
+def exp_origin_jacobian(xi: Array) -> Array:
+    """Map exponential coordinate rates to motion at the transformed origin.
+
+    The angular rows give angular velocity, and the linear rows give the
+    derivative of the translated origin. A spatial twist instead measures
+    linear velocity at the parent origin.
+
+    Args:
+        xi: Angular then linear exponential coordinates of shape (6,).
+
+    Returns:
+        Six by six map to angular velocity and translation rate, both in
+        parent axes. The linear rows differentiate the position directly.
+    """
+    rotation = so3.left_jacobian(xi[:3])
+    translation = jax.jacfwd(lambda omega: so3.left_jacobian(omega) @ xi[3:])(xi[:3])
+    return jnp.block([[rotation, jnp.zeros_like(rotation)], [translation, rotation]])
