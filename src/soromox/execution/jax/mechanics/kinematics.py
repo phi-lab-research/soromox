@@ -8,6 +8,7 @@ import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
+from ...mechanics.blocks import BlockSchedule
 from ...mechanics.scheduling import LevelSchedule
 from ..math.lie_algebra import se2, se3
 from ..math.rotations import quaternion_to_rotation_matrix
@@ -111,6 +112,61 @@ def eval_node_motion(
         motion_traversal, packed_params, q, reference_abscissas
     )
     return compose_tree(motion_traversal, increments, jnp.matmul, targets), valid
+
+
+def compose_block_motion(
+    motion_traversal: traversal.Traversal,
+    local: Array,
+    compose: Callable[[Array, Array], Array],
+    block_schedule: BlockSchedule | None,
+    first_column: int,
+    column_count: int,
+) -> Array:
+    """Transport derivatives from each block entrance while composing full motion.
+
+    Args:
+        motion_traversal: Parent and target indices.
+        local: Increment records with derivative rows on the second axis.
+        compose: Composition of two motion records.
+        block_schedule: Local coordinate ownership, or None for full directions.
+        first_column: First row of the local Jacobian.
+        column_count: Number of rows occupied by the Jacobian.
+
+    Returns:
+        Composed records. Pose, velocity and bias always include the ancestors.
+    """
+    if (
+        not column_count
+        or block_schedule is None
+        or not np.any(block_schedule.blocks[:, 2] >= 0)
+    ):
+        return compose_tree(motion_traversal, local, compose)
+    spans = motion_traversal.velocity_ranges()
+    starts = spans[:, 1] > spans[:, 0]
+    starts[block_schedule.prefixes[:, 0]] = False
+    # Carry the entrance flag with the increment through serial and tree scans.
+    marker = jnp.broadcast_to(
+        jnp.asarray(starts, local.dtype).reshape((-1,) + (1,) * (local.ndim - 1)),
+        local[:, :1].shape,
+    )
+    end = first_column + column_count
+
+    def compose_at_entrance(parent: Array, child: Array) -> Array:
+        """Compose two records, clearing only the incoming derivative rows.
+
+        Args:
+            parent: Composed parent record and marker.
+            child: Local increment and entrance marker.
+
+        Returns:
+            Composed child record and marker.
+        """
+        columns = jnp.where(child[-1].reshape(-1)[0] != 0, 0, parent[first_column:end])
+        base = jnp.concatenate((parent[:first_column], columns, parent[end:-1]))
+        return jnp.concatenate((compose(base, child[:-1]), child[-1:]))
+
+    records = jnp.concatenate((local, marker), axis=1)
+    return compose_tree(motion_traversal, records, compose_at_entrance)[:, :-1]
 
 
 def compose_tree(

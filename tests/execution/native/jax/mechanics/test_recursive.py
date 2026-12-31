@@ -71,7 +71,7 @@ def test_inward_pass() -> None:
 
     with (
         jax.default_matmul_precision("tensorfloat32"),
-        patch.object(motion, "_traverse", wraps=motion._traverse) as traversal,
+        patch.object(motion, "compose_tree", wraps=motion.compose_tree) as traversal,
         patch.object(recursive, "solve_block", wraps=checked_solve) as solve,
         patch.object(jnp.linalg, "cholesky", side_effect=AssertionError),
     ):

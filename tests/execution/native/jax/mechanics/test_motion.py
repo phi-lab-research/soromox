@@ -15,7 +15,11 @@ from soromox.execution.jax.mechanics.kinematics import (
     eval_relative_motion,
     point_jacobians,
 )
-from soromox.execution.jax.mechanics.motion import attachment_motion_maps, eval_motion
+from soromox.execution.jax.mechanics.motion import (
+    attachment_motion_maps,
+    eval_mass_motion,
+    eval_motion,
+)
 from soromox.execution.mechanics import layout, traversal
 from tests.cases.mechanisms import (
     CosineBasis,
@@ -117,6 +121,37 @@ def test_shared_motion() -> None:
             centers[:, :3, :3], pose[motion_traversal.targets, :3, :3], atol=1e-12
         )
         np.testing.assert_allclose(positions, pose[:, :3, 3], atol=1e-12)
+        _, dense, bias, valid = eval_mass_motion(
+            motion_traversal,
+            packed_params,
+            q,
+            v,
+            reference_abscissas,
+            com,
+            compute_bias=True,
+            retained_columns=None,
+        )
+        assert valid
+
+        def centers_at(x: jax.Array) -> jax.Array:
+            """Shift independent poses to the attachment centers.
+
+            Args:
+                x: Trial generalized coordinates.
+
+            Returns:
+                Homogeneous center transforms.
+            """
+            frames = poses(x)[motion_traversal.targets]
+            return frames.at[:, :3, 3].add(
+                jnp.einsum("sij,sj->si", frames[:, :3, :3], com)
+            )
+
+        full = point_jacobians(centers_at(q), jax.jacfwd(centers_at)(q))
+        np.testing.assert_allclose(dense, full, atol=1e-11)
+        np.testing.assert_allclose(
+            bias, jnp.concatenate((angular, acceleration), axis=1), atol=1e-11
+        )
         np.testing.assert_allclose(columns, expected, atol=1e-11)
         np.testing.assert_allclose(omega, spin, atol=1e-11)
         np.testing.assert_allclose(angular_bias_acceleration, angular, atol=1e-11)
@@ -125,8 +160,8 @@ def test_shared_motion() -> None:
 
 def test_attachment_motion_maps() -> None:
     """Transport a rotating parent and a local mode to an offset mass."""
-    # A shared seed rotates the parent about z and the child about y.
-    columns = jnp.array([[0, 0, 1, 1, 0, 0], [0, 1, 1, 1, 2, 3]], dtype=jnp.float32)
+    # The parent rotates about z and the child has its own y rotation.
+    columns = jnp.array([[0, 0, 1, 1, 0, 0], [0, 1, 0, 0, 0, 3]], dtype=jnp.float32)
     for origin in (0.0, 8192.0):
         positions = origin + jnp.array([[0, 0, 0], [2, 0, 0]], dtype=jnp.float32)
         center = positions[1:] + jnp.array([0, 0, 1], dtype=jnp.float32)
@@ -247,3 +282,49 @@ def test_grouped_motion(case: str) -> None:
             assert not eval_relative_motion(
                 motion_traversal, invalid, q, reference_abscissas
             )[1]
+
+
+def test_stationary_rigid_link() -> None:
+    """Keep empty velocity columns for a fixed rigid mechanism."""
+    model = sm.ModelSpec(uniform_rod("fixed", 0.2)).build(
+        spatial_discretization=sm.GVS.rigid()
+    )
+    run = model.prepare(backend="jax", num_worlds=2, forward_dynamics_solver="dense")
+    params = run.parameters()
+    state = run.state(params)
+    assert run.gravity_force(params, state).shape == (2, 0)
+    assert run.dynamics_terms(params, state).inertia_matrix.shape == (2, 0, 0)
+    assert run.forward_dynamics(params, state).shape == (2, 0)
+
+
+@pytest.mark.parametrize("plane", [None, "xy"])
+def test_short_distal_link(plane: str | None) -> None:
+    """Check the integral of the bending displacement s²/2 in single precision.
+
+    Args:
+        plane: Spatial or planar strain representation.
+    """
+    lengths = (0.2, 0.2, 0.2, 0.001)
+    links = [
+        sm.LinkSpec(
+            f"rod_{i}",
+            length=length,
+            density=1000.0,
+            cross_section=sm.CrossSection.circular(radius=0.0005),
+            reference_strain=(0, 0, 0, 1, 0, 0),
+            strain_plane=plane,
+            material=sm.IsotropicMaterial(2.5e5, 0.25),
+        )
+        for i, length in enumerate(lengths)
+    ]
+    spec = sm.ModelSpec(links[0], gravity=(0.0, -9.81, 0.0))
+    for parent, child in zip(links[:-1], links[1:], strict=True):
+        spec = spec.attach(child, parent=parent.tip)
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    )
+    run = model.prepare(backend="jax", dtype="float32")
+    params = run.parameters()
+    gravity = run.gravity_force(params, run.state(params))
+    expected = 1000 * np.pi * 0.0005**2 * 9.81 * lengths[-1] ** 3 / 6
+    np.testing.assert_allclose(gravity[0, -1], expected, rtol=2e-6, atol=0)
