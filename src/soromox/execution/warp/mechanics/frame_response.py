@@ -1,5 +1,6 @@
 """Evaluate frame pose, tangent columns and origin acceleration together."""
 
+import numpy as np
 import warp as wp
 
 from ....model import Frame, Model
@@ -75,6 +76,7 @@ def frame_response(
     model: Model | None = None,
     *,
     compute_bias: bool = True,
+    batch: submit.WorldBatch | None = None,
 ) -> tuple[wp.array, wp.array, wp.array, wp.array]:
     """Reuse a stream-local frame layout for all quantities at an attachment.
 
@@ -84,6 +86,7 @@ def frame_response(
         frame: One material point per world.
         model: Owner of the frame in a heterogeneous batch.
         compute_bias: Propagate motion for acceleration equations.
+        batch: Optional homogeneous CPU batch shared with row assembly.
 
     Returns:
         Pose rows, full Jacobian, velocity and convective acceleration in world axes.
@@ -98,6 +101,28 @@ def frame_response(
         model,
         frame,
     )
+    # A world anchor cannot depend on parameters or configuration. Keep
+    # immutable device data separate from moving frame workspaces.
+    if frame.owner is None:
+        if not hasattr(local, "world_anchors"):
+            local.world_anchors = {}
+        if key not in local.world_anchors:
+            worlds = len(runtime.groups[model])
+            poses = np.broadcast_to(
+                frame.local_transform.matrix[:3], (worlds, 3, 4)
+            ).copy()
+            zero = wp.zeros((worlds, 6), dtype=wp.float64, device=runtime.device)
+            local.world_anchors[key] = (
+                wp.array(poses, dtype=wp.float64, device=runtime.device),
+                wp.zeros(
+                    (worlds, 6, model.num_generalized_velocities),
+                    dtype=wp.float64,
+                    device=runtime.device,
+                ),
+                zero,
+                zero,
+            )
+        return local.world_anchors[key]
     if key not in local.frame_responses:
         workspace = _allocate_workspace(
             runtime, "jacobian", target=frame, only_model=model
@@ -113,18 +138,25 @@ def frame_response(
     velocity = wp.empty_like(bias)
     if group.motion_workspace.strain_basis.components.shape[0] < dofs:
         submit.zero(columns)
-    submit.launch_worlds(
-        runtime,
-        _frame_response_kernel,
-        worlds,
-        inputs=[
-            compute_bias,
-            group.motion_workspace,
-            group.packed_params,
-            group.config_start + model.num_generalized_coordinates - dofs,
-            group.dof_indices,
-        ],
-        outputs=[pose, columns, velocity, bias],
-        block_dim=32,
-    )
+    inputs = [
+        compute_bias,
+        group.motion_workspace,
+        group.packed_params,
+        group.config_start + model.num_generalized_coordinates - dofs,
+        group.dof_indices,
+    ]
+    outputs = [pose, columns, velocity, bias]
+    if batch is not None:
+        batch.launch(
+            _frame_response_kernel, inputs=inputs, outputs=outputs, block_dim=32
+        )
+    else:
+        submit.launch_worlds(
+            runtime,
+            _frame_response_kernel,
+            worlds,
+            inputs=inputs,
+            outputs=outputs,
+            block_dim=32,
+        )
     return pose, columns, velocity, bias

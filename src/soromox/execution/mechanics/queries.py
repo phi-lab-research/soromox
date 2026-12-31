@@ -13,6 +13,7 @@ from ..status import Status
 from .types import DynamicsTerms
 
 if TYPE_CHECKING:
+    from ..constraints import InitialConstraintResponse
     from ..integration.fixed import FixedStepIntegrator
     from ..runtime import ModelRuntime
     from ..warp.mechanics.workspace import Workspace
@@ -191,6 +192,7 @@ class _MechanicalQuery(Query):
         workspace: Workspace | None,
         out: Any,
         status: Status | None,
+        initial_response: InitialConstraintResponse | None = None,
     ) -> Any:
         """Dispatch normalized operands to the selected backend.
 
@@ -204,6 +206,7 @@ class _MechanicalQuery(Query):
             workspace: Optional Warp scratch buffers.
             out: Optional Warp result buffers.
             status: Optional Warp diagnostics.
+            initial_response: Optional physical response for the first stage of a step.
 
         Returns:
             Query value and, in return mode, the device status.
@@ -226,6 +229,11 @@ class _MechanicalQuery(Query):
             workspace=workspace,
             out=out,
             status=status,
+            **(
+                {"initial_response": initial_response}
+                if initial_response is not None
+                else {}
+            ),
         )
         if errors == "return":
             return value, diagnostics

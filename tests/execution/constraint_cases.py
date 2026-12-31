@@ -122,6 +122,25 @@ def check_constrained_steps(prepare: Callable, array: Callable, host: Callable) 
     np.testing.assert_array_equal(
         host(runtime.constraint_dynamics(params, before).num_dependent_rows), [0, 0]
     )
+    # Only the first input needs correction. The other world reaches its
+    # stop midway through the third step, after two fully separated steps.
+    initial = runtime.state(
+        params, q=array([[0.0, 0.1], [0.0, -0.0025]]), v=array([[0.0, 1.0]])
+    )
+    solver = runtime.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
+    result = solver.rollout(params, initial, duration=0.004, save_dt=0.001)
+    np.testing.assert_allclose(
+        host(result.state.q)[:, :, 1],
+        [[0.1, 0.0, 0.0, 0.0, 0.0], [-0.0025, -0.0015, -0.0005, 0.0, 0.0]],
+        atol=1e-11,
+    )
+    end = result.continuation.state
+    np.testing.assert_allclose(host(end.v), [[1 / 16, 0.0]] * 2, atol=1e-11)
+    np.testing.assert_allclose(
+        host(end.q)[:, 0], np.array([0.004, 0.0015]) / 16, atol=1e-11
+    )
+    np.testing.assert_array_equal(host(initial.q)[:, 1], [0.1, -0.0025])
+
     first_stop = sm.CoordinateConstraint(
         "first", tree.root_joint.coordinate(), 0.0, relation="upper"
     )
@@ -619,6 +638,15 @@ def check_projection_budget(prepare: Callable, host: Callable) -> None:
             runtime.project_state(params, guess, tolerance=tolerance)
     _, status = runtime.project_state(params, guess, max_iterations=1, errors="return")
     np.testing.assert_array_equal(host(status.code), [0, 3])
+    limited = runtime.integrator(
+        smx.LinearlyImplicitEuler(), dt=1e-4, projection_max_iterations=1
+    )
+    rollout, status = limited.rollout(params, guess, duration=3e-4, errors="return")
+    np.testing.assert_array_equal(host(status.code), [0, 3])
+    end = rollout.continuation.state
+    np.testing.assert_array_equal(host(end.q)[1], host(guess.q)[1])
+    np.testing.assert_array_equal(host(end.v)[1], host(guess.v)[1])
+    np.testing.assert_allclose(host(end.time)[:, 0], [3e-4, 0.0], atol=1e-14)
     loose = runtime.project_state(params, guess, max_iterations=1, tolerance=0.01)
     assert abs(host(loose.q)[1, 0]) > 1.0e-6
     result = runtime.project_state(params, guess)

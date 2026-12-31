@@ -12,6 +12,7 @@ from .layout import unsupported as unsupported
 
 if TYPE_CHECKING:
     from ...model import Model
+    from ..constraints import InitialConstraintResponse
     from ..integration.fixed import FixedStepIntegrator
     from ..runtime import ModelRuntime
     from ..status import Status
@@ -209,6 +210,7 @@ def evaluate(
     *,
     implicit_integrator: FixedStepIntegrator | None = None,
     stage: Any = None,
+    initial_response: InitialConstraintResponse | None = None,
 ) -> Any:
     """Select the requested result and check diagnostics at the host boundary.
 
@@ -221,6 +223,7 @@ def evaluate(
         errors: Host or device error handling.
         implicit_integrator: Bound method for implicit passive forces, otherwise None.
         stage: Optional private storage for a fixed integration stage.
+        initial_response: Optional destination for the response used by events.
 
     Returns:
         Native result in world order, optionally with status.
@@ -256,6 +259,7 @@ def evaluate(
             params,
             state,
             generalized_input=select("generalized_force"),
+            initial_response=initial_response,
             implicit_integrator=implicit_integrator,
             errors="return",
             workspace=None if stage is None else stage.workspace,

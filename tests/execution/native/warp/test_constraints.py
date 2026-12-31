@@ -10,6 +10,10 @@ import soromox as smx
 import soromox.model as sm
 from soromox.execution.arrays import State
 from soromox.execution.constraints import EquationBlock
+from soromox.execution.warp import commands
+from soromox.execution.warp.constraints.independent_blocks import (
+    identify_independent_blocks,
+)
 from soromox.execution.warp.mechanics.frame_response import frame_response
 from tests.cases.mechanisms import (
     compliant_arm,
@@ -110,7 +114,8 @@ def test_shared_constraint_frames(device: str) -> None:
     params = runtime.parameters()
     state = runtime.state(params)
     with patch(
-        "soromox.execution.warp.constraints.frame_response", wraps=frame_response
+        "soromox.execution.warp.constraints.equations.frame_response",
+        wraps=frame_response,
     ) as evaluate:
         rows = runtime.constraint_equations(params, state).values
         assert evaluate.call_count == 2
@@ -122,6 +127,26 @@ def test_shared_constraint_frames(device: str) -> None:
         np.testing.assert_array_equal(
             moved.jacobian.numpy()[:, start : start + 3], moved.jacobian.numpy()[:, :3]
         )
+
+
+def test_cpu_constraint_batch() -> None:
+    """Join CPU workers once for all frame evaluations and equation assembly."""
+    tree = compliant_arm()
+    for index, link in enumerate(tree.links):
+        tree = tree.constrain(f"pin{index}", sm.world_frame, link.tip, kind="point")
+    runtime = tree.build().prepare(
+        backend="warp", device="cpu", dtype="float64", num_worlds=8, num_threads=3
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    with patch.object(
+        commands, "_run_cpu_world_ranges", wraps=commands._run_cpu_world_ranges
+    ) as submit:
+        rows = runtime.constraint_equations(params, state).values
+        assert submit.call_count == 1
+    jac = rows.jacobian.numpy()
+    np.testing.assert_array_equal(jac, np.broadcast_to(jac[0], jac.shape))
+    assert np.any(jac[0, :3] != jac[0, 3:])
 
 
 def test_weld_acceleration(device: str) -> None:
@@ -453,6 +478,41 @@ def test_transmission_bias(device: str) -> None:
     assert np.all(np.abs(bias) > 1e-9)
 
 
+def test_replay_bound_crossing(device: str) -> None:
+    """Replay separated, approaching and initially violated bounds in one graph.
+
+    Args:
+        device: Warp device alias.
+    """
+    if device == "cpu":
+        pytest.skip("Graph capture requires CUDA")
+    tree = rotary_stage()
+    stop = sm.CoordinateConstraint(
+        "stop", tree.joints[1].coordinate(), 0.0, relation="upper"
+    )
+    runtime = (
+        tree.with_constraints(stop)
+        .build()
+        .prepare(backend="warp", device=device, dtype="float64")
+    )
+    params = runtime.parameters()
+    initial = runtime.state(params, q=runtime.import_arrays(np.array([[0.0, -1.0]])))
+    solver = runtime.integrator(smx.LinearlyImplicitEuler(), dt=0.001)
+    status = runtime.status()
+    graph = solver.capture(params, initial, runtime.control(), steps=4, status=status)
+    for position, expected in (
+        (-1.0, [0.0, -0.996]),
+        (-0.0025, [0.0015 / 16, 0.0]),
+        (0.1, [0.004 / 16, 0.0]),
+        (-1.0, [0.0, -0.996]),
+    ):
+        initial.q.assign(np.array([[0.0, position]]))
+        initial.v.assign(np.array([[0.0, 1.0]]))
+        graph.launch()
+        status.raise_if_failed()
+        np.testing.assert_allclose(initial.q.numpy()[0], expected, atol=1e-11)
+
+
 def test_simultaneous_activations(device: str) -> None:
     """Check device replay and ambiguous activation order for two stops.
 
@@ -681,3 +741,97 @@ def test_integrator_projection_budget(device: str) -> None:
     )
     result = solver.step(params, guess)
     np.testing.assert_allclose(result.q.numpy(), 0.0, atol=2.0e-10)
+
+
+def _pinned_branches(*, floating: bool = False, bridge: bool = False) -> sm.Model:
+    """Create a fork with pins declared in reverse traversal order.
+
+    Args:
+        floating: Share the velocity of a moving support.
+        bridge: Connect both tips with one of the closures.
+
+    Returns:
+        A pair of pinned deformable rods.
+    """
+    base = sm.LinkSpec(
+        "mount",
+        mass=1.0,
+        com=(0.0, 0.0, 0.0),
+        inertia_com=sm.diagonal_inertia(0.01, 0.01, 0.01),
+        tip=(0.1, 0.0, 0.0),
+    )
+    first, second = uniform_rod("first", 0.2), uniform_rod("second", 0.2)
+    mount = sm.JointSpec.free() if floating else sm.JointSpec.fixed()
+    spec = (
+        sm.ModelSpec(base, root_joint=mount)
+        .attach(first, parent=base.base)
+        .attach(second, parent=base.base)
+    )
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.2, 0.0, 0.0)))
+    spec = spec.constrain("second_pin", anchor, second.tip, kind="point")
+    spec = spec.constrain(
+        "first_pin", second.tip if bridge else anchor, first.tip, kind="point"
+    )
+    return spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=0, strain_components=("kappa_y", "kappa_z", "sigma_x")
+        )
+    )
+
+
+def test_projection_partition() -> None:
+    """Prove independence structurally and reject a shared base or tip bridge."""
+    model = _pinned_branches()
+    assert identify_independent_blocks(model, model.spec.closures) == (
+        (3, 4, 5),
+        (0, 1, 2),
+    )
+    for model in (_pinned_branches(floating=True), _pinned_branches(bridge=True)):
+        assert not identify_independent_blocks(model, model.spec.closures)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_independent_projection(device: str, solver: str) -> None:
+    """Compare disjoint position and momentum solves with full elimination.
+
+    Args:
+        device: Warp device alias.
+        solver: Algorithm for the physical inertia response.
+    """
+    options = {"num_threads": 1} if device == "cpu" else {}
+    runtime = _pinned_branches().prepare(
+        backend="warp",
+        device=device,
+        num_worlds=5,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+        **options,
+    )
+    params = runtime.parameters()
+    rng = np.random.default_rng(460)
+    q = rng.normal(0.0, 0.02, (5, 6))
+    q[0] = 0.0
+    guess = runtime.state(
+        params,
+        q=runtime.import_arrays(q),
+        v=runtime.import_arrays(rng.normal(0.0, 0.1, (5, 6))),
+    )
+    with patch(
+        "soromox.execution.warp.constraints.projection.projection_blocks",
+        return_value=None,
+    ):
+        reference = runtime.project_state(params, guess)
+    result = runtime.project_state(params, guess)
+    np.testing.assert_allclose(result.q.numpy(), reference.q.numpy(), atol=1.0e-12)
+    np.testing.assert_allclose(result.v.numpy(), reference.v.numpy(), atol=1.0e-12)
+    _, check = runtime.project_state(params, guess, max_iterations=1, errors="return")
+    np.testing.assert_array_equal(check.code.numpy(), [0, 3, 3, 3, 3])
+    if runtime.device.is_cuda:
+        with wp.ScopedCapture(device=device) as capture:
+            projected, check = runtime.project_state(params, guess, errors="return")
+        guess.q.assign(q[::-1].copy())
+        wp.capture_launch(capture.graph)
+        check.raise_if_failed()
+        np.testing.assert_allclose(
+            projected.q.numpy(), reference.q.numpy()[::-1], atol=1.0e-12
+        )

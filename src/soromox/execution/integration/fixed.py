@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..actuation import queries as actuation
 from ..arrays import Control, Parameters, State
+from ..constraints import InitialConstraintResponse, is_unilateral
 from ..derivatives import DifferentiableQuery
 from ..mechanics.coordinate_impedance import (
     CoordinateImpedanceDecomposition,
@@ -138,7 +139,15 @@ class FixedStepIntegrator(ConstrainedIntegrator):
         return self._impedance_decompositions.get(model)
 
     def _advance(
-        self, params, state, control, previous=None, out=None, *, scratch=None
+        self,
+        params,
+        state,
+        control,
+        previous=None,
+        out=None,
+        *,
+        scratch=None,
+        projected: State | None = None,
     ):
         """Evaluate one proposal and commit successful rows together.
 
@@ -149,6 +158,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
             previous: Earlier failures to preserve.
             out: Optional Warp destination.
             scratch: Optional rollout storage for stage values and trial states.
+            projected: Accepted entry state within a rollout. Keep state for rollback.
 
         Returns:
             Accepted state and accumulated diagnostics.
@@ -164,6 +174,17 @@ class FixedStepIntegrator(ConstrainedIntegrator):
         ):
             return ops.groups.execute(self.runtime, self, params, state, control)
         status = previous
+
+        # A later stage can overwrite the factor workspace. Retain the
+        # applied columns only, and never use implicit factors for constraint impulses.
+        initial_response = None
+        if self.runtime.has_constraints and len(self.runtime.groups) == 1:
+            owners = self.runtime.constraint_owners[self.runtime.models[0]]
+            if (
+                is_unilateral(owners[-1])
+                and self.runtime.models[0].num_generalized_velocities > 1
+            ):
+                initial_response = InitialConstraintResponse()
 
         def rates(current: State, index: int) -> tuple:
             """Evaluate a coupled derivative and accumulate failures.
@@ -187,6 +208,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
                 None,
                 "return",
                 stage=stage,
+                initial_response=initial_response if current is initial_state else None,
                 implicit_integrator=self if self.uses_implicit_passive_forces else None,
             )
             if status is None:
@@ -206,15 +228,19 @@ class FixedStepIntegrator(ConstrainedIntegrator):
             """
             return None if scratch is None else scratch.trials[index]
 
-        initial_state = state
-        if self.runtime.has_constraints:
+        initial_state = state if projected is None else projected
+        if self.runtime.has_constraints and projected is None:
             initial_state, status = self.project_trial_state(params, state, status)
         proposal = self.operator.propose(
             initial_state, self.dt, rates=rates, updates=ops.integration, trial=trial
         )
         if self.runtime.has_constraints:
             proposal, status = self.project_trial_state(
-                params, proposal, status, initial_state=initial_state
+                params,
+                proposal,
+                status,
+                initial_state=initial_state,
+                initial_response=initial_response,
             )
         return ops.integration.commit(state, proposal, status, out, scratch=scratch)
 

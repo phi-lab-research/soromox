@@ -1,11 +1,35 @@
 # ruff: noqa: UP018
 """Locate and resolve unilateral constraint activations during a step."""
 
+from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 import warp as wp
 
-from .kernels import _solve_world
+from ...arrays import Parameters, State
+from ...constraints import (
+    InitialConstraintResponse,
+    is_unilateral,
+    replace_configuration_and_velocity,
+    width,
+)
+from ...status import OPERATION_IDS
+from .. import commands as submit
+from .. import groups
+from ..status import WarpStatus
+from .equations import (
+    _constraint_kinematics,
+    _local_groups,
+    evaluate_constraint_rates_kernel,
+)
+from .solver import _response, _solve_world
+
+# Eager derivative recordings need the observed number of events. Normal
+# integration and captured steps keep the counts entirely on the device.
+observe_activation_counts: ContextVar[Callable[[wp.array], None] | None] = ContextVar(
+    "observe_activation_counts", default=None
+)
 
 
 @wp.kernel(enable_backward=False)
@@ -118,6 +142,45 @@ def _activation_time(
             if root > rate:
                 return wp.float64(2.0) * distance / (root - rate)
     return wp.float64(-1.0)
+
+
+@wp.kernel(enable_backward=False)
+def check_activation_response_kernel(
+    time0: wp.array2d[Any],
+    time1: wp.array2d[Any],
+    gap: wp.array2d[wp.float64],
+    speed: wp.array2d[wp.float64],
+    end_speed: wp.array2d[wp.float64],
+    bilateral: int,
+    tolerance: wp.float64,
+    required: wp.array[int],
+) -> None:
+    """Check the first crossing before factoring the physical inertia.
+
+    Args:
+        time0: Initial times.
+        time1: Trial times.
+        gap: Initial signed distances.
+        speed: Initial relative velocities.
+        end_speed: Endpoint relative velocities.
+        bilateral: Number of permanent rows.
+        tolerance: Gap tolerance used by the event solver.
+        required: Shared integer cleared before launch.
+
+    Returns:
+        None. Any crossing requests all columns for subsequent coupled events.
+    """
+    w = wp.tid()
+    dt = wp.float64(time1[w, 0] - time0[w, 0])
+    if dt > wp.float64(0.0):
+        for i in range(bilateral, gap.shape[1]):
+            acceleration = (end_speed[w, i] - speed[w, i]) / dt
+            activation_time = _activation_time(
+                gap[w, i], speed[w, i], acceleration, tolerance
+            )
+            if activation_time > wp.float64(0.0) and activation_time <= dt:
+                wp.atomic_max(required, 0, 1)
+                break
 
 
 @wp.kernel(enable_backward=False)
@@ -335,3 +398,183 @@ def select_activation_configuration_kernel(
     """
     w, j = wp.tid()
     base[w, j] = wp.where(activation_counts[w] != 0, initial_q[w, j], trial_q[w, j])
+
+
+def project_coordinate_limits(
+    trial_state: State,
+    initial_state: State | None,
+    lower_coordinate_limit: float,
+    upper_coordinate_limit: float,
+) -> tuple[State, WarpStatus]:
+    """Enforce the lower and upper bounds of a single coordinate.
+
+    Args:
+        trial_state: Trial state.
+        initial_state: Accepted start for an endpoint, otherwise None.
+        lower_coordinate_limit: Lower bound.
+        upper_coordinate_limit: Upper bound.
+
+    Returns:
+        Corrected configuration and velocity with per world diagnostics.
+    """
+    start = trial_state if initial_state is None else initial_state
+    q = wp.empty_like(trial_state.q)
+    v = wp.empty_like(trial_state.v)
+    status = trial_state.runtime.status()
+    submit.zero(status.code)
+    codes = wp.empty_like(status.code)
+    submit.launch(
+        project_coordinate_limits_kernel,
+        q.shape[0],
+        inputs=[
+            trial_state.q,
+            trial_state.v,
+            trial_state.time,
+            start.q,
+            start.v,
+            start.time,
+            wp.float64(lower_coordinate_limit),
+            wp.float64(upper_coordinate_limit),
+        ],
+        outputs=[q, v, codes],
+        device=q.device,
+    )
+    status.record(codes, OPERATION_IDS["constraint_dynamics"])
+    return replace_configuration_and_velocity(trial_state, q, v), status
+
+
+def resolve_constraint_activations(
+    params: Parameters,
+    initial_state: State,
+    trial_state: State,
+    initial_response: InitialConstraintResponse | None = None,
+) -> tuple[State, WarpStatus]:
+    """Apply impulses when unilateral constraints become active during a step.
+
+    Resolve constraints that activate together in one solve. Reuse the
+    initial inertia response for subsequent activations.
+
+    Args:
+        params: Mechanical inputs.
+        initial_state: Accepted state at the interval start.
+        trial_state: Proposed endpoint before projection.
+        initial_response: Physical response and equations evaluated at the start.
+
+    Returns:
+        Retracted endpoint and sticky per-world diagnostics.
+    """
+    runtime = initial_state.runtime
+    if len(runtime.groups) > 1:
+        status = runtime.status()
+        fields = {}
+        for group in _local_groups(initial_state):
+            corrected, check = resolve_constraint_activations(
+                group.pack(params), group.pack(initial_state), group.pack(trial_state)
+            )
+            groups.transfer_status(check, status, gather=False)
+            fields.update(corrected._leaves)
+        return State(runtime, fields), status
+    owners = runtime.constraint_owners[runtime.models[0]]
+    if not owners or not is_unilateral(owners[-1]):
+        return trial_state, runtime.status()
+    status = runtime.status()
+    submit.zero(status.code)
+    if initial_response is not None and initial_response.equations is not None:
+        gap, speed, jacobian, _ = initial_response.equations
+        response = initial_response.response
+    else:
+        gap, jacobian, _ = _constraint_kinematics(params, initial_state, owners)
+        speed = wp.empty_like(gap)
+        submit.launch(
+            evaluate_constraint_rates_kernel,
+            gap.shape,
+            inputs=[jacobian, initial_state.v, speed],
+            device=runtime.device,
+        )
+        response = None
+    _, last, _ = _constraint_kinematics(params, trial_state, owners)
+    end_speed = wp.empty_like(gap)
+    submit.launch(
+        evaluate_constraint_rates_kernel,
+        gap.shape,
+        inputs=[last, trial_state.v, end_speed],
+        device=runtime.device,
+    )
+    worlds, rows = gap.shape
+    bilateral = sum(width(row) for row in owners if not is_unilateral(row))
+    tolerance = wp.float64(1e-11 if trial_state.v.dtype == wp.float64 else 3e-5)
+    if response is None:
+        required = wp.empty(1, dtype=int, device=runtime.device)
+        submit.zero(required)
+        submit.launch(
+            check_activation_response_kernel,
+            worlds,
+            inputs=[
+                initial_state.time,
+                trial_state.time,
+                gap,
+                speed,
+                end_speed,
+                bilateral,
+                tolerance,
+                required,
+            ],
+            device=runtime.device,
+        )
+        with submit.prepare(submit.current_tables()) as commands:
+            _, response, status = _response(
+                params, initial_state, jacobian, status=status
+            )
+        submit.execute_if(required, commands)
+    codes = wp.empty(worlds, dtype=int, device=runtime.device)
+    activation_counts = wp.empty_like(codes)
+    delta = wp.empty_like(trial_state.v)
+    velocity = wp.empty_like(delta)
+    zero = wp.empty_like(delta)
+    submit.zero(zero)
+    submit.launch(
+        resolve_constraint_activations_kernel,
+        worlds,
+        inputs=[
+            initial_state.time,
+            trial_state.time,
+            initial_state.v,
+            trial_state.v,
+            gap,
+            speed,
+            end_speed,
+            wp.empty_like(gap),
+            wp.empty(delta.shape, dtype=wp.float64, device=runtime.device),
+            jacobian,
+            response,
+            bilateral,
+            tolerance,
+            wp.empty((worlds, rows, rows), dtype=wp.float64, device=runtime.device),
+            wp.empty(gap.shape, dtype=int, device=runtime.device),
+            wp.empty_like(gap),
+            wp.empty_like(gap),
+            wp.empty_like(gap),
+            wp.empty(delta.shape, dtype=wp.float64, device=runtime.device),
+            wp.empty_like(codes),
+            wp.empty_like(codes),
+            codes,
+            zero,
+            wp.empty_like(delta),
+            velocity,
+            delta,
+            activation_counts,
+        ],
+        device=runtime.device,
+    )
+    if (observe := observe_activation_counts.get()) is not None:
+        observe(activation_counts)
+    status.record(codes, OPERATION_IDS["constraint_dynamics"])
+    base = wp.empty_like(trial_state.q)
+    submit.launch(
+        select_activation_configuration_kernel,
+        base.shape,
+        inputs=[initial_state.q, trial_state.q, activation_counts, base],
+        device=runtime.device,
+    )
+    q = runtime.retract_configuration(base, delta)
+    return replace_configuration_and_velocity(trial_state, q, velocity), status

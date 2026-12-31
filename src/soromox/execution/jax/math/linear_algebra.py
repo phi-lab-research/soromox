@@ -200,3 +200,30 @@ def least_squares_with_multipliers(matrix: Array, rhs: Array) -> tuple[Array, Ar
     inverse = jnp.linalg.pinv(matrix)
     solution = (inverse @ rhs[..., None])[..., 0]
     return solution, (inverse.swapaxes(-2, -1) @ solution[..., None])[..., 0]
+
+
+def equilibrate_symmetric(matrix: Array) -> tuple[Array, Array]:
+    """Scale the positive diagonal entries of symmetric matrices to one.
+
+    Args:
+        matrix: Symmetric matrices of shape (..., n, n).
+
+    Returns:
+        Scaled matrices D A D and the diagonal of D. Zero rows keep unit scale.
+    """
+    diagonal = jnp.diagonal(matrix, axis1=-2, axis2=-1)
+    scale = jax.lax.rsqrt(jnp.where(diagonal > 0, diagonal, 1))
+    return scale[..., :, None] * matrix * scale[..., None, :], scale
+
+
+def positive_semidefinite_rank(matrix: Array, tolerance: float) -> Array:
+    """Determine the rank of symmetric positive semidefinite matrices.
+
+    Args:
+        matrix: Matrices of shape (..., n, n).
+        tolerance: Absolute eigenvalue threshold in the supplied units.
+
+    Returns:
+        Number of positive eigenvalues above the threshold per matrix.
+    """
+    return jnp.sum(jnp.linalg.eigvalsh(matrix) > tolerance, axis=-1)

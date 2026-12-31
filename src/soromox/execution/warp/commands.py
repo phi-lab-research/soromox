@@ -242,6 +242,19 @@ def execute(command: Callable[[], None]) -> None:
         batch[0].append(command)
 
 
+def _launch_sequence(commands: list[Callable[[], None]]) -> None:
+    """Run kernels in dependency order within one world range.
+
+    Args:
+        commands: Bound launches covering the same independent worlds.
+
+    Returns:
+        None. All commands complete before this worker joins.
+    """
+    for command in commands:
+        command()
+
+
 def cpu_world_commands(
     pool: ThreadPoolExecutor,
     num_threads: int,
@@ -249,6 +262,7 @@ def cpu_world_commands(
     kernel: Any,
     inputs: list,
     outputs: list,
+    following: list[tuple[Any, list, list]] | None = None,
 ) -> Callable[[], None]:
     """Bind a fused Warp kernel to disjoint ranges of worlds on the CPU.
 
@@ -259,26 +273,117 @@ def cpu_world_commands(
         kernel: Fused kernel accepting the first local row as its first argument.
         inputs: Stable workspace descriptors and operation arguments.
         outputs: Per-world native result and diagnostic buffers.
+        following: Further kernels reading and writing only their own world.
 
     Returns:
         A callable that completes every local range before returning.
     """
     count = min(num_threads, num_worlds)
+    kernels = [(kernel, inputs, outputs), *(following or ())]
     commands = []
     first = 0
     for index in range(count):
         end = (index + 1) * num_worlds // count
-        command = wp.launch(
-            kernel,
-            dim=end - first,
-            inputs=[first, *inputs],
-            outputs=outputs,
-            device="cpu",
-            record_cmd=True,
+        launches = [
+            wp.launch(
+                kernel,
+                dim=end - first,
+                inputs=[first, *operands],
+                outputs=destinations,
+                device="cpu",
+                record_cmd=True,
+            ).launch
+            for kernel, operands, destinations in kernels
+        ]
+        commands.append(
+            launches[0] if len(launches) == 1 else partial(_launch_sequence, launches)
         )
-        commands.append(command.launch)
         first = end
     return partial(_run_cpu_world_ranges, pool, commands)
+
+
+class WorldBatch:
+    """Schedule an ordered sequence of Warp kernels across worlds on CPU or CUDA.
+
+    On a multithreaded CPU, launch() queues kernels until finish() assigns
+    each worker a range of worlds. Each worker runs the kernels in order
+    for its range. The caller waits once for all workers.
+
+    On CUDA or a single CPU thread, launch() schedules each kernel over
+    all worlds. Recording a Warp tape also uses this path on either device.
+
+    Kernels may read earlier results from the same world. Call finish()
+    once per batch before other operations consume those results.
+
+    Attributes:
+        runtime: Device, world count and optional CPU worker pool.
+        kernels: Kernel arguments queued for the CPU workers.
+    """
+
+    def __init__(self, runtime: "ModelRuntime") -> None:
+        """Start a batch for the worlds of one runtime.
+
+        Args:
+            runtime: Warp runtime that owns the worlds and selects the device.
+        """
+        self.runtime = runtime
+        self.kernels: list[tuple[Any, list, list]] = []
+
+    def launch(
+        self,
+        kernel: Any,
+        *,
+        inputs: list,
+        outputs: list | None = None,
+        block_dim: int = 256,
+    ) -> None:
+        """Queue a kernel for CPU workers or schedule it over all worlds.
+
+        Args:
+            kernel: Warp kernel that accepts a world index offset as its first argument.
+            inputs: Arguments after the offset. The batch supplies the offset.
+            outputs: Optional destination arrays.
+            block_dim: Threads per CUDA block. Ignored by CPU workers.
+
+        Returns:
+            None. During step preparation, individual launches are recorded
+            for replay instead of executing immediately.
+        """
+        runtime = self.runtime
+        if runtime._cpu_pool is not None and runtime.device.runtime.tape is None:
+            self.kernels.append((kernel, inputs, outputs or []))
+        else:
+            launch_worlds(
+                runtime,
+                kernel,
+                runtime.num_worlds,
+                inputs=inputs,
+                outputs=outputs,
+                block_dim=block_dim,
+            )
+
+    def finish(self) -> None:
+        """Submit queued CPU kernels and wait for all workers.
+
+        During step preparation, the submission and wait run at replay time.
+        Individual launches require no further work here. In particular,
+        this method does not synchronize the CUDA stream.
+
+        Returns:
+            None.
+        """
+        if self.kernels:
+            runtime = self.runtime
+            retain(self.kernels)
+            execute(
+                cpu_world_commands(
+                    runtime._cpu_pool,
+                    runtime.num_threads,
+                    runtime.num_worlds,
+                    *self.kernels[0],
+                    following=self.kernels[1:],
+                )
+            )
 
 
 def launch_worlds(
@@ -301,7 +406,8 @@ def launch_worlds(
         block_dim: CUDA threads per block.
 
     Returns:
-        None. Join all CPU ranges before the next command.
+        None. Parallel CPU execution joins the workers before the next
+        command. CUDA launches follow the current stream's ordering.
     """
     if (
         runtime._cpu_pool is not None
@@ -338,6 +444,30 @@ def current_tables() -> FieldTables:
     """
     batch = _current.get()
     return batch[1] if batch is not None else FieldTables()
+
+
+def execute_if(condition: wp.array, commands: list[Callable]) -> None:
+    """Execute a device conditional or the conservative unguarded path.
+
+    Args:
+        condition: One integer set when any world may need the solve.
+        commands: Prepared launches whose results are unused when inactive.
+
+    Returns:
+        None. Never synchronize a CUDA stream to inspect the predicate.
+    """
+
+    def dispatch() -> None:
+        """Choose the supported execution path at launch or capture time."""
+        device = condition.device
+        if device.is_cpu or (
+            device.is_capturing and (wp.get_cuda_driver_version() or ()) >= (12, 4)
+        ):
+            wp.capture_if(condition, lambda: _launch_sequence(commands))
+        else:
+            _launch_sequence(commands)
+
+    execute(dispatch)
 
 
 def repeat_while(

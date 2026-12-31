@@ -345,3 +345,70 @@ def test_mixed_scale_projection() -> None:
     guess = run.state(params, q=run.import_arrays(np.array([[0.2, 0.1]], np.float32)))
     projected = run.project_state(params, guess)
     np.testing.assert_allclose(projected.q, 0.0, atol=0.002)
+
+
+def test_nonlinear_projection_products() -> None:
+    """Check the closed and displaced nonlinear solve in forward and reverse mode."""
+    tree = compliant_arm()
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.9, 0.0, 0.0)))
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        model = tree.constrain("pin", anchor, tree.links[1].tip, kind="point").build()
+        runtime = model.prepare(
+            backend="jax", device="cpu", dtype="float64", num_worlds=2
+        )
+        params = runtime.parameters()
+
+        def project(q: jax.Array) -> jax.Array:
+            """Project the input positions.
+
+            Args:
+                q: Initial angles.
+
+            Returns:
+                Angles on the constraint surface.
+            """
+            state = runtime.state(params, q=q)
+            return runtime.project_state(params, state, errors="return")[0].q
+
+        q = jnp.asarray([[0.0, 0.0], [0.2, 0.0]])
+        forward, tangent = jax.jvp(project, (q,), (jnp.ones_like(q),))
+        reverse, pullback = jax.vjp(project, q)
+        np.testing.assert_allclose(jax.jit(project)(q), forward, atol=1.0e-11)
+        np.testing.assert_allclose(reverse, forward, atol=1.0e-11)
+        np.testing.assert_allclose(tangent, 0.0, atol=1.0e-9)
+        np.testing.assert_allclose(pullback(jnp.ones_like(q))[0], 0.0, atol=1.0e-9)
+
+
+def test_projection_derivatives_are_independent_across_worlds() -> None:
+    """A second world requiring more corrections must not change the first derivative."""
+    tree = rotor().spec
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(1, 0, 0)))
+    model = tree.constrain("pin", anchor, tree.root.tip, kind="point").build()
+    with jax.enable_x64(True), jax.default_device(jax.devices("cpu")[0]):
+        run = model.prepare(backend="jax", device="cpu", dtype="float64", num_worlds=2)
+        params = run.parameters()
+
+        @jax.jit
+        def project(q: jax.Array) -> jax.Array:
+            """Project independent rotors in one compiled batch.
+
+            Args:
+                q: One starting angle per world.
+
+            Returns:
+                Corrected angles with the original world dimension.
+            """
+            state = run.state(params, q=q)
+            return run.project_state(params, state, tolerance=0.002, errors="return")[
+                0
+            ].q
+
+        for angles, index in (([0.2, 0.0], 0), ([0.2, 1.0], 0), ([1.0, 0.2], 1)):
+            q = jnp.array(angles)[:, None]
+            direction = jnp.zeros_like(q).at[index].set(1.0)
+            _, tangent = jax.jvp(project, (q,), (direction,))
+            _, reverse = jax.vjp(project, q)
+            delta = 1e-6 * direction
+            expected = (project(q + delta) - project(q - delta)) / 2e-6
+            np.testing.assert_allclose(tangent, expected, atol=1e-9)
+            np.testing.assert_allclose(reverse(direction)[0], expected, atol=1e-9)
