@@ -9,6 +9,7 @@ import pytest
 
 from soromox import model as sm
 from soromox.execution.jax.mechanics import motion, recursive
+from soromox.execution.jax.mechanics.inertia import project_spatial_inertia
 from tests.cases.mechanisms import filtered_flexor
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 
@@ -125,3 +126,38 @@ def test_combined_projection(boundary_width: int) -> None:
             actual = recursive._condense(matrix, attachment, load)
             for value, reference in zip(actual, expected, strict=True):
                 np.testing.assert_allclose(value, reference, atol=1e-12, rtol=1e-12)
+
+
+def test_spatial_inertia_contraction() -> None:
+    """Check grouped kinetic forms and their derivatives against a sum over sites."""
+    rng = np.random.default_rng(18)
+    with jax.enable_x64(True):
+        columns = jnp.asarray(rng.normal(size=(2, 5, 6, 9)))
+        factors = jnp.asarray(rng.normal(size=(2, 5, 3, 3)))
+        tensors = factors @ factors.mT
+        masses = jnp.asarray(rng.uniform(size=(2, 5)))
+
+        def project(motion: jax.Array, mass: jax.Array) -> jax.Array:
+            """Project two blocks independently.
+
+            Args:
+                motion: Angular and linear columns at each site.
+                mass: Mass at each site.
+
+            Returns:
+                Generalized inertia matrices in block order.
+            """
+            return jax.vmap(project_spatial_inertia)(
+                motion[:, :, :3], motion[:, :, 3:], tensors, mass
+            )
+
+        value, derivative = jax.jvp(
+            project, (columns, masses), (columns, jnp.ones_like(masses))
+        )
+        angular, linear = columns[:, :, :3], columns[:, :, 3:]
+        gram = linear.mT @ linear
+        expected = (
+            angular.mT @ tensors @ angular + masses[..., None, None] * gram
+        ).sum(1)
+        np.testing.assert_allclose(value, expected, atol=1e-12)
+        np.testing.assert_allclose(derivative, 2 * expected + gram.sum(1), atol=1e-12)

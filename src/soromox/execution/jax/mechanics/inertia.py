@@ -58,3 +58,22 @@ def project_planar_wrench(
         Generalized efforts summed over the sites in this block.
     """
     return angular_z.T @ moment_z + jnp.einsum("sin,si->n", linear_xy, force_xy)
+
+
+def project_spatial_inertia(
+    angular: Array, linear: Array, inertia: Array, mass: Array
+) -> Array:
+    """Accumulate spatial inertia without materializing a matrix per site.
+
+    Args:
+        angular: Angular velocity maps with shape (sites, 3, columns).
+        linear: Center velocity maps with shape (sites, 3, columns).
+        inertia: Center inertia tensors in world axes, one per site.
+        mass: Mass at each center.
+
+    Returns:
+        Kinetic form in the supplied motion columns.
+    """
+    return jnp.einsum("sin,sij,sjm->nm", angular, inertia, angular) + jnp.einsum(
+        "s,sin,sim->nm", mass, linear, linear
+    )

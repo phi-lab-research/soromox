@@ -19,7 +19,12 @@ from ..math.linear_algebra import (
     solve_with_factors,
 )
 from .coordinate_impedance import solve_with_coordinate_impedance
-from .inertia import RecursiveInertia, project_planar_inertia, project_planar_wrench
+from .inertia import (
+    RecursiveInertia,
+    project_planar_inertia,
+    project_planar_wrench,
+    project_spatial_inertia,
+)
 from .mechanical_properties import mechanical_properties
 from .motion import attachment_motion_maps, eval_motion
 
@@ -138,11 +143,11 @@ def eval_recursive_dynamics(
         # Retain all local strain coordinates, irrespective of basis order.
         angular = jnp.concatenate((angular[:, :, 2:5], angular[:, :, 6:]), axis=2)
         linear = jnp.concatenate((linear[:, :, 2:5], linear[:, :, 6:]), axis=2)
+    # Each block owns a contiguous run of sites. Equal runs can be
+    # contracted in one batched operation without a matrix for each site.
+    site_counts = np.bincount(owners, minlength=count)
+    uniform_site_counts = bool(np.all(site_counts == site_counts[0]))
     if planar:
-        # Sources are contiguous by owner. Equal site counts allow one contraction
-        # per block. For uneven counts project each site before summing by owner.
-        site_counts = np.bincount(owners, minlength=count)
-        uniform_site_counts = bool(np.all(site_counts == site_counts[0]))
         num_groups = count if uniform_site_counts else len(sites)
         sites_per_group = int(site_counts[0]) if uniform_site_counts else 1
         num_columns = angular.shape[-1]
@@ -164,6 +169,16 @@ def eval_recursive_dynamics(
             )
             blocks = (
                 kinetic if uniform_site_counts else _group_sum(kinetic, owners, count)
+            )
+        elif uniform_site_counts and q.dtype == jnp.float64:
+            # Retain the original ordered reductions in single precision.
+            sites_per_block = int(site_counts[0])
+            shape = (count, sites_per_block, 3, angular.shape[-1])
+            blocks = jax.vmap(project_spatial_inertia)(
+                angular.reshape(shape),
+                linear.reshape(shape),
+                tensor[sites].reshape(count, sites_per_block, 3, 3),
+                mass[sites].reshape(count, sites_per_block),
             )
         else:
             kinetic = small_matrix_product(

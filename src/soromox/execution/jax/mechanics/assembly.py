@@ -8,7 +8,12 @@ from ...mechanics import DynamicsTerms, layout
 from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
 from ...queries import UnsupportedQueryError
 from .configuration import configuration_rate_matrix
-from .inertia import DenseInertia, project_planar_inertia, project_planar_wrench
+from .inertia import (
+    DenseInertia,
+    project_planar_inertia,
+    project_planar_wrench,
+    project_spatial_inertia,
+)
 from .kinematics import eval_frame_motion
 from .mechanical_properties import mechanical_properties
 from .motion import eval_mass_motion
@@ -197,9 +202,7 @@ def assemble(
         rotation = frames[:, :3, :3]
         world = rotation @ inertia @ rotation.transpose(0, 2, 1)
         if physical_inertia is None:
-            matrix += jnp.einsum(
-                "sin,sij,sjm->nm", angular, world, angular
-            ) + jnp.einsum("s,sin,sim->nm", mass, linear, linear)
+            matrix += project_spatial_inertia(angular, linear, world, mass)
         if acceleration is not None:
             omega = angular @ v
             moment = jnp.einsum("sij,sj->si", world, acceleration[:, :3]) + jnp.cross(
