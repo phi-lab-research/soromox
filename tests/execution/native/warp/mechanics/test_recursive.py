@@ -5,16 +5,68 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+import warp as wp
 
 from soromox import model as sm
 from soromox.execution.warp.math.expressions import linear_algebra
 from soromox.execution.warp.mechanics.expressions import assembly
+from soromox.execution.warp.mechanics.inertia_solve import EffectiveInertiaFactors
+from soromox.execution.warp.mechanics.workspace import runtime_workspace
 from tests.cases.mechanisms import (
     filtered_flexor,
+    mixed_tree,
     serial_model,
 )
 from tests.execution.derivative_cases import check_forward_dynamics_derivatives
 from tests.execution.mechanical_cases import ROD_DYNAMICS_CASES
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_branch_factors(device: str, copy: bool) -> None:
+    """Check retained loads and symmetric boundary inertias on an asymmetric fork.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        copy: Copy factors before overwriting the original workspace.
+    """
+    model = mixed_tree()
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=7,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    params = run.parameters()
+    rng = np.random.default_rng(123)
+    shape = (run.num_worlds, model.num_generalized_velocities)
+    state = run.state(
+        params,
+        q=run.import_arrays(rng.normal(0, 0.2, shape)),
+        v=run.import_arrays(rng.normal(0, 0.1, shape)),
+    )
+    workspace = runtime_workspace(run, "forward_dynamics")
+    group = workspace.groups[model]
+    factors = group.factors
+    # A root has no coupling to a parent. Poison unused slots so an
+    # accidental read cannot be hidden by zero-filled device memory.
+    factors.inertia_coupling_columns.assign(np.full((*shape, 6), np.nan))
+    actual = run.forward_dynamics(params, state, workspace=workspace)
+    assert np.isfinite(actual.numpy()).all()
+    parent = factors.elimination_blocks.numpy()[:, 2]
+    boundary = factors.articulated_inertia.numpy()[:, parent >= 0]
+    assert boundary.shape[1] == 2
+    np.testing.assert_allclose(boundary, boundary.swapaxes(-1, -2), atol=0, rtol=0)
+    saved = EffectiveInertiaFactors.from_workspace(group, copy=copy)
+    if copy:
+        run.forward_dynamics(params, run.state(params), workspace=workspace)
+    loads = rng.normal(size=(run.num_worlds, 5, shape[1]))
+    solution = wp.empty(loads.shape, dtype=wp.float64, device=device)
+    saved.solve_generalized_loads(
+        run.import_arrays(loads), solution, max_concurrent_loads=2
+    )
+    inertia = run.inertia_matrix(params, state).numpy()
+    np.testing.assert_allclose(solution.numpy() @ inertia, loads, rtol=1e-9, atol=1e-9)
 
 
 def test_saved_rod_factors(device: str) -> None:
