@@ -13,145 +13,19 @@ from ..math.spatial import Vec6d, angular_part, linear_part
 from . import magnus
 from .joints import eval_joint_motion
 from .links import eval_link_motion
-from .strain_basis import StrainBasisTable, strain_basis_column
-
-
-@wp.struct
-class Motion:
-    """Pose and motion propagated along a traversal.
-
-    Attributes:
-        rotation: Rotation from the node frame to its reference frame.
-        position: Node origin in reference axes, in meters.
-        velocity: Spatial velocity with angular components first.
-        bias_acceleration: Spatial acceleration at zero generalized acceleration.
-    """
-
-    rotation: wp.mat33d
-    position: wp.vec3d
-    velocity: Vec6d
-    bias_acceleration: Vec6d
-
-
-@wp.struct
-class MotionWorkspace:
-    """Device traversal shared by the dense and recursive evaluations.
-
-    Attributes:
-        steps: Parent indices, motion kinds and local coordinate slices.
-        reference_abscissas: Reference endpoints in meters or link fractions, indexed by world and node.
-        strain_basis: Shared strain component maps and mode values.
-        targets: Output node indices in query order.
-        poses: Writable motion records by world and node.
-        motion_columns: Spatial velocity columns by world, node and coordinate.
-        recursive: Whether to retain relative columns for force recursion.
-        mount_position: Fixed world translation removed from the root mount.
-        translation_node: Free, planar or sliding root increment, or zero.
-        root_displacements: Removed translation in mount axes for closure frames.
-    """
-
-    steps: wp.array2d[wp.float64]
-    reference_abscissas: wp.array2d[wp.float64]
-    strain_basis: StrainBasisTable
-    targets: wp.array[int]
-    poses: wp.array2d[Motion]
-    motion_columns: wp.array3d[Vec6d]
-    recursive: bool
-    mount_position: wp.vec3d
-    translation_node: int
-    root_displacements: wp.array[wp.vec3d]
-
-
-@wp.func
-def reference_origin(motion: MotionWorkspace, world: int) -> wp.vec3d:
-    """Restore the world origin of the recursive reference frame.
-
-    Args:
-        motion: Composed motion with closure targets.
-        world: Local world index.
-
-    Returns:
-        World position of the reference point used for spatial columns.
-    """
-    origin = motion.mount_position
-    node = motion.translation_node
-    if node > 0:
-        parent = int(motion.steps[node, traversal.PARENT])
-        origin += (
-            motion.poses[world, parent].rotation * motion.root_displacements[world]
-        )
-    return origin
-
-
-@wp.func
-def spatial_vector(angular: wp.vec3d, linear: wp.vec3d) -> Vec6d:
-    """Pack angular and linear components.
-
-    Args:
-        angular: Angular vector.
-        linear: Linear vector.
-
-    Returns:
-        Angular first spatial vector.
-    """
-    return Vec6d(angular[0], angular[1], angular[2], linear[0], linear[1], linear[2])
-
-
-@wp.func
-def transport(frame: Motion, value: Vec6d) -> Vec6d:
-    """Apply the spatial adjoint from a local frame to the reference origin.
-
-    Args:
-        frame: Pose relative to the traversal origin.
-        value: Local screw.
-
-    Returns:
-        Screw about the reference origin in world axes.
-    """
-    angular = frame.rotation * angular_part(value)
-    return spatial_vector(
-        angular, frame.rotation * linear_part(value) + wp.cross(frame.position, angular)
-    )
-
-
-@wp.func
-def compose_velocity_and_bias_acceleration(
-    base: Motion, local_velocity: Vec6d, local_bias_acceleration: Vec6d
-) -> tuple[Vec6d, Vec6d]:
-    """Transport a relative twist and its bias acceleration into the reference frame.
-
-    Args:
-        base: Parent motion in the reference frame.
-        local_velocity: Relative spatial twist in parent axes.
-        local_bias_acceleration: Relative twist rate at zero generalized acceleration.
-
-    Returns:
-        Child spatial velocity and bias acceleration about the reference origin.
-    """
-    relative_velocity = transport(base, local_velocity)
-    bias_acceleration = (
-        base.bias_acceleration
-        + transport(base, local_bias_acceleration)
-        + se3._ad_action(base.velocity, relative_velocity)
-    )
-    return base.velocity + relative_velocity, bias_acceleration
-
-
-@wp.func
-def point_column(value: Vec6d, position: wp.vec3d) -> Vec6d:
-    """Shift a spatial column to a moving point.
-
-    Args:
-        value: World screw at the origin.
-        position: Point in world axes.
-
-    Returns:
-        Angular and linear velocity at the point.
-    """
-    return spatial_vector(
-        angular_part(value),
-        linear_part(value) + wp.cross(angular_part(value), position),
-    )
+from .motion import (
+    Motion,
+    MotionWorkspace,
+    compose_velocity_and_bias_acceleration,
+    load_column,
+    load_motion,
+    point_column,
+    spatial_vector,
+    store_column,
+    store_motion,
+    transport,
+)
+from .strain_basis import strain_basis_column
 
 
 @wp.func
@@ -277,7 +151,7 @@ def eval_increment(
                         -wp.cross(angular_part(base_speed), linear_part(base_speed)),
                     ),
                 )
-        motion_workspace.poses[local_world_id, node] = root_motion
+        store_motion(motion_workspace, local_world_id, node, root_motion)
         return valid
     if kind == traversal.FIXED:
         for a in range(4):
@@ -312,7 +186,7 @@ def eval_increment(
                 transform = se3.exp(xi)
     current = Motion()
     if reuse_poses_and_columns:
-        current = motion_workspace.poses[local_world_id, node]
+        current = load_motion(motion_workspace, local_world_id, node)
     else:
         translation = wp.vec3d(transform[0, 3], transform[1, 3], transform[2, 3])
         if node == motion_workspace.translation_node:
@@ -345,7 +219,7 @@ def eval_increment(
         for j in range(lo, hi):
             col = Vec6d()
             if not motion_workspace.recursive and not independent:
-                col = motion_workspace.motion_columns[local_world_id, parent, j]
+                col = load_column(motion_workspace, local_world_id, parent, j)
             if j >= start and j < stop:
                 local = screw
                 if kind == traversal.BACKBONE:
@@ -395,9 +269,7 @@ def eval_increment(
                         )
                 col = col + transport(base, local)
             if not reuse_poses_and_columns:
-                motion_workspace.motion_columns[local_world_id, node, j - shift_col] = (
-                    col
-                )
+                store_column(motion_workspace, local_world_id, node, j - shift_col, col)
         if compute_bias_acceleration:
             local_velocity = Vec6d()
             local_bias_acceleration = Vec6d()
@@ -436,7 +308,7 @@ def eval_increment(
             )
             current.velocity = composed_velocity
             current.bias_acceleration = bias_acceleration
-    motion_workspace.poses[local_world_id, node] = current
+    store_motion(motion_workspace, local_world_id, node, current)
     return valid
 
 
@@ -469,11 +341,11 @@ def eval_frame_motion(
     steps = motion_workspace.steps
     root = Motion()
     root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
-    motion_workspace.poses[local_world_id, 0] = root
+    store_motion(motion_workspace, local_world_id, 0, root)
     valid = bool(True)
     for j in range(num_dofs):
         if compute_columns and not motion_workspace.recursive:
-            motion_workspace.motion_columns[local_world_id, 0, j] = Vec6d()
+            store_column(motion_workspace, local_world_id, 0, j, Vec6d())
         if not wp.isfinite(packed_params[local_world_id, offset + j]):
             valid = False
     for node in range(1, steps.shape[0]):
@@ -485,7 +357,7 @@ def eval_frame_motion(
             offset,
             num_dofs,
             node,
-            motion_workspace.poses[local_world_id, parent],
+            load_motion(motion_workspace, local_world_id, parent),
             compute_columns,
             compute_bias_acceleration,
             False,

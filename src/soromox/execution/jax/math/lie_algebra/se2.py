@@ -36,7 +36,35 @@ def exp(xi: Array) -> Array:
     Returns:
         Embedded planar exponential.
     """
+    return pose(*exp_to_pose_coordinates(xi))
+
+
+def exp_to_pose_coordinates(xi: Array) -> Array:
+    """Evaluate the planar exponential without embedding a spatial matrix.
+
+    Args:
+        xi: Rotation and two linear exponential coordinates.
+
+    Returns:
+        Angle in radians followed by x and y displacement in meters.
+    """
     angle, x, y = xi
     a = sine_over_angle(angle)
     b = 0.5 * angle * sine_over_angle(0.5 * angle) ** 2
-    return pose(angle, a * x - b * y, b * x + a * y)
+    return jnp.stack((angle, a * x - b * y, b * x + a * y))
+
+
+def compose_pose(parent: Array, local: Array) -> Array:
+    """Compose two planar increments in angle and translation coordinates.
+
+    Args:
+        parent: Parent pose in the reference frame.
+        local: Child pose in the parent frame.
+
+    Returns:
+        Child angle and translation in the reference frame.
+    """
+    angle, x, y = parent
+    delta, u, v = local
+    c, s = jnp.cos(angle), jnp.sin(angle)
+    return jnp.stack((angle + delta, x + c * u - s * v, y + s * u + c * v))

@@ -23,7 +23,7 @@ from ..mechanics.kernels.frame_response import (
     frame_jacobian_column,
     frame_velocity_and_bias,
 )
-from ..mechanics.kinematics import MotionWorkspace, reference_origin
+from ..mechanics.motion import MotionWorkspace, reference_origin
 from ..mechanics.workspace import _MechanicsBuffers
 from ..scheduling import commands as submit
 from .kernels.cpu.equations import evaluate_world_rates_cpu_kernel

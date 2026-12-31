@@ -4,7 +4,8 @@
 import warp as wp
 
 from ....status import StatusCode
-from ..kinematics import MotionWorkspace, eval_frame_motion, point_column
+from ..kinematics import eval_frame_motion
+from ..motion import MotionWorkspace, point_column
 
 wp.set_module_options({"enable_backward": False})
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))

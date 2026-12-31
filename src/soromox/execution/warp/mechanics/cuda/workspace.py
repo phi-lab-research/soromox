@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -16,6 +16,7 @@ from ..kernels import CudaSiteContributions
 from ..kernels.cuda.block_elimination import COOPERATIVE, FUSED, EliminationConfig
 from ..recursive import (
     BlockSiteContributions,
+    PlanarBlockSiteContributions,
 )
 
 
@@ -159,7 +160,7 @@ class CudaRecursiveStages:
     valid: wp.array
     block_status_codes: wp.array
     elimination_config: EliminationConfig
-    projected_sites: BlockSiteContributions
+    projected_sites: BlockSiteContributions | PlanarBlockSiteContributions
 
 
 def _allocate_cuda_block_sites(
@@ -168,7 +169,7 @@ def _allocate_cuda_block_sites(
     num_sites: int,
     num_worlds: int,
     device: Any,
-) -> BlockSiteContributions:
+) -> BlockSiteContributions | PlanarBlockSiteContributions:
     """Pack site projection scratch by the width of the owning block.
 
     Args:
@@ -200,13 +201,19 @@ def _allocate_cuda_block_sites(
                     boundary_columns += width
                 columns += width
                 entries += width * (width + 1) // 2
-    sites = BlockSiteContributions()
+    is_planar = elimination_config.is_planar
+    sites = PlanarBlockSiteContributions() if is_planar else BlockSiteContributions()
+    vector = wp.vec3d if is_planar else Vec6d
     sites.ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
     sites.boundary_offsets = wp.array(boundary_offsets, dtype=wp.vec2i, device=device)
-    sites.inertia = wp.empty((boundary_sites, num_worlds), dtype=Mat6, device=device)
-    sites.wrench = wp.empty((boundary_sites, num_worlds), dtype=Vec6d, device=device)
+    sites.inertia = wp.empty(
+        (boundary_sites, num_worlds),
+        dtype=wp.mat33d if is_planar else Mat6,
+        device=device,
+    )
+    sites.wrench = wp.empty((boundary_sites, num_worlds), dtype=vector, device=device)
     sites.momentum = wp.empty(
-        (boundary_columns, num_worlds), dtype=Vec6d, device=device
+        (boundary_columns, num_worlds), dtype=vector, device=device
     )
     sites.effort = wp.empty((columns, num_worlds), dtype=wp.float64, device=device)
     sites.passive_force = wp.empty_like(sites.effort)
@@ -267,6 +274,8 @@ def allocate_cuda_tree_stages(
             ),
             COOPERATIVE[-1],
         )
+    if motion_traversal.is_planar:
+        elimination_config = replace(elimination_config, is_planar=True)
     return CudaRecursiveStages(
         motion,
         _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device),
@@ -279,5 +288,9 @@ def allocate_cuda_tree_stages(
             block_schedule, elimination_config, len(active_sites), num_worlds, device
         )
         if active_sites is not None
-        else BlockSiteContributions(),
+        else (
+            PlanarBlockSiteContributions()
+            if motion_traversal.is_planar
+            else BlockSiteContributions()
+        ),
     )

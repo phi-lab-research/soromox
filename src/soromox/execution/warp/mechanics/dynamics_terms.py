@@ -14,8 +14,9 @@ from .assembly import (
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
 )
-from .kinematics import MotionWorkspace, eval_frame_motion, point_column
+from .kinematics import eval_frame_motion
 from .mechanical_properties import update_cached_params
+from .motion import MotionWorkspace, load_motion, point_column
 
 # Products use the recorded derivative instructions. Avoid generating a second adjoint
 # of the full motion traversal for these value kernels.
@@ -242,7 +243,9 @@ def evaluate_dynamics_term_kernel(
             if body.mass < zero:
                 valid = False
             if include_kinetic_energy or include_gravitational_energy:
-                motion = motion_workspace.poses[world, motion_workspace.targets[site]]
+                motion = load_motion(
+                    motion_workspace, world, motion_workspace.targets[site]
+                )
                 position = motion.position + motion.rotation * body.com
                 if include_gravitational_energy:
                     acceleration = wp.vec3d(

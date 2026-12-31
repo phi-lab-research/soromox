@@ -6,13 +6,13 @@ import warp as wp
 from ...mechanics import layout, traversal
 from ..math.lie_algebra import se3
 from ..math.spatial import Vec6d, angular_part, linear_part
-from .kinematics import MotionWorkspace, point_column
 from .mechanical_properties import (
     DynamicsWorkspace,
     MassProperties,
     SectionProperties,
     eval_section_properties,
 )
+from .motion import MotionWorkspace, load_column, load_motion, point_column
 from .strain_basis import strain_basis_column
 
 
@@ -438,7 +438,7 @@ def point_dynamics(
     Returns:
         Center position, inertia about the center, acceleration and moment.
     """
-    motion = motion_workspace.poses[world, node]
+    motion = load_motion(motion_workspace, world, node)
     position = motion.position + motion.rotation * body.com
     tensor = wp.mat33d()
     if dynamics_workspace.supports_planar_inertia:
@@ -494,7 +494,7 @@ def accumulate_point_inertia(
     )
     coriolis_offset = num_dofs * num_dofs
     for a in range(num_dofs):
-        first = point_column(motion_workspace.motion_columns[world, node, a], position)
+        first = point_column(load_column(motion_workspace, world, node, a), position)
         linear = linear_part(first)
         angular = angular_part(first)
         if compute_gravity:
@@ -508,7 +508,7 @@ def accumulate_point_inertia(
         if compute_inertia:
             for b in range(a + 1):
                 second = point_column(
-                    motion_workspace.motion_columns[world, node, b], position
+                    load_column(motion_workspace, world, node, b), position
                 )
                 value = body.mass * wp.dot(linear, linear_part(second))
                 if dynamics_workspace.supports_planar_inertia:

@@ -1,6 +1,9 @@
 # ruff: noqa: UP018
 """Independent branch work for recursive CUDA forward dynamics."""
 
+from dataclasses import replace
+from typing import Any
+
 import warp as wp
 
 from .....mechanics import layout, traversal
@@ -11,12 +14,16 @@ from ...assembly import (
     eval_site_mass_properties,
     has_projection,
 )
-from ...kinematics import MotionWorkspace, active_columns, transport
+from ...kinematics import active_columns
 from ...mechanical_properties import update_cached_params
+from ...motion import MotionWorkspace, load_motion, transport
 from ...recursive import (
     BlockSiteContributions,
+    PlanarBlockSiteContributions,
+    PlanarRecursiveFactors,
     RecursiveFactors,
     accumulate_columns,
+    boundary_column,
     eliminate_block,
     eval_site_inertia_and_wrench,
     recover_block,
@@ -90,10 +97,10 @@ def initialize_tree_cuda_kernel(
     status_codes[world] = wp.where(ok, 0, _INVALID)
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False, module="unique")
 def compose_branches_cuda_kernel(
     motion_workspace: MotionWorkspace,
-    recursive_factors: RecursiveFactors,
+    recursive_factors: Any,
     prefixes: wp.array[int],
     nodes: wp.array[int],
     ranges: wp.array[int],
@@ -121,7 +128,7 @@ def compose_branches_cuda_kernel(
         if node == 0:
             continue
         parent = int(motion_workspace.steps[node, traversal.PARENT])
-        base = motion_workspace.poses[world, parent]
+        base = load_motion(motion_workspace, world, parent)
         compose_cuda_node_pose(
             motion_workspace, world, node, base, compute_bias_acceleration
         )
@@ -139,14 +146,14 @@ def compose_branches_cuda_kernel(
             )
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False, module="unique")
 def project_block_sites_cuda_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
     motion_workspace: MotionWorkspace,
     dynamics_workspace: DynamicsWorkspace,
-    sites: BlockSiteContributions,
+    sites: Any,
 ) -> None:
     """Project independent mass sites before the inward tree traversal.
 
@@ -206,7 +213,12 @@ def project_block_sites_cuda_kernel(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
     inertia, wrench = eval_site_inertia_and_wrench(
-        dynamics_workspace, motion_workspace, world, physical_site, gravity
+        dynamics_workspace,
+        motion_workspace,
+        world,
+        physical_site,
+        gravity,
+        sites.wrench,
     )
     reuse = has_projection(dynamics_workspace, world)
     boundary = sites.boundary_offsets[site]
@@ -215,7 +227,9 @@ def project_block_sites_cuda_kernel(
             sites.inertia[boundary[0], world] = inertia
         sites.wrench[boundary[0], world] = wrench
     for a in range(width):
-        screw = motion_workspace.motion_columns[world, node, a]
+        screw = boundary_column(
+            motion_workspace.motion_columns[world, node, a], sites.wrench
+        )
         if not dynamics_workspace.inertia_only:
             sites.effort[site_range[2] + a, world] = wp.dot(wrench, screw)
         if reuse:
@@ -226,13 +240,16 @@ def project_block_sites_cuda_kernel(
         row = site_range[3] + a * (a + 1) // 2
         for k in range(a + 1):
             sites.inertia_triangle[row + k, world] = wp.dot(
-                momentum, motion_workspace.motion_columns[world, node, k]
+                momentum,
+                boundary_column(
+                    motion_workspace.motion_columns[world, node, k], sites.wrench
+                ),
             )
 
 
 @wp.func
 def recover_cuda_branch(
-    recursive_factors: RecursiveFactors,
+    recursive_factors: Any,
     motion_workspace: MotionWorkspace,
     nodes: wp.array[int],
     ranges: wp.array[int],
@@ -282,6 +299,14 @@ def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel
         A branch kernel retaining only the applicable site assembly code.
     """
 
+    factor_type = (
+        PlanarRecursiveFactors if elimination_config.is_planar else RecursiveFactors
+    )
+    site_type = (
+        PlanarBlockSiteContributions
+        if elimination_config.is_planar
+        else BlockSiteContributions
+    )
     use_projected_sites = elimination_config.threads_per_group > 1
     groups = elimination_config.groups
     block_dim = elimination_config.block_dim
@@ -296,8 +321,8 @@ def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel
         num_dofs: int,
         motion_workspace: MotionWorkspace,
         dynamics_workspace: DynamicsWorkspace,
-        recursive_factors: RecursiveFactors,
-        projected_sites: BlockSiteContributions,
+        recursive_factors: factor_type,
+        projected_sites: site_type,
         nodes: wp.array[int],
         ranges: wp.array[int],
         first_branch: int,
@@ -419,13 +444,14 @@ def _make_elimination_kernel(elimination_config: EliminationConfig) -> wp.Kernel
 
 ELIMINATION_KERNELS = {
     elimination_config: _make_elimination_kernel(elimination_config)
-    for elimination_config in (FUSED, *COOPERATIVE)
+    for config in (FUSED, *COOPERATIVE)
+    for elimination_config in (config, replace(config, is_planar=True))
 }
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False, module="unique")
 def recover_branches_cuda_kernel(
-    recursive_factors: RecursiveFactors,
+    recursive_factors: Any,
     motion_workspace: MotionWorkspace,
     nodes: wp.array[int],
     ranges: wp.array[int],

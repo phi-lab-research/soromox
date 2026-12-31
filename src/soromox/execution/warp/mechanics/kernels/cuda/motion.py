@@ -12,15 +12,19 @@ from ...assembly import (
     initialize_armature_and_passive_terms,
     match_projection,
 )
-from ...kinematics import (
+from ...kinematics import active_columns, eval_increment
+from ...mechanical_properties import update_cached_params
+from ...motion import (
     Motion,
     MotionWorkspace,
-    active_columns,
+    column_count,
     compose_velocity_and_bias_acceleration,
-    eval_increment,
+    load_column,
+    load_motion,
+    store_column,
+    store_motion,
     transport,
 )
-from ...mechanical_properties import update_cached_params
 
 wp.set_module_options({"enable_backward": False})
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
@@ -89,7 +93,7 @@ def compose_cuda_node_pose(
     Returns:
         None. Store the world motion at the node.
     """
-    local = motion_workspace.poses[world, node]
+    local = load_motion(motion_workspace, world, node)
     current = Motion()
     current.rotation = base.rotation * local.rotation
     current.position = base.position + base.rotation * local.position
@@ -99,7 +103,7 @@ def compose_cuda_node_pose(
         )
         current.velocity = composed_velocity
         current.bias_acceleration = bias_acceleration
-    motion_workspace.poses[world, node] = current
+    store_motion(motion_workspace, world, node, current)
 
 
 @wp.func
@@ -115,9 +119,9 @@ def initialize_motion_root(motion_workspace: MotionWorkspace, world: int) -> Non
     """
     root = Motion()
     root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
-    motion_workspace.poses[world, 0] = root
-    for j in range(motion_workspace.motion_columns.shape[2]):
-        motion_workspace.motion_columns[world, 0, j] = Vec6d()
+    store_motion(motion_workspace, world, 0, root)
+    for j in range(column_count(motion_workspace)):
+        store_column(motion_workspace, world, 0, j, Vec6d())
 
 
 @wp.func
@@ -199,7 +203,7 @@ def compose_motion_cuda_kernel(
     )
     for node in range(1, motion_workspace.steps.shape[0]):
         parent = int(motion_workspace.steps[node, traversal.PARENT])
-        base = motion_workspace.poses[world, parent]
+        base = load_motion(motion_workspace, world, parent)
         compose_cuda_node_pose(
             motion_workspace, world, node, base, not dynamics_workspace.inertia_only
         )
@@ -234,10 +238,10 @@ def compose_motion_columns_cuda_kernel(motion_workspace: MotionWorkspace) -> Non
     for node in range(1, motion_workspace.steps.shape[0]):
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         start, stop = active_columns(motion_workspace, node)
-        column = motion_workspace.motion_columns[world, parent, column_index]
+        column = load_column(motion_workspace, world, parent, column_index)
         if start <= column_index and column_index < stop:
             column += transport(
-                motion_workspace.poses[world, parent],
-                motion_workspace.motion_columns[world, node, column_index],
+                load_motion(motion_workspace, world, parent),
+                load_column(motion_workspace, world, node, column_index),
             )
-        motion_workspace.motion_columns[world, node, column_index] = column
+        store_column(motion_workspace, world, node, column_index, column)

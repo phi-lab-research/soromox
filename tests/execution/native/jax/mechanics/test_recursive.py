@@ -5,6 +5,7 @@ from unittest.mock import patch
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from soromox import model as sm
 from soromox.execution.jax.mechanics import motion, recursive
@@ -71,7 +72,9 @@ def test_inward_pass() -> None:
 
     with (
         jax.default_matmul_precision("tensorfloat32"),
-        patch.object(motion, "compose_tree", wraps=motion.compose_tree) as traversal,
+        patch.object(
+            motion, "eval_relative_motion", wraps=motion.eval_relative_motion
+        ) as traversal,
         patch.object(recursive, "solve_block", wraps=checked_solve) as solve,
         patch.object(jnp.linalg, "cholesky", side_effect=AssertionError),
     ):
@@ -84,21 +87,34 @@ def test_inward_pass() -> None:
     assert solve.call_args.args[1].shape == (2, 7)
 
 
-def test_combined_projection() -> None:
-    """Compare all seven condensed columns with separate inertia and load products."""
+@pytest.mark.parametrize("boundary_width", [0, 3, 6])
+def test_combined_projection(boundary_width: int) -> None:
+    """Compare combined condensation with separate inertia and load products.
+
+    Args:
+        boundary_width: Incoming directions at a root, planar or spatial block.
+    """
     with jax.enable_x64(True):
         rng = np.random.default_rng(37)
-        for width in (1, 2, 6):
-            size = 6 + width
+        for width in (1, 2, 3, 6):
+            size = boundary_width + width
             basis = rng.normal(size=(size, size))
             matrix = jnp.asarray(basis.T @ basis + np.eye(size))
-            attachment = jnp.asarray(rng.normal(size=(6, size)))
+            attachment = jnp.asarray(rng.normal(size=(boundary_width, size)))
             load = jnp.asarray(rng.normal(size=size))
-            coupling = np.asarray(matrix[6:, :6])
-            inertia = np.asarray(matrix[6:, 6:])
-            solved = np.linalg.solve(inertia, np.column_stack((coupling, load[6:])))
-            reduced = np.asarray(matrix[:6, :6]) - coupling.T @ solved[:, :6]
-            net = np.asarray(load[:6]) - coupling.T @ solved[:, 6]
+            coupling = np.asarray(matrix[boundary_width:, :boundary_width])
+            inertia = np.asarray(matrix[boundary_width:, boundary_width:])
+            solved = np.linalg.solve(
+                inertia, np.column_stack((coupling, load[boundary_width:]))
+            )
+            reduced = (
+                np.asarray(matrix[:boundary_width, :boundary_width])
+                - coupling.T @ solved[:, :boundary_width]
+            )
+            net = (
+                np.asarray(load[:boundary_width])
+                - coupling.T @ solved[:, boundary_width]
+            )
             transform = np.asarray(attachment)
             expected = (
                 np.linalg.cholesky(inertia),

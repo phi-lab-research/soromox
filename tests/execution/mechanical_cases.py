@@ -975,6 +975,60 @@ def check_planar_dynamics(prepare: Prepare, host: ToHost, *, rolling: bool) -> N
     for projected, spatial in zip(*results, strict=True):
         np.testing.assert_allclose(projected, spatial, atol=1.0e-12)
 
+    if not rolling:
+        _check_planar_chain(prepare, host)
+
+
+def _check_planar_chain(prepare: Prepare, host: ToHost) -> None:
+    """Compare a chain with mixed basis orders and its spatial embedding.
+
+    Args:
+        prepare: Bind one world with the selected solver.
+        host: Copy results to the host.
+    """
+    results = []
+    for plane in ("xy", None):
+        first, second = (
+            sm.LinkSpec(
+                name,
+                length=0.15,
+                density=1000.0,
+                cross_section=sm.CrossSection.circular(radius=0.01),
+                material=sm.IsotropicMaterial(1e6, 0.3),
+                strain_plane=plane,
+            )
+            for name in ("first", "second")
+        )
+        spec = sm.ModelSpec(first).attach(second, parent=first.tip)
+        model = spec.build(
+            spatial_discretization={
+                first: sm.GVS.legendre(order=0, strain_components=("kappa_z",)),
+                second: sm.GVS.legendre(
+                    order=1, strain_components=("kappa_z", "sigma_x")
+                ),
+            }
+        )
+        run = prepare(model)
+        params = run.parameters()
+        values = np.array([[0.3, -0.2, 0.1, 0.02, -0.01]])
+        state = run.state(
+            params, q=run.import_arrays(values), v=run.import_arrays(2 * values)
+        )
+        terms = run.dynamics_terms(params, state)
+        results.append(
+            tuple(
+                host(x)
+                for x in (
+                    terms.inertia_matrix,
+                    terms.coriolis_force,
+                    terms.gravity_force,
+                    run.forward_dynamics(params, state),
+                )
+            )
+        )
+    for planar, spatial in zip(*results, strict=True):
+        np.testing.assert_allclose(planar, spatial, atol=1e-9, rtol=1e-9)
+
 
 def check_branch_selection(prepare: Prepare, array: ArrayFactory, host: ToHost) -> None:
     """Check traversal order and a floating branch with noncontiguous columns.

@@ -102,7 +102,7 @@ def factor_block(matrix: Array) -> Array:
     Returns:
         Lower Cholesky factor. A failed pivot produces a nonfinite entry.
     """
-    if matrix.shape[0] > 2:
+    if matrix.shape[0] > 3:
         return jnp.linalg.cholesky(matrix)
     first = jnp.sqrt(jnp.where(matrix[0, 0] > 0, matrix[0, 0], jnp.nan))
     if matrix.shape[0] == 1:
@@ -110,7 +110,18 @@ def factor_block(matrix: Array) -> Array:
     lower = (matrix[0, 1] + matrix[1, 0]) * (0.5 / first)
     pivot = matrix[1, 1] - lower * lower
     second = jnp.sqrt(jnp.where(pivot > 0, pivot, jnp.nan))
-    return jnp.array([[first, 0.0], [lower, second]], dtype=matrix.dtype)
+    if matrix.shape[0] == 2:
+        return jnp.array([[first, 0.0], [lower, second]], dtype=matrix.dtype)
+    # A complete planar strain block has one angular and two linear modes.
+    # Keep the final pivot in the same computation as its coupling columns.
+    left = (matrix[2, 0] + matrix[0, 2]) * (0.5 / first)
+    middle = ((matrix[2, 1] + matrix[1, 2]) * 0.5 - lower * left) / second
+    pivot = matrix[2, 2] - left * left - middle * middle
+    third = jnp.sqrt(jnp.where(pivot > 0, pivot, jnp.nan))
+    return jnp.array(
+        [[first, 0.0, 0.0], [lower, second, 0.0], [left, middle, third]],
+        dtype=matrix.dtype,
+    )
 
 
 def solve_block(factor: Array, rhs: Array) -> Array:
@@ -123,14 +134,21 @@ def solve_block(factor: Array, rhs: Array) -> Array:
     Returns:
         Solution with the same shape as the right hand side.
     """
-    if factor.shape[0] > 2:
+    if factor.shape[0] > 3:
         return jax.scipy.linalg.cho_solve((factor, True), rhs)
     first = rhs[0] / factor[0, 0]
     if factor.shape[0] == 1:
         return (first / factor[0, 0])[None]
-    last = (rhs[1] - factor[1, 0] * first) / factor[1, 1]
-    second = last / factor[1, 1]
-    return jnp.stack(((first - factor[1, 0] * second) / factor[0, 0], second))
+    second = (rhs[1] - factor[1, 0] * first) / factor[1, 1]
+    tail = ()
+    if factor.shape[0] == 3:
+        last = (rhs[2] - factor[2, 0] * first - factor[2, 1] * second) / factor[2, 2]
+        third = last / factor[2, 2]
+        second -= factor[2, 1] * third
+        first -= factor[2, 0] * third
+        tail = (third,)
+    second /= factor[1, 1]
+    return jnp.stack(((first - factor[1, 0] * second) / factor[0, 0], second, *tail))
 
 
 _Loads = TypeVar("_Loads")

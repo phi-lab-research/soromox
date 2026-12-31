@@ -1,6 +1,8 @@
 # ruff: noqa: UP018
 """Warp CPU kernels for coordinate impedance."""
 
+from typing import Any
+
 import warp as wp
 
 from ...assembly import DynamicsWorkspace
@@ -8,9 +10,8 @@ from ...coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     _solve_impedance_efforts,
 )
-from ...kinematics import MotionWorkspace
+from ...motion import MotionWorkspace
 from ...recursive import (
-    RecursiveFactors,
     solve_recursive_dynamics,
 )
 
@@ -25,7 +26,7 @@ def forward_dynamics_with_impedance_cpu_kernel(
     num_dofs: int,
     motion_workspace: MotionWorkspace,
     dynamics_workspace: DynamicsWorkspace,
-    factors: RecursiveFactors,
+    factors: Any,
     impedance_workspace: CoordinateImpedanceWorkspace,
     result: wp.array2d[wp.float64],
     status_codes: wp.array[int],

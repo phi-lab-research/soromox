@@ -120,8 +120,13 @@ def eval_recursive_dynamics(
     if not v.size:
         return generalized_input.T, jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
 
-    # One six-dimensional boundary plus the local coordinates. Discard
-    # stationary masses attached directly to the world.
+    # A collection of root blocks has no incoming motion. A planar child
+    # inherits rotation about z and translation along x and y only.
+    planar = dynamics_layout.supports_planar_inertia
+    boundary_width = 3 if planar else 6
+    if not np.any(parents >= 0):
+        boundary_width = 0
+    # Discard stationary masses attached directly to the world.
     owners = np.repeat(np.arange(count, dtype=np.int32), end - begin)
     selected = block_schedule.sources[:, 1] >= 0
     owners = owners[selected]
@@ -129,6 +134,12 @@ def eval_recursive_dynamics(
     angular, linear = attachment_motion_maps(
         positions, columns, anchors[owners], targets, centers=poses[sites, :3, 3]
     )
+    if not boundary_width:
+        angular, linear = angular[:, :, 6:], linear[:, :, 6:]
+    elif planar:
+        # Retain all local strain coordinates, irrespective of basis order.
+        angular = jnp.concatenate((angular[:, :, 2:5], angular[:, :, 6:]), axis=2)
+        linear = jnp.concatenate((linear[:, :, 2:5], linear[:, :, 6:]), axis=2)
     if physical_inertia is not None:
         blocks = physical_inertia.blocks
     else:
@@ -138,13 +149,17 @@ def eval_recursive_dynamics(
         blocks = _group_sum(kinetic, owners, count)
         # Unit pivots on unused padding keep local solves independent of block width.
         diagonal = jnp.append(joint_armature, 1)[indices]
-        blocks = blocks.at[:, 6 + local, 6 + local].add(diagonal)
+        blocks = blocks.at[:, boundary_width + local, boundary_width + local].add(
+            diagonal
+        )
     physical_blocks = blocks
     if effective_inertia_correction is not None:
         local_inertia_correction = jnp.pad(
             effective_inertia_correction, ((0, 1), (0, 0))
         )[indices]
-        blocks = blocks.at[:, 6:, 6:].add(local_inertia_correction)
+        blocks = blocks.at[:, boundary_width:, boundary_width:].add(
+            local_inertia_correction
+        )
     levels = block_schedule.levels
     active_indices = np.flatnonzero(active)
     # A root has no incoming velocity. Give it its own anchor so the unused
@@ -153,6 +168,12 @@ def eval_recursive_dynamics(
     transport = jnp.concatenate(
         attachment_motion_maps(positions, columns, parent_anchors, anchors), axis=1
     )
+    if not boundary_width:
+        transport = transport[:, :0, 6:]
+    elif planar:
+        transport = jnp.concatenate(
+            (transport[:, 2:5, 2:5], transport[:, 2:5, 6:]), axis=2
+        )
     parents = jnp.asarray(parents)
 
     def pack_local_loads(vector: Array) -> Array:
@@ -164,7 +185,7 @@ def eval_recursive_dynamics(
         Returns:
             One padded row per local block.
         """
-        return jnp.pad(jnp.append(vector, 0)[indices], ((0, 0), (6, 0)))
+        return jnp.pad(jnp.append(vector, 0)[indices], ((0, 0), (boundary_width, 0)))
 
     # Project bias wrenches onto boundary and local coordinates. The inward
     # pass transmits both to the parent alongside the condensed inertia.
@@ -212,11 +233,13 @@ def eval_recursive_dynamics(
             base = jnp.where(
                 parents[i] >= 0, attachment_maps[i] @ values[parents[i]], 0
             )
-            acceleration = solved[i, 6:] - factors[i, :, :6] @ base
+            acceleration = (
+                solved[i, boundary_width:] - factors[i, :, :boundary_width] @ base
+            )
             return values.at[i].set(jnp.concatenate((base, acceleration)))
 
         result = jax.lax.fori_loop(0, count, advance, jnp.zeros_like(solved))
-        return result[:, 6:].reshape(-1)[active_indices]
+        return result[:, boundary_width:].reshape(-1)[active_indices]
 
     def eliminate_blocks(
         matrices: Array, attachment_maps: Array, forces: Array
@@ -237,10 +260,13 @@ def eval_recursive_dynamics(
                 levels, _eliminate, (matrices, forces), (attachment_maps,)
             )
             values = _outward_levels(
-                levels, attachment_maps, solved[:, :, 6], solved[:, :, :6]
+                levels,
+                attachment_maps,
+                solved[:, :, boundary_width],
+                solved[:, :, :boundary_width],
             )
-            factors = jnp.concatenate((solved[:, :, :6], lower), axis=2)
-            return values[:, 6:].reshape(-1)[active_indices], factors
+            factors = jnp.concatenate((solved[:, :, :boundary_width], lower), axis=2)
+            return values[:, boundary_width:].reshape(-1)[active_indices], factors
 
         def eliminate(step: int, carry: tuple[Array, Array]) -> tuple[Array, Array]:
             """Eliminate a local block after incorporating child contributions.
@@ -257,8 +283,13 @@ def eval_recursive_dynamics(
             matrix = table[i]
             load = rhs[i]
             lower, solved, projected, net = _condense(matrix, attachment_maps[i], load)
-            table = table.at[i, 6:, 6:].set(lower).at[i, 6:, :6].set(solved[:, :6])
-            rhs = rhs.at[i, 6:].set(solved[:, 6])
+            table = (
+                table.at[i, boundary_width:, boundary_width:]
+                .set(lower)
+                .at[i, boundary_width:, :boundary_width]
+                .set(solved[:, :boundary_width])
+            )
+            rhs = rhs.at[i, boundary_width:].set(solved[:, boundary_width])
             dest = jnp.where(parents[i] < 0, count, parents[i])
             return (
                 table.at[dest].add(projected, mode="drop"),
@@ -266,7 +297,7 @@ def eval_recursive_dynamics(
             )
 
         factors, solved = jax.lax.fori_loop(0, count, eliminate, (matrices, forces))
-        factors = factors[:, 6:, :]
+        factors = factors[:, boundary_width:, :]
         return recover_accelerations(factors, attachment_maps, solved), factors
 
     def effort_residual(
@@ -305,7 +336,7 @@ def eval_recursive_dynamics(
             base = jnp.where(
                 parents[i] >= 0, attachment_maps[i] @ values[parents[i]], 0
             )
-            return values.at[i, :6].set(base)
+            return values.at[i, :boundary_width].set(base)
 
         def project(step: int, values: Array) -> Array:
             """Accumulate the transpose action at a child attachment.
@@ -320,13 +351,13 @@ def eval_recursive_dynamics(
             i = count - 1 - step
             dest = jnp.where(parents[i] < 0, count, parents[i])
             return values.at[dest].add(
-                attachment_maps[i].T @ values[i, :6], mode="drop"
+                attachment_maps[i].T @ values[i, :boundary_width], mode="drop"
             )
 
         motions = jax.lax.fori_loop(0, count, propagate, pack_local_loads(direction))
         loads = jnp.einsum("ijk,ik->ij", matrices, motions) - forces
         result = jax.lax.fori_loop(0, count, project, loads)
-        return result[:, 6:].reshape(-1)[active_indices]
+        return result[:, boundary_width:].reshape(-1)[active_indices]
 
     def solve_with_saved_factors(
         recursive_factors: Array, attachment_maps: Array, force: Array
@@ -351,13 +382,18 @@ def eval_recursive_dynamics(
                 levels,
                 _transfer_load,
                 (loads,),
-                (attachment_maps, recursive_factors[:, :, :6]),
+                (attachment_maps, recursive_factors[:, :, :boundary_width]),
             )
-            solved = jax.vmap(solve_block)(recursive_factors[:, :, 6:], rhs)
+            solved = jax.vmap(solve_block)(
+                recursive_factors[:, :, boundary_width:], rhs
+            )
             values = _outward_levels(
-                levels, attachment_maps, solved, recursive_factors[:, :, :6]
+                levels,
+                attachment_maps,
+                solved,
+                recursive_factors[:, :, :boundary_width],
             )
-            return values[:, 6:].reshape(-1)[active_indices]
+            return values[:, boundary_width:].reshape(-1)[active_indices]
 
         def condense(step: int, values: Array) -> Array:
             """Transfer a child load to its parent boundary.
@@ -372,11 +408,16 @@ def eval_recursive_dynamics(
             i = count - 1 - step
             load = values[i]
             (projected,), (rhs,) = _transfer_load(
-                load, attachment_maps[i], recursive_factors[i, :, :6]
+                load, attachment_maps[i], recursive_factors[i, :, :boundary_width]
             )
-            solved = solve_block(recursive_factors[i, :, 6:], rhs)
+            solved = solve_block(recursive_factors[i, :, boundary_width:], rhs)
             dest = jnp.where(parents[i] < 0, count, parents[i])
-            return values.at[i, 6:].set(solved).at[dest].add(projected, mode="drop")
+            return (
+                values.at[i, boundary_width:]
+                .set(solved)
+                .at[dest]
+                .add(projected, mode="drop")
+            )
 
         loads = jax.lax.fori_loop(0, count, condense, loads)
 
@@ -463,7 +504,7 @@ def _condense(
     """Eliminate a block and project its boundary terms into its parent.
 
     Args:
-        matrix: Local kinetic form including six incoming directions.
+        matrix: Local kinetic form including the incoming motion directions.
         attachment_map: Map from parent coordinates to the incoming motion.
         load: Local force and boundary load.
 
@@ -472,12 +513,15 @@ def _condense(
     """
     # The two coupling blocks must remain exact transposes. Otherwise the
     # Schur complement amplifies their roundoff mismatch down long chains.
-    inertia_coupling_columns = matrix[6:, :6]
-    lower = factor_block(matrix[6:, 6:])
-    solved = solve_block(lower, jnp.column_stack((inertia_coupling_columns, load[6:])))
+    boundary_width = attachment_map.shape[0]
+    inertia_coupling_columns = matrix[boundary_width:, :boundary_width]
+    lower = factor_block(matrix[boundary_width:, boundary_width:])
+    solved = solve_block(
+        lower, jnp.column_stack((inertia_coupling_columns, load[boundary_width:]))
+    )
     update = small_matrix_product(inertia_coupling_columns.T, solved)
-    condensed = matrix[:6, :6] - update[:, :6]
-    net = load[:6] - update[:, 6]
+    condensed = matrix[:boundary_width, :boundary_width] - update[:, :boundary_width]
+    net = load[:boundary_width] - update[:, boundary_width]
     return (
         lower,
         solved,
@@ -516,7 +560,8 @@ def _project(load: Array, attachment: Array) -> tuple[_Columns, _Columns]:
     Returns:
         Transmitted load and the local generalized effort.
     """
-    return (attachment.T @ load[:6],), (load[6:],)
+    boundary_width = attachment.shape[0]
+    return (attachment.T @ load[:boundary_width],), (load[boundary_width:],)
 
 
 def _transfer_load(
@@ -527,13 +572,16 @@ def _transfer_load(
     Args:
         load: Local and incoming forces including child contributions.
         attachment: Parent to child motion map.
-        inertia_coupling_columns: Saved solution for the six boundary directions.
+        inertia_coupling_columns: Saved solution for the incoming boundary directions.
 
     Returns:
         Transmitted load and the local right hand side.
     """
-    boundary = load[:6] - inertia_coupling_columns.T @ load[6:]
-    return (attachment.T @ boundary,), (load[6:],)
+    boundary_width = attachment.shape[0]
+    boundary = (
+        load[:boundary_width] - inertia_coupling_columns.T @ load[boundary_width:]
+    )
+    return (attachment.T @ boundary,), (load[boundary_width:],)
 
 
 def _selection(indices: np.ndarray) -> slice | np.ndarray:
@@ -690,7 +738,7 @@ def _outward_levels(
         rows = run.nodes
         first = _selection(rows[0])
         if last is None:
-            last = jnp.pad(local[first], ((0, 0), (6, 0)))
+            last = jnp.pad(local[first], ((0, 0), (maps.shape[1], 0)))
         else:
             last, _ = advance(last, (run.parent_indices[0], *(x[first] for x in args)))
         motions.append(last)

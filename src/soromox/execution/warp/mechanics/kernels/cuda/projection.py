@@ -12,7 +12,7 @@ from ...assembly import (
     has_projection,
     point_dynamics,
 )
-from ...kinematics import MotionWorkspace, point_column
+from ...motion import MotionWorkspace, load_column, point_column
 from ...strain_basis import strain_basis_column
 
 wp.set_module_options({"enable_backward": False})
@@ -143,7 +143,7 @@ def project_sites_cuda_kernel(
     )
     reuse = has_projection(dynamics_workspace, world)
     for j in range(num_dofs):
-        column = point_column(motion_workspace.motion_columns[world, node, j], position)
+        column = point_column(load_column(motion_workspace, world, node, j), position)
         angular = angular_part(column)
         linear = linear_part(column)
         if not reuse:

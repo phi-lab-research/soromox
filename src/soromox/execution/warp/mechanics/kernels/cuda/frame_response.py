@@ -2,11 +2,8 @@
 
 import warp as wp
 
-from ...kinematics import (
-    MotionWorkspace,
-    active_columns,
-    transport,
-)
+from ...kinematics import active_columns
+from ...motion import MotionWorkspace, transport
 from ..frame_response import _write_frame_response
 from .motion import (
     compose_cuda_node_pose,

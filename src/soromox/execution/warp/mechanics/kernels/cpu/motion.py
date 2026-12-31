@@ -2,15 +2,14 @@
 
 """Warp CPU kernels for motion."""
 
+from typing import Any
+
 import warp as wp
 
-from ...kinematics import (
-    MotionWorkspace,
-    eval_frame_motion,
-)
+from ...kinematics import eval_frame_motion
+from ...motion import MotionWorkspace
 from ...recursive import (
     _INVALID,
-    RecursiveFactors,
     _clear_column_padding,
     accumulate_columns,
 )
@@ -25,7 +24,7 @@ def evaluate_projection_motion_cpu_kernel(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
-    factors: RecursiveFactors,
+    factors: Any,
     status_codes: wp.array[int],
 ) -> None:
     """Compose the trial positions and columns for CPU projection.

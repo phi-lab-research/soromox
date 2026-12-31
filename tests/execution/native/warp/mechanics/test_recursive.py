@@ -263,3 +263,59 @@ def test_translated_derivatives(device: str, mode: str) -> None:
         forward_dynamics_solver="recursive",
     )
     check_forward_dynamics_derivatives(run, lambda x: x.numpy(), derivative_mode=mode)
+
+
+@pytest.mark.parametrize("plane, width", [("xy", 3), (None, 6)])
+def test_boundary_factors(device: str, plane: str | None, width: int) -> None:
+    """Check retained response loads across a deformable block entrance.
+
+    Args:
+        device: Warp device alias.
+        plane: Local strain plane or full spatial representation.
+        width: Number of parent motion components.
+    """
+    links = [
+        sm.LinkSpec(
+            name,
+            length=0.2,
+            density=1000.0,
+            cross_section=sm.CrossSection.circular(radius=0.01),
+            material=sm.IsotropicMaterial(1e6, 0.3),
+            reference_strain=(0, 0, 0, 1, 0, 0),
+            strain_plane=plane,
+        )
+        for name in ("first", "second")
+    ]
+    model = (
+        sm.ModelSpec(links[0])
+        .attach(links[1], parent=links[0].tip)
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=1, strain_components=("kappa_z", "sigma_y")
+            )
+        )
+    )
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    params = run.parameters()
+    state = run.state(params)
+    workspace = runtime_workspace(run, "forward_dynamics")
+    run.forward_dynamics(params, state, workspace=workspace)
+    group = workspace.groups[model]
+    assert group.factors.articulated_inertia.numpy().shape[-2:] == (width, width)
+    if group.cuda_recursive_stages is not None:
+        sites = group.cuda_recursive_stages.projected_sites
+        assert sites.momentum.numpy().shape[-1] == width
+    saved = EffectiveInertiaFactors.from_workspace(group, copy=True)
+    loads = np.random.default_rng(12).normal(
+        size=(3, 2, model.num_generalized_velocities)
+    )
+    result = wp.empty(loads.shape, dtype=wp.float64, device=device)
+    saved.solve_generalized_loads(run.import_arrays(loads), result)
+    inertia = run.inertia_matrix(params, state).numpy()
+    np.testing.assert_allclose(result.numpy() @ inertia, loads, atol=1e-8, rtol=1e-8)

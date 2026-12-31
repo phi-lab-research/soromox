@@ -13,7 +13,7 @@ if (code != 0) {
     return;
 }
 
-// Pack the lower triangle in this order: six parent spatial coordinates
+// Pack the lower triangle in this order: parent motion coordinates
 // (omitted at a root), one load column, then the local coordinates. Each
 // reverse pivot updates the remaining inertia and load in the same pass.
 auto triangle = [](unsigned count) { return static_cast<int>(count * (count + 1) / 2); };
@@ -27,10 +27,17 @@ const int first = descriptor(0);
 const int width = descriptor(1) - first;
 const bool has_parent = descriptor(2) >= 0;
 const bool with_load = !dynamics.inertia_only;
-const int base = has_parent ? 7 : 1;
+const int base = has_parent ? boundary_width + 1 : 1;
 const int load = base - 1;
 const int entries = triangle(width);
-constexpr int capacity = (shared_width + 7) * (shared_width + 8) / 2;
+constexpr int extent = shared_width + boundary_width + 1;
+constexpr int capacity = extent * (extent + 1) / 2;
+auto boundary_column = [](const auto& column) {
+    wp::vec_t<boundary_width, double> result;
+    for (int i = 0; i < boundary_width; ++i)
+        result[i] = column[i + (boundary_width == 3 ? 2 : 0)];
+    return result;
+};
 __shared__ double local[capacity * groups];
 double* storage = local;
 if (groups == 1 && width > shared_width)
@@ -54,7 +61,7 @@ for (int entry = lane; entry < entries; entry += group_size) {
 }
 for (int row = lane; row < width; row += group_size) {
     if (has_parent)
-        for (int axis = 0; axis < 6; ++axis)
+        for (int axis = 0; axis < boundary_width; ++axis)
             value(base + row, axis) = 0.0;
     const int dof = first + row;
     value(base + row, load) = with_load
@@ -67,13 +74,13 @@ for (int entry = lane; entry < triangle(base); entry += group_size)
 
 // Accumulate spatial terms in the same order for sites and condensed children.
 auto add_boundary = [&](const auto& inertia, const auto& wrench) {
-    for (int entry = lane; entry < 21; entry += group_size) {
+    for (int entry = lane; entry < triangle(boundary_width); entry += group_size) {
         const int row = row_of(entry);
         const int col = entry - triangle(row);
         value(row, col) += inertia.data[row][col];
     }
     if (with_load)
-        for (int axis = lane; axis < 6; axis += group_size)
+        for (int axis = lane; axis < boundary_width; axis += group_size)
             value(load, axis) += wrench[axis];
 };
 
@@ -98,7 +105,7 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
         }
         for (int row = lane; row < width; row += group_size) {
             if (has_parent)
-                for (int axis = 0; axis < 6; ++axis)
+                for (int axis = 0; axis < boundary_width; ++axis)
                     value(base + row, axis) += wp::index(sites.momentum, boundary[1] + row, world)[axis];
             if (with_load) {
                 if (first + row >= strain[0] && first + row < strain[1])
@@ -118,15 +125,15 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
         const auto& wrench = wp::index(factors.boundary_vectors, world, child);
         __syncwarp(mask);
         for (int row = lane; row < width; row += group_size) {
-            const auto& column = wp::index(motion.motion_columns, world, node, row);
+            const auto& column = boundary_column(wp::index(motion.motion_columns, world, node, row));
             const auto momentum = wp::mul(inertia, column);
             if (has_parent)
-                for (int axis = 0; axis < 6; ++axis)
+                for (int axis = 0; axis < boundary_width; ++axis)
                     value(base + row, axis) += momentum[axis];
             if (with_load)
                 value(base + row, load) += wp::dot(wrench, column);
             for (int col = 0; col <= row; ++col)
-                value(base + row, base + col) += wp::dot(momentum, wp::index(motion.motion_columns, world, node, col));
+                value(base + row, base + col) += wp::dot(momentum, boundary_column(wp::index(motion.motion_columns, world, node, col)));
         }
         if (has_parent)
             add_boundary(inertia, wrench);
@@ -159,21 +166,21 @@ for (int entry = lane; entry < entries; entry += group_size) {
 }
 for (int row = lane; row < width; row += group_size) {
     if (has_parent)
-        for (int axis = 0; axis < 6; ++axis)
+        for (int axis = 0; axis < boundary_width; ++axis)
             wp::index(factors.inertia_coupling_columns, world, first + row)[axis] = value(base + row, axis);
     if (with_load)
         wp::index(result, world, first + row) = value(base + row, load);
 }
 if (has_parent) {
     auto& inertia = wp::index(factors.articulated_inertia, world, block);
-    for (int entry = lane; entry < 21; entry += group_size) {
+    for (int entry = lane; entry < triangle(boundary_width); entry += group_size) {
         const int row = row_of(entry);
         const int col = entry - triangle(row);
         inertia.data[row][col] = value(row, col);
         if (row != col)
             inertia.data[col][row] = value(row, col);
     }
-    for (int axis = lane; axis < 6; axis += group_size)
+    for (int axis = lane; axis < boundary_width; axis += group_size)
         wp::index(factors.boundary_vectors, world, block)[axis] = value(load, axis);
 }
 publish(0);
