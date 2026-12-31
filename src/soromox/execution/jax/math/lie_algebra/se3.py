@@ -1,5 +1,6 @@
 """Rigid transformations from angular and linear exponential coordinates."""
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -55,3 +56,39 @@ def from_planar_pose(pose: Array) -> Array:
     """
     rotation = so3.from_planar_rotation(so2.exp(pose[0]))
     return jnp.eye(4, dtype=pose.dtype).at[:3, :3].set(rotation).at[:2, 3].set(pose[1:])
+
+
+def _rotation_left_jacobian(omega: Array) -> Array:
+    """Map rotation vector rates into angular velocity in parent axes.
+
+    Args:
+        omega: Three exponential rotation coordinates in radians.
+
+    Returns:
+        Three by three left Jacobian, including its small angle limit.
+    """
+    angle = so3.rotation_angle(omega)
+    cosine = one_minus_cosine_over_angle_squared(angle)
+    sine = angle_minus_sine_over_angle_cubed(angle)
+    return (
+        (1 - sine * (omega @ omega)) * jnp.eye(3, dtype=omega.dtype)
+        + cosine * so3.skew(omega)
+        + sine * jnp.outer(omega, omega)
+    )
+
+
+def exp_origin_jacobian(xi: Array) -> Array:
+    """Map exponential coordinate rates to motion at the transformed origin.
+
+    Args:
+        xi: Angular then linear exponential coordinates of shape (6,).
+
+    Returns:
+        Six by six map to angular velocity and translation rate, both in
+        parent axes. The linear rows differentiate the position directly.
+    """
+    rotation = _rotation_left_jacobian(xi[:3])
+    translation = jax.jacfwd(lambda omega: _rotation_left_jacobian(omega) @ xi[3:])(
+        xi[:3]
+    )
+    return jnp.block([[rotation, jnp.zeros_like(rotation)], [translation, rotation]])

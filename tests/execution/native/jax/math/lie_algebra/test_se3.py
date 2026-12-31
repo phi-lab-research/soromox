@@ -36,3 +36,35 @@ def test_spatial_exponential() -> None:
                 atol=1e-12,
                 rtol=0,
             )
+
+
+def test_exp_origin_jacobian() -> None:
+    """Check motion columns and their derivatives at zero and finite rotation."""
+    with jax.enable_x64(True):
+
+        def reference(xi: jax.Array) -> jax.Array:
+            """Differentiate the full pose.
+
+            Args:
+                xi: Spatial exponential coordinates.
+
+            Returns:
+                Parent angular velocity and point velocity columns.
+            """
+            pose = se3.exp(xi)
+            rates = jax.jacfwd(se3.exp)(xi)
+            angular = jax.vmap(so3.vee)(
+                rates[:3, :3].transpose(2, 0, 1) @ pose[:3, :3].T
+            )
+            return jnp.concatenate((angular.T, rates[:3, 3]))
+
+        for xi in jnp.asarray(TWISTS):
+            args = (xi,), (jnp.asarray(DIRECTION),)
+            actual = jax.jvp(se3.exp_origin_jacobian, *args)
+            expected = jax.jvp(reference, *args)
+            np.testing.assert_allclose(actual, expected, atol=2e-11)
+            np.testing.assert_allclose(
+                jax.jacrev(se3.exp_origin_jacobian)(xi),
+                jax.jacrev(reference)(xi),
+                atol=2e-11,
+            )

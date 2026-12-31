@@ -111,6 +111,23 @@ continuation.
 === "JAX"
 
     JAX reuses the compiled scan for compatible array shapes and schedules.
+    For a cost that uses only the final configuration, compile the consumer
+    with the rollout so JAX can omit unused outputs. Keep the status for
+    error handling outside the compiled call.
+
+    ```python
+    import jax
+
+    @jax.jit
+    def endpoint(params, state, control):
+        result, status = solver.rollout(
+            params, state, control, duration=0.015, errors="return"
+        )
+        return result.continuation.state.q, status
+
+    q, status = endpoint(params, state, control)
+    status.raise_if_failed()
+    ```
 
 === "Warp"
 

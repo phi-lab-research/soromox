@@ -125,8 +125,20 @@ def eval_motion(
     # their velocity columns and their contributions to bias acceleration.
     for node in motion_traversal.root_translations:
         poses = poses.at[node, :3, 3].set(0)
-    # Both devices differentiate the local motion once. The CPU benefits
-    # from compact vectors, while the GPU composes regular matrix products.
+    # Only variable spatial rods with fixed mounts have a pure strain map.
+    # XLA eliminates the unused transform variations on this CPU path.
+    groups = motion_traversal.motion_groups
+    strain_inputs = None
+    if (
+        q.dtype == jnp.float64
+        and any(group.variable for group in groups.strain)
+        and all(not group.planar for group in groups.strain)
+        and np.isin(
+            motion_traversal.steps[:, traversal.KIND],
+            (traversal.FIXED, traversal.BACKBONE),
+        ).all()
+    ):
+        strain_inputs = (packed_params, q, reference_abscissas, velocity_directions)
     composed = jax.lax.platform_dependent(
         poses,
         variations,
@@ -137,6 +149,7 @@ def eval_motion(
         cpu=partial(
             compose_motion_cpu,
             motion_traversal,
+            strain_inputs=strain_inputs,
             compute_bias=compute_bias,
             block_schedule=block_schedule,
         ),
