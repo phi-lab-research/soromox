@@ -13,9 +13,9 @@ from .assembly import (
     accumulate_point_inertia,
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
-    update_cached_params,
 )
 from .kinematics import MotionWorkspace, eval_frame_motion, point_column
+from .mechanical_properties import update_cached_params
 
 # Products use the recorded derivative instructions. Avoid generating a second adjoint
 # of the full motion traversal for these value kernels.

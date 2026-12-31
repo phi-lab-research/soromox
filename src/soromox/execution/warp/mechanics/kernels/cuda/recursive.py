@@ -10,9 +10,9 @@ from ...assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
     has_projection,
-    update_cached_params,
 )
 from ...kinematics import MotionWorkspace, active_columns, transport
+from ...mechanical_properties import update_cached_params
 from ...recursive import (
     BlockSiteContributions,
     RecursiveFactors,

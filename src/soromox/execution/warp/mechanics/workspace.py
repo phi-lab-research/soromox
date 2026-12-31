@@ -36,7 +36,6 @@ from ...runtime import ModelRuntime
 from ..fields import bind_fields
 from ..math.spatial import Vec6d
 from ..scheduling.cuda.streams import current_stream
-from .assembly import DynamicsWorkspace, MassProperties
 from .coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     allocate_impedance_workspace,
@@ -49,6 +48,7 @@ from .cuda.workspace import (
     use_cuda_projection,
 )
 from .kinematics import Motion, MotionWorkspace
+from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
 from .recursive import (
     RecursiveFactors,
     allocate_recursive_factors,
@@ -549,6 +549,29 @@ def _closure_frames(
     return result
 
 
+def _allocate_site_cache(
+    num_entries: int, num_worlds: int, dtype: Any, device: Any, *, zero: bool = False
+) -> wp.array:
+    """Store consecutive samples together on CPU and consecutive worlds on CUDA.
+
+    Args:
+        num_entries: Number of sites or independent correction entries.
+        num_worlds: Worlds in the group.
+        dtype: Warp element type.
+        device: Execution device.
+        zero: Initialize readiness flags to zero.
+
+    Returns:
+        A view indexed by entry and world on both devices.
+    """
+    allocate = wp.zeros if zero else wp.empty
+    if device.is_cpu:
+        return allocate(
+            (num_worlds, num_entries), dtype=dtype, device=device
+        ).transpose()
+    return allocate((num_entries, num_worlds), dtype=dtype, device=device)
+
+
 def _allocate_workspace(
     runtime: ModelRuntime,
     name: str,
@@ -666,7 +689,16 @@ def _allocate_workspace(
             dynamics_workspace.rigid_group_sizes = wp.array(
                 rigid_group_sizes, dtype=int, device=device
             )
-            if description.site_layout.rigid_site_ranges:
+            material_sites = description.site_layout.material_site_indices
+            if len(material_sites):
+                num_sites = len(description.mass_sites)
+                dynamics_workspace.sections = _allocate_site_cache(
+                    num_sites, num_worlds, SectionProperties, device
+                )
+                dynamics_workspace.section_ready = _allocate_site_cache(
+                    num_sites, num_worlds, int, device, zero=True
+                )
+            if description.site_layout.rigid_site_ranges or len(material_sites):
                 dynamics_workspace.cached_physical_params = wp.empty(
                     (num_worlds, motion_traversal.width),
                     dtype=wp.float64,
@@ -780,9 +812,7 @@ def _allocate_workspace(
             dynamics_workspace.active_site_indices = wp.array(
                 description.site_layout.active_site_indices, dtype=int, device=device
             )
-        if project_sites or (
-            cuda_dense_stages is not None and implicit_integrator is not None
-        ):
+        if project_sites or implicit_integrator is not None:
             # One compact triangle per deformable site. Rigid attachments
             # can target a deformable node but add no stiffness.
             ranges = np.zeros((len(motion_traversal.targets), 3), dtype=np.int32)
@@ -794,12 +824,16 @@ def _allocate_workspace(
                 ranges[site] = first, stop, entry_count
                 site_width = stop - first
                 entry_count += site_width * (site_width + 1) // 2
-            dynamics_workspace.site_stiffness_ranges = wp.array(
-                ranges, dtype=wp.vec3i, device=device
-            )
+            if project_sites or cuda_dense_stages is not None:
+                dynamics_workspace.site_stiffness_ranges = wp.array(
+                    ranges, dtype=wp.vec3i, device=device
+                )
             if implicit_integrator is not None:
-                dynamics_workspace.site_inertia_corrections = wp.empty(
-                    (entry_count, num_worlds), dtype=wp.float64, device=device
+                dynamics_workspace.stiffness_offsets = wp.array(
+                    ranges[:, 2].copy(), dtype=int, device=device
+                )
+                dynamics_workspace.site_inertia_corrections = _allocate_site_cache(
+                    entry_count, num_worlds, wp.float64, device
                 )
         cuda_frame_valid = None
         if (

@@ -11,7 +11,6 @@ from ...assembly import (
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
     match_projection,
-    update_cached_params,
 )
 from ...kinematics import (
     Motion,
@@ -21,6 +20,7 @@ from ...kinematics import (
     eval_increment,
     transport,
 )
+from ...mechanical_properties import update_cached_params
 
 wp.set_module_options({"enable_backward": False})
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))

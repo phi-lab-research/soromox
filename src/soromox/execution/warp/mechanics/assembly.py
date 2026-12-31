@@ -4,92 +4,16 @@
 import warp as wp
 
 from ...mechanics import layout, traversal
-from ..math.lie_algebra import se3, so3
+from ..math.lie_algebra import se3
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .kinematics import MotionWorkspace, point_column
+from .mechanical_properties import (
+    DynamicsWorkspace,
+    MassProperties,
+    SectionProperties,
+    eval_section_properties,
+)
 from .strain_basis import strain_basis_column
-
-
-@wp.struct
-class MassProperties:
-    """Inertial properties at a mass site.
-
-    Attributes:
-        mass: Site mass in kilograms.
-        com: Center of mass offset in local meters.
-        inertia_com: Central inertia tensor in local axes in kg m².
-    """
-
-    mass: wp.float64
-    com: wp.vec3d
-    inertia_com: wp.mat33d
-
-
-@wp.struct
-class DynamicsWorkspace:
-    """Physical fields and output buffers for one group of worlds.
-
-    Attributes:
-        elastic_energy_offset: Constant elastic energy contribution in joules.
-        dt: Step duration for implicit passive loads, or zero.
-        max_block_dofs: Local column capacity for recursive step corrections.
-        site_stiffness_ranges: First coordinate, exclusive end and storage offset per
-            CUDA site for material force and implicit stiffness projection.
-        site_inertia_corrections: Packed lower triangles of the site corrections by world.
-        projected_configuration: Configuration saved by velocity projection, empty outside a bilateral rollout.
-        projected_matrix: Physical dense inertia including armature, before factorization.
-        reuse_inertia: Whether each world has a matching projected configuration.
-        projection_motion_codes: Validity of the final CPU projection traversal, empty for a fresh evaluation.
-        inertia_only: Factor physical inertia without computing free acceleration.
-        compute_stiffness: Whether to assemble elastic stiffness terms.
-        mass_sites: Quadrature and mass site descriptors in traversal order.
-        active_site_indices: Map from projected rows to physical mass sites.
-            Empty when both orders agree.
-        scalar_joint_offsets: Velocity index, axis offset and passive field offset per scalar joint.
-        impedance_entries: Nonzero stiffness or damping pairs in row-major order.
-        impedance_coefficients: Stiffness and damping for each nonzero pair.
-        impedance_preload: Spring preload in generalized velocity order.
-        terms: Writable mechanical results, one row per world.
-        recursive: Whether to use spatial force recursion.
-        supports_planar_inertia: Whether planar projection preserves the complete system inertia.
-        planar_link_offsets: Link parameter blocks subject to planar strain checks.
-        masses: Site inertias indexed by world and site.
-        rigid_group_sizes: Number of quadrature sites at the first site of each
-            rigid link, -1 at absorbed sites and 0 at independent sites.
-        cached_physical_params: Packed physical inputs used to compute each
-            world's rigid link inertias. Excludes state and control.
-        has_cached_params: Whether each world has initialized its parameter row.
-        accelerations: Spatial acceleration scratch by world and node.
-        reactions: Reaction wrenches accumulated toward the root.
-    """
-
-    elastic_energy_offset: wp.float64
-    dt: wp.float64
-    max_block_dofs: int
-    site_stiffness_ranges: wp.array[wp.vec3i]
-    site_inertia_corrections: wp.array2d[wp.float64]
-    projected_configuration: wp.array2d[wp.float64]
-    projected_matrix: wp.array2d[wp.float64]
-    reuse_inertia: wp.array[int]
-    projection_motion_codes: wp.array[int]
-    inertia_only: bool
-    compute_stiffness: bool
-    mass_sites: wp.array2d[wp.float64]
-    active_site_indices: wp.array[int]
-    scalar_joint_offsets: wp.array2d[int]
-    impedance_entries: wp.array[wp.vec2i]
-    impedance_coefficients: wp.array[wp.vec2d]
-    impedance_preload: wp.array[wp.float64]
-    terms: wp.array2d[wp.float64]
-    recursive: bool
-    supports_planar_inertia: bool
-    planar_link_offsets: wp.array[int]
-    masses: wp.array2d[MassProperties]
-    rigid_group_sizes: wp.array[int]
-    cached_physical_params: wp.array2d[wp.float64]
-    has_cached_params: wp.array[int]
-    accelerations: wp.array2d[Vec6d]
-    reactions: wp.array2d[Vec6d]
 
 
 @wp.func
@@ -266,37 +190,6 @@ def initialize_armature_and_passive_terms(
 
 
 @wp.func
-def sample(
-    dynamics_workspace: DynamicsWorkspace,
-    packed_params: wp.array2d[wp.float64],
-    site: int,
-    world: int,
-    start: int,
-    column: int,
-) -> wp.float64:
-    """Interpolate one packed physical property.
-
-    Args:
-        dynamics_workspace: Profile metadata.
-        packed_params: Physical values.
-        site: Quadrature index.
-        world: Group row.
-        start: Offset of the first value.
-        column: Offset of interpolation metadata.
-
-    Returns:
-        The property at the quadrature point.
-    """
-    left = start + int(dynamics_workspace.mass_sites[site, column + 1])
-    value = packed_params[world, left]
-    if int(dynamics_workspace.mass_sites[site, column]) > 1:
-        value += dynamics_workspace.mass_sites[site, column + 2] * (
-            packed_params[world, left + 1] - value
-        )
-    return value
-
-
-@wp.func
 def eval_mass_site(
     dynamics_workspace: DynamicsWorkspace,
     motion_workspace: MotionWorkspace,
@@ -321,112 +214,26 @@ def eval_mass_site(
         Mass properties, stress and integration weight. A negative mass flags
         invalid input. A zero weight skips the passive force projection.
     """
-    out = MassProperties()
-    field = int(dynamics_workspace.mass_sites[site, layout.FIELD])
-    shape = int(dynamics_workspace.mass_sites[site, layout.SHAPE])
-    if shape == layout.BODY:
-        out.mass = packed_params[world, field + layout.MASS]
-        for a in range(3):
-            out.com[a] = packed_params[world, field + layout.COM + a]
-            for b in range(3):
-                out.inertia_com[a, b] = packed_params[
-                    world, field + layout.INERTIA_COM + a * 3 + b
-                ]
-        return out, Vec6d(), wp.float64(0.0)
-
-    ds = (
-        packed_params[world, int(dynamics_workspace.mass_sites[site, layout.LENGTH])]
-        * dynamics_workspace.mass_sites[site, layout.WEIGHT]
+    cached = (
+        dynamics_workspace.section_ready.shape[0] > 0
+        and dynamics_workspace.rigid_group_sizes[site] == 0
     )
-    rho = packed_params[world, field + layout.DENSITY]
-    m = int(dynamics_workspace.mass_sites[site, layout.MATERIAL_COUNT])
-    n = int(dynamics_workspace.mass_sites[site, layout.SECTION_COUNT])
-    base = field + 1 + 2 * m
-    young = sample(
-        dynamics_workspace, packed_params, site, world, field + 1, layout.MATERIAL_COUNT
-    )
-    nu = sample(
-        dynamics_workspace,
-        packed_params,
-        site,
-        world,
-        field + 1 + m,
-        layout.MATERIAL_COUNT,
-    )
-    angle = sample(
-        dynamics_workspace, packed_params, site, world, base, layout.SECTION_COUNT
-    )
-    h = sample(
-        dynamics_workspace, packed_params, site, world, base + n, layout.SECTION_COUNT
-    )
-    w = h
-    if shape != layout.CIRCLE:
-        w = sample(
-            dynamics_workspace,
-            packed_params,
-            site,
-            world,
-            base + 2 * n,
-            layout.SECTION_COUNT,
-        )
-    hi = dynamics_workspace.mass_sites[site, layout.INNER_Y]
-    wi = dynamics_workspace.mass_sites[site, layout.INNER_Z]
-    zero = wp.float64(0.0)
-    one = wp.float64(1.0)
-    two = wp.float64(2.0)
-    four = wp.float64(4.0)
-    if (
-        ds <= zero
-        or h <= hi
-        or w <= wi
-        or rho < zero
-        or young <= zero
-        or nu <= -one
-        or nu >= wp.float64(0.5)
-    ):
-        out.mass = -one
-        return out, Vec6d(), wp.float64(0.0)
-    area = h * w
-    moment = area / wp.float64(12.0)
-    torsion = wp.float64(0.0)
-    if shape == layout.RECTANGLE:
-        t = wp.min(h, w) * wp.float64(0.5)
-        perimeter = two * (h + w - two * t)
-        mid = (h - t) * (w - t)
-        torsion = four * mid * mid * t / perimeter + perimeter * t * t * t / wp.float64(
-            3.0
-        )
+    ready = cached and dynamics_workspace.section_ready[site, world] != 0
+    section = SectionProperties()
+    if ready:
+        section = dynamics_workspace.sections[site, world]
     else:
-        area = area * wp.float64(3.141592653589793)
-        moment = area / four
-        torsion = area * h * h * w * w / (h * h + w * w)
-    iy = moment * w * w
-    iz = moment * h * h
-    if hi > zero:
-        cavity = hi * wi
-        factor = cavity / wp.float64(12.0)
-        if shape == layout.RECTANGLE:
-            t_inner = wp.min(hi, wi) * wp.float64(0.5)
-            perimeter_inner = two * (hi + wi - two * t_inner)
-            middle = (hi - t_inner) * (wi - t_inner)
-            torsion -= (
-                four * middle * middle * t_inner / perimeter_inner
-                + perimeter_inner * t_inner * t_inner * t_inner / wp.float64(3.0)
-            )
-        else:
-            cavity *= wp.float64(3.141592653589793)
-            factor = cavity / four
-            torsion -= cavity * hi * hi * wi * wi / (hi * hi + wi * wi)
-        area -= cavity
-        iy -= factor * wi * wi
-        iz -= factor * hi * hi
-    rotation = so3.exp(wp.vec3d(angle, zero, zero))
-    out.mass = rho * area * ds
-    out.inertia_com = (
-        rotation
-        * wp.diag(wp.vec3d(iy + iz, iy, iz) * (rho * ds))
-        * wp.transpose(rotation)
-    )
+        section = eval_section_properties(
+            dynamics_workspace, packed_params, world, site
+        )
+        if cached:
+            dynamics_workspace.sections[site, world] = section
+    out = section.mass_properties
+    ds = section.weight
+    if ds == wp.float64(0.0):
+        return out, Vec6d(), ds
+    angular_modulus = section.angular_modulus
+    linear_modulus = section.linear_modulus
     if (
         dynamics_workspace.inertia_only
         or dynamics_workspace.rigid_group_sizes[site] != 0
@@ -457,40 +264,19 @@ def eval_mass_site(
             )
             * coordinate
         )
-    shear = young / (two * (one + nu))
-    angular_modulus = (
-        rotation
-        * wp.diag(wp.vec3d(shear * torsion, young * iy, young * iz))
-        * wp.transpose(rotation)
-    )
-    transverse = shear * wp.float64(5.0) / wp.float64(6.0)
-    linear_modulus = wp.diag(wp.vec3d(young, transverse, transverse)) * area
-    if dynamics_workspace.compute_stiffness or h > wp.float64(0.0):
+    projected = dynamics_workspace.site_stiffness_ranges.shape[0] > 0
+    if cached:
+        dynamics_workspace.section_ready[site, world] = 1
+    if dynamics_workspace.compute_stiffness or (
+        h > wp.float64(0.0) and not (ready and projected)
+    ):
         # The constitutive law is linear in the active strain coefficients.
         # Contract only the basis columns belonging to this material cell.
         for j in range(first, stop):
-            row_basis = strain_basis_column(
-                motion_workspace.steps,
-                motion_workspace.strain_basis,
-                world,
-                packed_params[
-                    world, int(motion_workspace.steps[node, traversal.FIELD])
-                ],
-                node,
-                j,
-                fraction,
-                traversal.END,
-            )
-            column_moment = angular_modulus * angular_part(row_basis)
-            force = linear_modulus * linear_part(row_basis)
-            end = stop
-            if (
-                dynamics_workspace.recursive
-                or dynamics_workspace.site_stiffness_ranges.shape[0] > 0
-            ):
-                end = j + 1
-            for k in range(first, end):
-                column_basis = strain_basis_column(
+            column_moment = wp.vec3d()
+            force = wp.vec3d()
+            if not ready or dynamics_workspace.compute_stiffness:
+                row_basis = strain_basis_column(
                     motion_workspace.steps,
                     motion_workspace.strain_basis,
                     world,
@@ -498,38 +284,68 @@ def eval_mass_site(
                         world, int(motion_workspace.steps[node, traversal.FIELD])
                     ],
                     node,
-                    k,
+                    j,
                     fraction,
                     traversal.END,
                 )
-                stiffness_entry = ds * (
-                    wp.dot(angular_part(column_basis), column_moment)
-                    + wp.dot(linear_part(column_basis), force)
-                )
-                if dynamics_workspace.compute_stiffness:
-                    dynamics_workspace.terms[world, j * num_dofs + k] += stiffness_entry
-                elif dynamics_workspace.site_stiffness_ranges.shape[0] > 0:
-                    # CUDA projects sites concurrently. Give each a private
-                    # triangle so assembly can reduce them in quadrature order.
+                column_moment = angular_modulus * angular_part(row_basis)
+                force = linear_modulus * linear_part(row_basis)
+            end = stop
+            if dynamics_workspace.recursive or projected or h > wp.float64(0.0):
+                end = j + 1
+            for k in range(first, end):
+                slot = int(0)
+                if h > wp.float64(0.0):
                     row = j - first
                     slot = (
-                        dynamics_workspace.site_stiffness_ranges[site][2]
+                        dynamics_workspace.stiffness_offsets[site]
                         + row * (row + 1) // 2
                         + k
                         - first
                     )
-                    dynamics_workspace.site_inertia_corrections[slot, world] = (
-                        h * h * stiffness_entry
+                stiffness_entry = wp.float64(0.0)
+                if not ready or dynamics_workspace.compute_stiffness:
+                    column_basis = strain_basis_column(
+                        motion_workspace.steps,
+                        motion_workspace.strain_basis,
+                        world,
+                        packed_params[
+                            world, int(motion_workspace.steps[node, traversal.FIELD])
+                        ],
+                        node,
+                        k,
+                        fraction,
+                        traversal.END,
                     )
-                elif dynamics_workspace.recursive:
-                    # Store lower diagonals relative to the row. A block may
-                    # include several sites with different starting indices.
-                    slot = 2 * num_dofs + j * dynamics_workspace.max_block_dofs + j - k
-                    dynamics_workspace.terms[world, slot] += h * h * stiffness_entry
+                    stiffness_entry = ds * (
+                        wp.dot(angular_part(column_basis), column_moment)
+                        + wp.dot(linear_part(column_basis), force)
+                    )
+                if dynamics_workspace.compute_stiffness:
+                    dynamics_workspace.terms[world, j * num_dofs + k] += stiffness_entry
                 else:
-                    dynamics_workspace.terms[world, j * num_dofs + k] += (
-                        h * h * stiffness_entry
-                    )
+                    # Store one symmetric correction per site. CPU and fused
+                    # kernels add it to fresh terms. CUDA reduces it separately.
+                    if not ready:
+                        dynamics_workspace.site_inertia_corrections[slot, world] = (
+                            h * h * stiffness_entry
+                        )
+                    if not projected:
+                        value = dynamics_workspace.site_inertia_corrections[slot, world]
+                        if dynamics_workspace.recursive:
+                            index = (
+                                2 * num_dofs
+                                + j * dynamics_workspace.max_block_dofs
+                                + j
+                                - k
+                            )
+                            dynamics_workspace.terms[world, index] += value
+                        else:
+                            dynamics_workspace.terms[world, j * num_dofs + k] += value
+                            if j != k:
+                                dynamics_workspace.terms[world, k * num_dofs + j] += (
+                                    value
+                                )
         if dynamics_workspace.compute_stiffness:
             return out, Vec6d(), wp.float64(0.0)
     bending = angular_modulus * angular_part(delta_xi)
@@ -702,41 +518,6 @@ def accumulate_point_inertia(
                 dynamics_workspace.terms[world, a * num_dofs + b] += value
                 if b != a:
                     dynamics_workspace.terms[world, b * num_dofs + a] += value
-
-
-@wp.func
-def update_cached_params(
-    dynamics_workspace: DynamicsWorkspace,
-    packed_params: wp.array2d[wp.float64],
-    local_world_id: int,
-) -> bool:
-    """Update the physical inputs used to cache rigid link inertias.
-
-    Args:
-        dynamics_workspace: Mass site layout and cache for this model group.
-        packed_params: Rows of physical fields followed by state and input.
-        local_world_id: World row within this model group.
-
-    Returns:
-        True on first use or after a physical parameter edit, including an
-        in-place device edit. False if this model has no rigid groups.
-    """
-    if dynamics_workspace.has_cached_params.shape[0] == 0:
-        return False
-    compute_rigid_inertia = dynamics_workspace.has_cached_params[local_world_id] == 0
-    for field_index in range(dynamics_workspace.cached_physical_params.shape[1]):
-        value = packed_params[local_world_id, field_index]
-        if (
-            compute_rigid_inertia
-            or dynamics_workspace.cached_physical_params[local_world_id, field_index]
-            != value
-        ):
-            compute_rigid_inertia = True
-            dynamics_workspace.cached_physical_params[local_world_id, field_index] = (
-                value
-            )
-    dynamics_workspace.has_cached_params[local_world_id] = 1
-    return compute_rigid_inertia
 
 
 @wp.func
