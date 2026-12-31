@@ -989,8 +989,8 @@ def allocate_motion_workspace(
         device: Warp device.
         compute_columns: Allocate velocity columns.
         recursive: Express spatial quantities about the root in world axes.
-        is_planar: Pack xy motion in the private mass traversal.
         restore_origin: Save removed displacements for shared closure queries.
+        is_planar: Pack xy motion in the private mass traversal.
 
     Returns:
         Device arrays shared across evaluations.

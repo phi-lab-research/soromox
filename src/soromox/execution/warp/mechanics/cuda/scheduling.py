@@ -176,6 +176,9 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 sizes: Work per layout, zero for inactive groups.
                 starts: First branch and optional count per layout for tree passes.
                 descriptors: Bound workspaces for this boundary dimension.
+
+            Returns:
+                None. Adds a launch when at least one layout has work.
             """
             if not sum(sizes):
                 return

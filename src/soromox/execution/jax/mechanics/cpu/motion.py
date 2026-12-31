@@ -126,14 +126,14 @@ def compose_motion_cpu(
 
     Args:
         motion_traversal: Tree schedule and sample indices.
-        strain_inputs: Physical fields, configuration, sample positions and directions for spatial rods.
         poses: Relative transforms with common root translation removed.
         variations: Independent local transform derivatives by compressed direction.
         velocity: Directional transform rates, unused for inertia alone.
         bias: Second transform derivatives at zero generalized acceleration.
         com: Center offsets in the local frames.
-        block_schedule: Block entrances for local derivatives, if requested.
         retained_columns: Compatible velocity columns from projection, if available.
+        strain_inputs: Physical fields, configuration, sample positions and directions for spatial rods.
+        block_schedule: Block entrances for local derivatives, if requested.
         compute_bias: Propagate velocities and bias accelerations.
 
     Returns:
