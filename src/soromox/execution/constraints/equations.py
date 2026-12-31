@@ -130,7 +130,7 @@ def replace_configuration_and_velocity(state: State, q: Any, v: Any) -> State:
         A new state that references q and v and shares the original time
         and actuator state arrays. No arrays are copied or modified.
     """
-    return State(
+    return type(state)(
         state.runtime,
         {
             key: {"q": q, "v": v}.get(key[2], value)

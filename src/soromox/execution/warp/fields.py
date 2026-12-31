@@ -59,20 +59,23 @@ def bind_fields(runtime: ModelRuntime, keys: tuple[tuple, ...]) -> Callable:
     return bind
 
 
-def describe_fields(runtime: ModelRuntime, arrays: tuple[wp.array, ...]) -> wp.array:
+def describe_fields(
+    runtime: ModelRuntime, arrays: tuple[wp.array, ...], *, dtype: type | None = None
+) -> wp.array:
     """Describe the scalar columns of a sequence of native arrays.
 
     Args:
         runtime: Device and precision.
         arrays: Contiguous inputs in packed order, owned by the caller.
+        dtype: Explicit type for packed state buffers in working precision.
 
     Returns:
         A device table of offsets, widths and flattened views. Each array
         contributes one shared row or one row per world. Keep the source
         arrays alive until the last kernel reading the views finishes.
     """
-    field_type = _Field64 if runtime.dtype == "float64" else _Field32
-    dtype = getattr(wp, runtime.dtype)
+    dtype = dtype or getattr(wp, runtime.dtype)
+    field_type = _Field64 if dtype == wp.float64 else _Field32
     if any(
         x.dtype != dtype or x.device != runtime.device or not x.is_contiguous
         for x in arrays
@@ -93,5 +96,5 @@ def describe_fields(runtime: ModelRuntime, arrays: tuple[wp.array, ...]) -> wp.a
     ]
     views["ndim"] = 1
     views["shape"][:, 0] = [x.size for x in arrays]
-    views["strides"][:, 0] = np.dtype(runtime.dtype).itemsize
+    views["strides"][:, 0] = np.dtype(dtype.__name__).itemsize
     return wp.array(fields, dtype=field_type, device=runtime.device)

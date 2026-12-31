@@ -11,7 +11,12 @@ from ..derivatives import InputCotangents, Linearization
 from ..integration.fixed import FixedStepIntegrator
 from ..runtime import ModelRuntime
 from . import commands, groups
-from .integration.fixed import allocate_step_storage, step_index
+from .integration.fixed import (
+    allocate_step_storage,
+    copy_state,
+    step_index,
+    working_state,
+)
 from .status import WarpStatus
 
 
@@ -398,7 +403,7 @@ def _bind_groups(
     used = {x.ptr for x in state._leaves.values() if x.size}
     for key, source in state._leaves.items():
         dest = out._leaves[key]
-        run._ops.validate(run, dest, "out")
+        state._validate_leaf(dest, "out")
         if dest.shape != source.shape or (dest.size and dest.ptr in used):
             raise ValueError("Expected independent state output")
         used.add(dest.ptr)
@@ -411,7 +416,13 @@ def _bind_groups(
         current = group.pack(state, reuse=True)
         command = group.pack(control, reuse=True) if control is not None else None
         packed = len(group.spans) > 1
-        dest = local.allocate_state() if packed else group.pack(out)
+        dest = (
+            type(current)(
+                local, {key: wp.empty_like(x) for key, x in current._leaves.items()}
+            )
+            if packed
+            else group.pack(out)
+        )
         scratch = allocate_step_storage(
             solver, current, diagnostics, wp.empty_like(diagnostics.code)
         )
@@ -506,7 +517,11 @@ def capture_cuda_steps(
     owner.runtime._check_live()
     if not isinstance(state, State) or state.runtime is not owner.runtime:
         raise ValueError("Expected state from this runtime")
-    scratch = State(
+    public = state
+    if owner.runtime.dtype == "float32":
+        state = working_state(public)
+        copy_state(public, state)
+    scratch = type(state)(
         owner.runtime, {k: wp.empty_like(x) for k, x in state._leaves.items()}
     )
     forward = bind(owner, params, state, control, out=scratch, status=status)
@@ -537,7 +552,11 @@ def capture_cuda_steps(
         )
     # Prepare all restore commands before warmup can overwrite the input.
     backups = commands.FieldTables()
-    restore = _prepare_cuda_capture_restore(state, backups) if steps > 1 else ()
+    restore = (
+        _prepare_cuda_capture_restore(state, backups)
+        if steps > 1 and public is state
+        else ()
+    )
     try:
         for operation in bindings:
             operation.warmup()
@@ -545,7 +564,27 @@ def capture_cuda_steps(
         for call in restore:
             call()
         status.clear()
-    return forward._capture_cuda_graph(
-        tuple(bindings[step_index(i, len(bindings))] for i in range(steps)),
-        continue_in_place=True,
+    sequence = tuple(bindings[step_index(i, len(bindings))] for i in range(steps))
+    if public is state:
+        return forward._capture_cuda_graph(sequence, continue_in_place=True)
+    # Keep the user buffers at the graph boundary. Replay must read edits
+    # to the original state and validate the original storage addresses.
+    tables = commands.FieldTables()
+    with commands.prepare(tables) as calls:
+        commands.retain(bindings)
+        copy_state(public, state)
+        for operation in sequence:
+            calls.extend(operation._calls)
+        copy_state(sequence[-1].out, public)
+    bound = BoundOperation(
+        owner.runtime,
+        calls,
+        tables,
+        (params, public, control),
+        public,
+        status=status,
+        integrator=owner,
     )
+    # The step kernels were warmed above and both casts are bound.
+    bound._warm = True
+    return bound._capture_cuda_graph((bound,), continue_in_place=True)

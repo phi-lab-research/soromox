@@ -473,7 +473,7 @@ def resolve_constraint_activations(
             )
             groups.transfer_status(check, status, gather=False)
             fields.update(corrected._leaves)
-        return State(runtime, fields), status
+        return type(initial_state)(runtime, fields), status
     owners = runtime.constraint_owners[runtime.models[0]]
     if not owners or not is_unilateral(owners[-1]):
         return trial_state, runtime.status()
@@ -502,7 +502,7 @@ def resolve_constraint_activations(
     )
     worlds, rows = gap.shape
     bilateral = sum(width(row) for row in owners if not is_unilateral(row))
-    tolerance = wp.float64(1e-11 if trial_state.v.dtype == wp.float64 else 3e-5)
+    tolerance = wp.float64(1e-11 if runtime.dtype == "float64" else 3e-5)
     if response is None:
         required = wp.empty(1, dtype=int, device=runtime.device)
         submit.zero(required)
@@ -574,5 +574,10 @@ def resolve_constraint_activations(
         inputs=[initial_state.q, trial_state.q, activation_counts, base],
         device=runtime.device,
     )
-    q = runtime.retract_configuration(base, delta)
+    q = runtime._ops.apply_configuration_operation(
+        base,
+        delta,
+        "retract",
+        has_free_root=runtime.models[0].spec.root_joint.kind == "free",
+    )
     return replace_configuration_and_velocity(trial_state, q, velocity), status

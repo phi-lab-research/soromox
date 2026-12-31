@@ -11,7 +11,7 @@ import soromox as smx
 from soromox import model as sm
 from soromox.execution.warp.integration import fixed
 from soromox.execution.warp.mechanics import queries, workspace
-from tests.cases.mechanisms import filtered_flexor
+from tests.cases.mechanisms import filtered_flexor, uniform_rod
 from tests.execution.integration_cases import (
     IMPLICIT_CASES,
     check_custom_method,
@@ -66,6 +66,7 @@ def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -
     storage = solver._scratch.rollout.scratch
     assert len(storage.stages) == len(storage.trials) == count
     assert len({s.acceleration.ptr for s in storage.stages}) == count
+    assert all(s.acceleration.dtype == wp.float64 for s in storage.stages)
     assert len({s.q.ptr for s in storage.trials}) == count
     counts = []
     for duration in (0.0001, 0.0008):
@@ -396,3 +397,122 @@ def test_implicit_workspace(device: str, coupled: bool) -> None:
             call.args[3] is queries.forward_dynamics_with_impedance_cpu_kernel
             for call in launches.call_args_list
         ) == (2 if coupled and device == "cpu" else 0)
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_working_precision(device: str, pinned: bool) -> None:
+    """Compare higher order states with an independent dense FP64 integration.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        pinned: Constrain the rod tip to the world.
+    """
+    beam = uniform_rod("beam", 0.2)
+    spec = sm.ModelSpec(beam, root_joint=sm.JointSpec.free())
+    if pinned:
+        spec = spec.constrain(
+            "pin",
+            sm.world_frame.offset(sm.Transform(xyz=(0.2, 0.0, 0.0))),
+            beam.tip,
+            kind="point",
+        )
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=5, quadrature=sm.GaussLegendre(points=7)
+        )
+    )
+    run, reference = (
+        model.prepare(
+            backend="warp",
+            device=device,
+            dtype=dtype,
+            num_worlds=3,
+            forward_dynamics_solver=solver,
+        )
+        for dtype, solver in (("float32", "recursive"), ("float64", "dense"))
+    )
+    params = run.parameters()
+    exact = reference.parameters()
+    for key, field in params._leaves.items():
+        exact._leaves[key].assign(field.numpy().astype(float))
+    state = run.state(params)
+    rng = np.random.default_rng(392)
+    if not pinned:
+        q = state.q.numpy().copy()
+        q[:, 7:] = rng.normal(0, 0.001, q[:, 7:].shape)
+        state.q.assign(q)
+    v = rng.normal(0, 0.03, state.v.shape).astype("f")
+    if pinned:
+        v[:, :6] = 0.0
+    state.v.assign(v)
+    initial = reference.state(
+        exact,
+        q=reference.import_arrays(state.q.numpy().astype(float)),
+        v=reference.import_arrays(v.astype(float)),
+    )
+    out = wp.empty(v.shape, dtype=wp.float64, device=device)
+    run.forward_dynamics(params, state, out=out)
+    assert run.forward_dynamics(params, state).dtype == wp.float32
+    np.testing.assert_allclose(
+        out.numpy(),
+        reference.forward_dynamics(exact, initial).numpy(),
+        rtol=1e-7,
+        atol=1e-6,
+    )
+    solver = run.integrator(smx.LinearlyImplicitEuler(), dt=1e-4)
+    trajectory = solver.rollout(params, state, duration=0.01, save_at=[0.0, 0.005])
+    expected = reference.integrator(
+        smx.LinearlyImplicitEuler(), dt=1e-4, projection_tolerance=3e-5
+    ).rollout(exact, initial, duration=0.01)
+    final = trajectory.continuation.state
+    for data in (trajectory.state, final):
+        assert all(field.dtype == wp.float32 for field in data._leaves.values())
+    assert trajectory.times.dtype == wp.float32
+    target = expected.continuation.state.v.numpy()
+    relative = np.linalg.norm(final.v.numpy() - target, axis=1) / np.linalg.norm(
+        target, axis=1
+    )
+    assert np.max(relative) < 5e-7
+    restart = solver.resume(trajectory.continuation, params, duration=0.0002)
+    if device != "cpu":
+        status = run.status()
+        graph = solver.capture(params, final, run.control(), steps=2, status=status)
+        assert graph.launch() is final
+        status.raise_if_failed()
+        np.testing.assert_allclose(
+            final.v.numpy(), restart.continuation.state.v.numpy(), rtol=1e-6, atol=1e-7
+        )
+
+
+def test_packed_working_state(device: str) -> None:
+    """Keep interleaved models and actuator state in sync during replay.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    a, b = rotor(), rotor()
+    run = smx.ModelRuntime.from_models(
+        [a, b, a], backend="warp", device=device, dtype="float32"
+    )
+    params = run.parameters()
+    state = run.state(params)
+    control = run.control()
+    solver = run.integrator(smx.RK4(), dt=1e-4)
+    if device != "cpu":
+        status = run.status()
+        graph = solver.capture(params, state, control, steps=3, status=status)
+    for value in (0.25, 0.75):
+        control[a][a.spec.actuators[0]].u.fill_(value)
+        params[b][b.spec.actuators[0]].gear.fill_(value)
+        result = solver.rollout(params, state, control, duration=3e-4)
+        end = result.continuation.state
+        assert end[a].actuator_state.numpy()[0, 0] > 0
+        if device != "cpu":
+            graph.launch()
+            status.raise_if_failed()
+            for key, field in end._leaves.items():
+                np.testing.assert_allclose(
+                    state._leaves[key].numpy(), field.numpy(), atol=1e-8
+                )
+        else:
+            state = end

@@ -47,18 +47,21 @@ class _StepStorage:
 
 
 @wp.func
-def _finite_row(values: wp.array2d[Any], row: int) -> bool:
+def _finite_row(values: wp.array2d[Any], row: int, single_precision: bool) -> bool:
     """Check one continuous field before accepting the proposal.
 
     Args:
         values: Proposed state field.
         row: Model-local world index.
+        single_precision: Require the result to fit in the public float32 state.
 
     Returns:
         Whether all entries are finite.
     """
     for column in range(values.shape[1]):  # noqa: SIM110 - Warp requires an explicit device loop.
-        if not wp.isfinite(values[row, column]):
+        if not wp.isfinite(values[row, column]) or (
+            single_precision and not wp.isfinite(wp.float32(values[row, column]))
+        ):
             return False
     return True
 
@@ -80,6 +83,7 @@ def _copy_row(values: wp.array2d[Any], out: wp.array2d[Any], row: int) -> None:
 def _commit_kernel(
     world_ids: wp.array[int],
     status_codes: wp.array[int],
+    single_precision: bool,
     projected_configuration: wp.array2d[wp.float64],
     q: wp.array2d[Any],
     v: wp.array2d[Any],
@@ -100,6 +104,7 @@ def _commit_kernel(
     Args:
         world_ids: Local to global row map.
         status_codes: Earlier failures in global order.
+        single_precision: Reject values that would overflow the public state.
         projected_configuration: Optional keys for the next physical inertia lookup.
         q: Last accepted configuration.
         v: Last accepted velocity.
@@ -118,10 +123,10 @@ def _commit_kernel(
     row = wp.tid()
     world = world_ids[row]
     valid = (
-        _finite_row(trial_q, row)
-        and _finite_row(trial_v, row)
-        and _finite_row(trial_actuator_state, row)
-        and _finite_row(trial_time, row)
+        _finite_row(trial_q, row, single_precision)
+        and _finite_row(trial_v, row, single_precision)
+        and _finite_row(trial_actuator_state, row, single_precision)
+        and _finite_row(trial_time, row, single_precision)
     )
     validation_codes[world] = wp.where(valid, 0, 1)
     if valid and status_codes[world] == 0:
@@ -140,6 +145,74 @@ def _commit_kernel(
         _copy_row(time, out_time, row)
 
 
+class _WorkingState(State):
+    """Private integration state in the precision of the Warp mechanics kernels."""
+
+    def _validate_leaf(self, value: wp.array, name: str) -> None:
+        """Require double precision for every working field.
+
+        Args:
+            value: One native field.
+            name: Field name for diagnostics.
+        """
+        self.runtime._ops.validate(self.runtime, value, name, dtype=wp.float64)
+
+
+def working_state(state: State) -> State:
+    """Allocate private state with the same precision as the mechanics solve.
+
+    Args:
+        state: Public state supplying field shapes and device.
+
+    Returns:
+        Independent double precision buffers for all integration fields.
+    """
+    return _WorkingState(
+        state.runtime,
+        {
+            key: wp.empty(x.shape, dtype=wp.float64, device=x.device)
+            for key, x in state._leaves.items()
+        },
+    )
+
+
+@wp.kernel
+def _convert_kernel(source: wp.array2d[Any], target: wp.array2d[Any]) -> None:
+    """Convert a field at a rollout boundary.
+
+    Args:
+        source: Initial or final field.
+        target: Independent destination on the same device.
+
+    Returns:
+        None. Store one converted scalar per thread.
+    """
+    i, j = wp.tid()
+    target[i, j] = type(target[i, j])(source[i, j])
+
+
+def copy_state(source: State, target: State) -> None:
+    """Transfer the state between public and private storage.
+
+    Args:
+        source: State in either precision.
+        target: Independent buffers with the same layout.
+
+    Returns:
+        None. Queue field transfers on the active stream.
+    """
+    for key, x in source._leaves.items():
+        y = target._leaves[key]
+        source._validate_leaf(x, key[-1])
+        if x.shape != y.shape or x.device != y.device:
+            raise ValueError("State fields must match the prepared runtime")
+        if x.size:
+            if x.dtype == y.dtype:
+                submit.copy(y, x)
+            else:
+                submit.launch(_convert_kernel, x.shape, inputs=[x, y], device=x.device)
+
+
 @wp.kernel
 def _save_kernel(x: wp.array2d[Any], slot: int, history: wp.array3d[Any]):
     """Save one field at an accepted endpoint.
@@ -150,7 +223,7 @@ def _save_kernel(x: wp.array2d[Any], slot: int, history: wp.array3d[Any]):
         history: Output storage.
     """
     w, j = wp.tid()
-    history[w, slot, j] = x[w, j]
+    history[w, slot, j] = type(history[w, slot, j])(x[w, j])
 
 
 @wp.kernel
@@ -202,7 +275,7 @@ def commit(state, proposal, status, out, *, scratch=None):
     used = {x.ptr for x in state._leaves.values() if x.size}
     for k, x in state._leaves.items():
         dest = out._leaves[k]
-        run._ops.validate(run, dest, "out")
+        state._validate_leaf(dest, "out")
         if dest.shape != x.shape or (x.size and dest.ptr in used):
             raise ValueError("Expected independent state output")
         used.add(dest.ptr)
@@ -233,7 +306,13 @@ def commit(state, proposal, status, out, *, scratch=None):
         submit.launch(
             _commit_kernel,
             len(ids),
-            inputs=[rows, status.code, configuration, *fields[:8]],
+            inputs=[
+                rows,
+                status.code,
+                run.dtype == "float32",
+                configuration,
+                *fields[:8],
+            ],
             outputs=[*fields[8:], validation_codes],
             device=run.device,
         )
@@ -264,7 +343,9 @@ def allocate_step_storage(
         Returns:
             State with the caller's layout.
         """
-        return State(run, {key: wp.empty_like(x) for key, x in state._leaves.items()})
+        return type(state)(
+            run, {key: wp.empty_like(x) for key, x in state._leaves.items()}
+        )
 
     def stage() -> _Stage:
         """Reserve one derivative with shared diagnostics and solve scratch.
@@ -325,8 +406,9 @@ class _PreparedRollout:
             self.tables.frame_configurations = {}
         self.status = run.status()
         self.validation_codes = wp.empty_like(self.status.code)
+        self.states = (working_state(state), working_state(state))
         self.scratch = allocate_step_storage(
-            integrator, state, self.status, self.validation_codes
+            integrator, self.states[0], self.status, self.validation_codes
         )
         if (
             run.has_constraints
@@ -352,7 +434,7 @@ class _PreparedRollout:
                 )
                 for stage in self.scratch.stages:
                     stage.workspace = bound
-        self.states = (run.allocate_state(), run.allocate_state())
+        self.output_dtype = getattr(wp, run.dtype)
         self.steps = []
         # Only the first step consumes caller data. Later inputs have already
         # passed endpoint projection with these parameters and tolerances.
@@ -383,7 +465,11 @@ class _PreparedRollout:
         if self.sample_count == count:
             return
         self.samples = {
-            k: wp.empty((x.shape[0], count, x.shape[1]), dtype=x.dtype, device=x.device)
+            k: wp.empty(
+                (x.shape[0], count, x.shape[1]),
+                dtype=self.output_dtype,
+                device=x.device,
+            )
             for k, x in self.states[0]._leaves.items()
         }
         self.saves = [
@@ -421,16 +507,7 @@ class _PreparedRollout:
             None. Reset sticky diagnostics before applying the restart mask.
         """
         self.tables.refresh(params, control)
-        for key, target in self.states[0]._leaves.items():
-            source = state._leaves[key]
-            if (
-                source.shape != target.shape
-                or source.dtype != target.dtype
-                or source.device != target.device
-            ):
-                raise ValueError("State fields must match the prepared runtime")
-            if target.size:
-                wp.copy(target, source)
+        copy_state(state, self.states[0])
         self.status.clear()
         if valid is not None:
             self.validation_codes.zero_()
@@ -469,8 +546,13 @@ class _PreparedRollout:
                     command.launch()
         samples = State(run, {k: wp.clone(x) for k, x in self.samples.items()})
         last = State(
-            run, {k: wp.clone(x) for k, x in self.states[count % 2]._leaves.items()}
+            run,
+            {
+                k: wp.empty(x.shape, dtype=self.output_dtype, device=x.device)
+                for k, x in self.states[count % 2]._leaves.items()
+            },
         )
+        copy_state(self.states[count % 2], last)
         return samples, last
 
 

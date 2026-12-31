@@ -145,7 +145,7 @@ def _validate_operands(
         if data.runtime is not runtime:
             raise ValueError("Operands must belong to this runtime")
         for (_, _, key), leaf in data._leaves.items():
-            runtime._ops.validate(runtime, leaf, key)
+            data._validate_leaf(leaf, key)
 
 
 def _validate_vector(runtime: ModelRuntime, field: str, value: Any) -> None:

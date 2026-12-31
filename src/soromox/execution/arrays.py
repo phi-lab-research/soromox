@@ -55,6 +55,15 @@ class Data:
         self.runtime = runtime
         self._leaves = leaves
 
+    def _validate_leaf(self, value: Any, name: str) -> None:
+        """Check native storage against the owning runtime.
+
+        Args:
+            value: One native field.
+            name: Field name for diagnostics.
+        """
+        self.runtime._ops.validate(self.runtime, value, name)
+
     def tangent(
         self,
         fields: Mapping[sm.ParameterRef, Any] | None = None,

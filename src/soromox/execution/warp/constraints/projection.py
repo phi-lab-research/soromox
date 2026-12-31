@@ -175,7 +175,7 @@ def project_state(
             )
             groups.transfer_status(check, status, gather=False)
             fields.update(corrected._leaves)
-        return State(runtime, fields), status
+        return type(state)(runtime, fields), status
     blocks = projection_blocks(runtime, owners) if state.v.is_contiguous else None
     worlds = runtime.num_worlds
     q = wp.empty_like(state.q)
@@ -228,7 +228,12 @@ def project_state(
             tolerance,
             position=True,
         )
-        candidate = runtime.retract_configuration(q, delta)
+        candidate = runtime._ops.apply_configuration_operation(
+            q,
+            delta,
+            "retract",
+            has_free_root=runtime.models[0].spec.root_joint.kind == "free",
+        )
         submit.launch(
             accept_projection_correction_kernel,
             worlds,
