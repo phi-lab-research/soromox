@@ -3,19 +3,17 @@
 
 import warp as wp
 
-from ....mechanics import layout, traversal
-from ....status import StatusCode
-from ...math.spatial import Vec6d
-from ..assembly import (
+from .....mechanics import layout, traversal
+from .....status import StatusCode
+from ....math.spatial import Vec6d
+from ...assembly import (
     DynamicsWorkspace,
-    eval_cuda_projection_site,
     eval_site_mass_properties,
     has_projection,
-    resolve_cuda_site_index,
     update_cached_params,
 )
-from ..kinematics import MotionWorkspace, active_columns, transport
-from ..recursive import (
+from ...kinematics import MotionWorkspace, active_columns, transport
+from ...recursive import (
     BlockSiteContributions,
     RecursiveFactors,
     accumulate_columns,
@@ -23,7 +21,7 @@ from ..recursive import (
     eval_site_inertia_and_wrench,
     recover_block,
 )
-from ..strain_basis import strain_basis_column
+from ...strain_basis import strain_basis_column
 from .block_elimination import (
     COOPERATIVE,
     FUSED,
@@ -31,6 +29,7 @@ from .block_elimination import (
     make_block_elimination_cuda,
 )
 from .motion import compose_cuda_node_pose, initialize_cuda_motion
+from .projection import eval_cuda_projection_site, resolve_cuda_site_index
 
 wp.set_module_options({"enable_backward": False})
 _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))

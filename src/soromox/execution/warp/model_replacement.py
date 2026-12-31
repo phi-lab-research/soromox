@@ -14,10 +14,11 @@ from .. import defaults
 from ..arrays import Control, Data, Parameters, State
 from ..model_replacement import ModelReplacementResult, ModelReplacementStats
 from ..runtime import ModelRuntime
-from .capture import CudaGraph
 from .fields import bind_fields, describe_fields
 from .groups import partition
 from .layouts import entities, layout_signature
+from .scheduling.cuda.graph import CudaGraph
+from .scheduling.cuda.streams import current_stream
 
 
 @wp.kernel
@@ -314,7 +315,7 @@ class _ModelReplacement:
         Returns:
             None. The destination owns the transferred workspace.
         """
-        stream = wp.get_stream(old.device) if old.device.is_cuda else None
+        stream = current_stream(old.device)
         retained = {}
         for name, (owner, groups) in getattr(old._workspaces, "groups", {}).items():
             selected = {}

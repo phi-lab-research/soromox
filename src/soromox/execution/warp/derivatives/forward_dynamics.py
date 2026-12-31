@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 import warp as wp
 
-from .. import commands as submit
 from ..mechanics.inertia_solve import ForwardDynamicsStage
+from ..scheduling import commands as submit
 
 
 @dataclass(frozen=True)

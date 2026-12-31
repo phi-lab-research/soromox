@@ -12,9 +12,10 @@ from ..actuation.queries import StateDerivative
 from ..arrays import Data, State
 from ..mechanics.types import DynamicsTerms
 from ..runtime import ModelRuntime
-from . import commands as submit
 from .fields import describe_fields
 from .layouts import entities, layout_signature
+from .scheduling import commands as submit
+from .scheduling.cuda.streams import current_stream
 from .status import WarpStatus
 
 
@@ -100,7 +101,7 @@ class LayoutGroup:
             if not hasattr(scratch, "transfers"):
                 scratch.transfers = {}
             device = self.runtime.device
-            stream = wp.get_stream(device) if device.is_cuda else None
+            stream = current_stream(device)
             cached = scratch.transfers.get(type(data))
             if cached is not None and cached[0] is data and cached[1] == stream:
                 _, _, packed, dim, inputs = cached

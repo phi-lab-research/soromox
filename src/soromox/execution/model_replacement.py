@@ -10,7 +10,7 @@ from .arrays import Control, Parameters, State
 
 if TYPE_CHECKING:
     from .runtime import ModelRuntime
-    from .warp.capture import CudaGraph
+    from .warp.scheduling.cuda.graph import CudaGraph
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,7 +5,7 @@ from typing import Any
 import warp as wp
 
 from ..status import Status
-from . import commands as submit
+from .scheduling import commands as submit
 
 
 @wp.kernel

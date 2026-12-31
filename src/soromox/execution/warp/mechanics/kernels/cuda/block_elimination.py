@@ -6,10 +6,10 @@ from typing import ClassVar
 
 import warp as wp
 
-from ....status import StatusCode
-from ..assembly import DynamicsWorkspace
-from ..kinematics import MotionWorkspace
-from ..recursive import BlockSiteContributions, RecursiveFactors
+from .....status import StatusCode
+from ...assembly import DynamicsWorkspace
+from ...kinematics import MotionWorkspace
+from ...recursive import BlockSiteContributions, RecursiveFactors
 
 
 # One CUDA warp per thread block. Limit shared storage to support multiple

@@ -10,11 +10,9 @@ from ..mechanics import queries as mechanics
 from ..queries import Query
 from . import constraints, groups, integration
 from .actuation import queries as projection
-from .capture import bind as bind_step
-from .capture import bind_product, capture_cuda_steps
-from .commands import cpu_workers
 from .derivatives import products
 from .derivatives.instructions import _DerivativeInstructionCache
+from .devices import configure_workers, select_device
 from .math.rotations import rotate_jacobian_to_local
 from .mechanics.configuration import apply_configuration_operation, configuration_rates
 from .mechanics.cross_sections import resolve as resolve_contours
@@ -28,11 +26,13 @@ from .operands import (
     extract,
     gather,
     import_array,
-    select_device,
     status,
     update,
     validate,
 )
+from .scheduling.binding import bind as bind_step
+from .scheduling.binding import bind_product
+from .scheduling.cuda.capture import capture_cuda_steps
 from .status import merge_status
 
 if TYPE_CHECKING:
@@ -42,7 +42,6 @@ if TYPE_CHECKING:
 __all__ = [
     "constraints",
     "groups",
-    "cpu_workers",
     "replace_models",
     "create_derivative_cache",
     "bind_step",
@@ -61,6 +60,7 @@ __all__ = [
     "gather",
     "import_array",
     "select_device",
+    "configure_workers",
     "status",
     "update",
     "validate",

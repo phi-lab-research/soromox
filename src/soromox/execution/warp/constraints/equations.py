@@ -16,16 +16,18 @@ from ...constraints import (
     EquationBlock,
     width,
 )
-from .. import commands as submit
 from .. import groups
 from ..math.lie_algebra import so3
-from ..mechanics.frame_response import (
+from ..mechanics.frame_response import frame_response
+from ..mechanics.kernels.frame_response import (
     frame_jacobian_column,
-    frame_response,
     frame_velocity_and_bias,
 )
 from ..mechanics.kinematics import MotionWorkspace, reference_origin
 from ..mechanics.workspace import _MechanicsBuffers
+from ..scheduling import commands as submit
+from .kernels.cpu.equations import evaluate_world_rates_cpu_kernel
+from .kernels.equations import evaluate_constraint_rates_kernel
 
 
 @wp.kernel(enable_backward=False)
@@ -230,70 +232,6 @@ def assemble_closure_rows_kernel(
             )
             for i in range(3):
                 jacobian[w, row + 3 + i, k] = column[i]
-
-
-@wp.func
-def constraint_rate(
-    world: int, row: int, jacobian: wp.array3d[wp.float64], v: wp.array2d[Any]
-) -> wp.float64:
-    """Compute the mechanical contribution to one rate.
-
-    Args:
-        world: World index.
-        row: Constraint index.
-        jacobian: Tangent rows.
-        v: Generalized velocities.
-
-    Returns:
-        Relative speed along the constraint.
-    """
-    speed = wp.float64(0.0)
-    for j in range(v.shape[1]):
-        speed += jacobian[world, row, j] * wp.float64(v[world, j])
-    return speed
-
-
-@wp.kernel(enable_backward=False)
-def evaluate_world_rates_cpu_kernel(
-    first_world: int,
-    jacobian: wp.array3d[wp.float64],
-    v: wp.array2d[Any],
-    rate: wp.array2d[wp.float64],
-) -> None:
-    """Apply all rows in one CPU worker range.
-
-    Args:
-        first_world: First world assigned to the worker.
-        jacobian: Tangent rows.
-        v: Generalized velocities.
-        rate: Output gap rates.
-
-    Returns:
-        None. Add mechanical motion to each rate.
-    """
-    world = first_world + wp.tid()
-    for i in range(jacobian.shape[1]):
-        rate[world, i] = constraint_rate(world, i, jacobian, v)
-
-
-@wp.kernel(enable_backward=False)
-def evaluate_constraint_rates_kernel(
-    jacobian: wp.array3d[wp.float64],
-    v: wp.array2d[Any],
-    rate: wp.array2d[wp.float64],
-) -> None:
-    """Apply tangent rows to the velocity.
-
-    Args:
-        jacobian: Tangent rows.
-        v: Velocity.
-        rate: Output gap rates.
-
-    Returns:
-        None. Write device outputs in place.
-    """
-    w, i = wp.tid()
-    rate[w, i] = constraint_rate(w, i, jacobian, v)
 
 
 @wp.kernel(enable_backward=False)

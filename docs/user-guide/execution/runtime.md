@@ -28,8 +28,10 @@ Set `num_threads=1` to run inline, for example when the application already
 runs simulations in parallel. Omit the option on JAX and CUDA.
 
 Forward dynamics with either solver, inverse dynamics, inertia products and
-frame queries split independent worlds among workers. Steps and rollouts
-reuse the same workers. Each world advances in time order.
+frame queries split independent worlds among workers. During a CPU rollout, each worker advances
+its worlds through all requested steps. The first call records the steps
+for reuse. Reuse the integrator across calls to avoid paying that cost
+again when changing parameters, initial states or controls.
 
 JAX batches worlds with `vmap`. XLA schedules the compiled computation on
 CPU. To limit the CPUs available to JAX on Linux, set the process affinity

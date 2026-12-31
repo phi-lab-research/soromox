@@ -8,7 +8,7 @@ import warp as wp
 
 import soromox as smx
 from soromox import model as sm
-from soromox.execution.warp import commands as submit
+from soromox.execution.warp.scheduling import commands as submit
 from tests.cases.mechanisms import (
     filtered_flexor,
     floating_rod_with_payload,

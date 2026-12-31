@@ -39,6 +39,21 @@ class Probe:
     def select_device(self, device, dtype):
         return device
 
+    def configure_workers(
+        self, device: object, num_worlds: int, num_threads: int | None
+    ) -> tuple[None, None]:
+        """Represent execution without native workers.
+
+        Args:
+            device: Requested device.
+            num_worlds: Runtime size.
+            num_threads: Optional CPU worker limit.
+
+        Returns:
+            Absent worker count and pool.
+        """
+        return None, None
+
     def unsupported(self, model, name):
         if name not in mechanics.OPERATIONS:
             return "unavailable"

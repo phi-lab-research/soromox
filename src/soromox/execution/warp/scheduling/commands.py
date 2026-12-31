@@ -1,8 +1,6 @@
 """Prepare native Warp operations with stable array arguments for fixed steps."""
 
-import os
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
@@ -10,17 +8,24 @@ from typing import TYPE_CHECKING, Any
 
 import warp as wp
 
-from ..arrays import Control, Data, Parameters
+from ...arrays import Control, Data, Parameters
+from . import run_sequence
+from .cpu.partitions import cpu_world_commands
 
 if TYPE_CHECKING:
-    from ..runtime import ModelRuntime
-    from .mechanics.workspace import _MechanicsBuffers
+    from ...runtime import ModelRuntime
+    from ..mechanics.workspace import _MechanicsBuffers
 
 
 class FieldTables:
     """Own device descriptors and the current input buffers they point to."""
 
     def __init__(self) -> None:
+        """Initialize empty tables for one operation.
+
+        Returns:
+            None. The first binding populates each table.
+        """
         self.keep_alive: list[Any] = []
         self.tables: dict[Callable, wp.array] = {}
         self.sources: dict[Callable, Data] = {}
@@ -80,8 +85,8 @@ def prepare(tables: FieldTables) -> Iterator[list[Callable]]:
     Args:
         tables: Descriptor storage shared by the two step directions.
 
-    Yields:
-        Launches, clears and device copies in submission order.
+    Returns:
+        A context yielding launches, clears and copies in submission order.
     """
     calls = []
     token = _current.set((calls, tables))
@@ -182,59 +187,13 @@ def retain(value: Any) -> None:
 
     Args:
         value: The underlying arrays referenced by a descriptor table.
+
+    Returns:
+        None. Active bindings hold a reference for replay.
     """
     batch = _current.get()
     if batch is not None:
         batch[1].keep_alive.append(value)
-
-
-def cpu_workers(
-    num_worlds: int, num_threads: int | None
-) -> tuple[int, ThreadPoolExecutor | None]:
-    """Select a worker budget for independent Warp CPU worlds.
-
-    Args:
-        num_worlds: Total number of runtime rows.
-        num_threads: Requested limit or None for the process CPU affinity.
-
-    Returns:
-        Effective concurrency and a pool that starts workers on first use.
-        A single row or explicit serial execution needs no pool.
-    """
-    if num_threads is None:
-        num_threads = (
-            len(os.sched_getaffinity(0))
-            if hasattr(os, "sched_getaffinity")
-            else os.cpu_count() or 1
-        )
-    count = min(num_threads, num_worlds)
-    if count == 1:
-        return count, None
-    return count, ThreadPoolExecutor(count, thread_name_prefix="soromox")
-
-
-def _run_cpu_world_ranges(
-    pool: ThreadPoolExecutor, commands: list[Callable[[], None]]
-) -> None:
-    """Run disjoint native CPU launches and join before consuming their output.
-
-    Args:
-        pool: Persistent workers shared by the runtime's layouts.
-        commands: Prebound kernel launches in world order.
-
-    Returns:
-        None. All writes complete even if a worker raises.
-    """
-    futures = []
-    try:
-        for command in commands:
-            futures.append(pool.submit(command))
-        for future in futures:
-            future.result()
-    except BaseException:
-        if futures:
-            wait(futures)
-        raise
 
 
 def execute(command: Callable[[], None]) -> None:
@@ -251,66 +210,6 @@ def execute(command: Callable[[], None]) -> None:
         command()
     else:
         batch[0].append(command)
-
-
-def _launch_sequence(commands: list[Callable[[], None]]) -> None:
-    """Run kernels in dependency order within one world range.
-
-    Args:
-        commands: Bound launches covering the same independent worlds.
-
-    Returns:
-        None. All commands complete before this worker joins.
-    """
-    for command in commands:
-        command()
-
-
-def cpu_world_commands(
-    pool: ThreadPoolExecutor,
-    num_threads: int,
-    num_worlds: int,
-    kernel: Any,
-    inputs: list,
-    outputs: list,
-    following: list[tuple[Any, list, list]] | None = None,
-) -> Callable[[], None]:
-    """Bind a fused Warp kernel to disjoint ranges of worlds on the CPU.
-
-    Args:
-        pool: Runtime workers.
-        num_threads: Maximum parallel launches.
-        num_worlds: Rows in this layout.
-        kernel: Fused kernel accepting the first local row as its first argument.
-        inputs: Stable workspace descriptors and operation arguments.
-        outputs: Per-world native result and diagnostic buffers.
-        following: Further kernels reading and writing only their own world.
-
-    Returns:
-        A callable that completes every local range before returning.
-    """
-    count = min(num_threads, num_worlds)
-    kernels = [(kernel, inputs, outputs), *(following or ())]
-    commands = []
-    first = 0
-    for index in range(count):
-        end = (index + 1) * num_worlds // count
-        launches = [
-            wp.launch(
-                kernel,
-                dim=end - first,
-                inputs=[first, *operands],
-                outputs=destinations,
-                device="cpu",
-                record_cmd=True,
-            ).launch
-            for kernel, operands, destinations in kernels
-        ]
-        commands.append(
-            launches[0] if len(launches) == 1 else partial(_launch_sequence, launches)
-        )
-        first = end
-    return partial(_run_cpu_world_ranges, pool, commands)
 
 
 class WorldBatch:
@@ -337,6 +236,9 @@ class WorldBatch:
 
         Args:
             runtime: Warp runtime that owns the worlds and selects the device.
+
+        Returns:
+            None. Launches are added by the caller.
         """
         self.runtime = runtime
         self.kernels: list[tuple[Any, list, list]] = []
@@ -474,14 +376,18 @@ def execute_if(condition: wp.array, commands: list[Callable]) -> None:
     """
 
     def dispatch() -> None:
-        """Choose the supported execution path at launch or capture time."""
+        """Choose the supported execution path at launch or capture time.
+
+        Returns:
+            None. Queue the conditional work on this device.
+        """
         device = condition.device
         if device.is_cpu or (
             device.is_capturing and (wp.get_cuda_driver_version() or ()) >= (12, 4)
         ):
-            wp.capture_if(condition, lambda: _launch_sequence(commands))
+            wp.capture_if(condition, lambda: run_sequence(commands))
         else:
-            _launch_sequence(commands)
+            run_sequence(commands)
 
     execute(dispatch)
 
@@ -500,13 +406,14 @@ def repeat_while(
         None. Direct CUDA launches never read the flag on the host.
     """
 
-    def body() -> None:
-        """Submit one iteration using stable device addresses."""
-        for command in commands:
-            command()
+    body = partial(run_sequence, commands)
 
     def repeat() -> None:
-        """Choose the loop when commands actually run or enter capture."""
+        """Choose the loop when commands actually run or enter capture.
+
+        Returns:
+            None. Submit the loop on this device.
+        """
         device = condition.device
         if device.is_cpu or (
             device.is_capturing and (wp.get_cuda_driver_version() or ()) >= (12, 4)

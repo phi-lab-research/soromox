@@ -9,7 +9,8 @@ import warp as wp
 
 from ....model import Closure, Model
 from ...constraints import width
-from .. import commands as submit
+from ..scheduling import commands as submit
+from ..scheduling.cuda.streams import current_stream
 
 if TYPE_CHECKING:
     from ...runtime import ModelRuntime
@@ -214,7 +215,7 @@ def projection_blocks(runtime: ModelRuntime, owners: tuple) -> ProjectionBlocks 
     if not hasattr(local, "projection_blocks"):
         local.projection_blocks = {}
     model = runtime.models[0]
-    key = (model, wp.get_stream(runtime.device) if runtime.device.is_cuda else None)
+    key = (model, current_stream(runtime.device))
     if key not in local.projection_blocks:
         rows = identify_independent_blocks(model, owners)
         local.projection_blocks[key] = (

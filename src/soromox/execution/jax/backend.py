@@ -11,6 +11,7 @@ from ..queries import Query
 from . import constraints, integration
 from .actuation import queries as projection
 from .derivatives import products
+from .devices import configure_workers, select_device
 from .math.rotations import rotate_jacobian_to_local
 from .mechanics.configuration import apply_configuration_operation, configuration_rates
 from .mechanics.cross_sections import resolve as resolve_contours
@@ -23,7 +24,6 @@ from .operands import (
     extract,
     gather,
     import_array,
-    select_device,
     status,
     update,
     validate,
@@ -49,6 +49,7 @@ __all__ = [
     "gather",
     "import_array",
     "select_device",
+    "configure_workers",
     "status",
     "update",
     "validate",

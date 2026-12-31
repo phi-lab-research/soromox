@@ -2,8 +2,8 @@
 
 import warp as wp
 
-from ...math.spatial import angular_part, linear_part
-from ..assembly import DynamicsWorkspace, has_projection
+from ....math.spatial import angular_part, linear_part
+from ...assembly import DynamicsWorkspace, has_projection
 from .projection import CudaSiteContributions
 
 wp.set_module_options({"enable_backward": False})

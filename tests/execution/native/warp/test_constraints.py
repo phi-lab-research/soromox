@@ -11,7 +11,6 @@ import soromox as smx
 import soromox.model as sm
 from soromox.execution.arrays import State
 from soromox.execution.constraints import EquationBlock
-from soromox.execution.warp import commands
 from soromox.execution.warp.constraints.dynamics import _solve_dynamics
 from soromox.execution.warp.constraints.independent_blocks import (
     identify_independent_blocks,
@@ -19,6 +18,8 @@ from soromox.execution.warp.constraints.independent_blocks import (
 from soromox.execution.warp.mechanics import kernels, queries
 from soromox.execution.warp.mechanics.frame_response import frame_response
 from soromox.execution.warp.mechanics.workspace import allocate_workspace
+from soromox.execution.warp.scheduling import commands
+from soromox.execution.warp.scheduling.cpu import partitions
 from tests.cases.mechanisms import (
     compliant_arm,
     filtered_flexor,
@@ -227,7 +228,7 @@ def test_cpu_constraint_batch() -> None:
     params = runtime.parameters()
     state = runtime.state(params)
     with patch.object(
-        commands, "_run_cpu_world_ranges", wraps=commands._run_cpu_world_ranges
+        partitions, "run_world_ranges", wraps=partitions.run_world_ranges
     ) as submit:
         rows = runtime.constraint_equations(params, state).values
         assert submit.call_count == 1
@@ -1118,6 +1119,7 @@ def test_projected_inertia_lifetime(device: str, solver: str) -> None:
         backend="warp",
         device=device,
         num_worlds=2,
+        num_threads=1 if device == "cpu" else None,
         dtype="float64",
         forward_dynamics_solver=solver,
     )
@@ -1155,7 +1157,7 @@ def test_projected_inertia_lifetime(device: str, solver: str) -> None:
     np.testing.assert_array_equal(reuse.numpy(), [1, 0])
     accepted = result.continuation.state.q.numpy()
     np.testing.assert_array_equal(accepted[1], q[1])
-    projected = method._scratch.rollout.tables.projected_inertia
+    projected = method._scratch.rollout.sequences[0].tables.projected_inertia
     keys = projected.dynamics_workspace.projected_configuration
     np.testing.assert_array_equal(keys.numpy()[0], accepted[0])
     assert np.isnan(keys.numpy()[1, 0])

@@ -63,7 +63,7 @@ def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -
     )
     control = runtime.control(motor=wp.array([[1.0]], dtype=wp.float32, device=device))
     solver.rollout(params, state, control, duration=0.0001)
-    storage = solver._scratch.rollout.scratch
+    storage = solver._scratch.rollout.sequences[0].scratch
     assert len(storage.stages) == len(storage.trials) == count
     assert len({s.acceleration.ptr for s in storage.stages}) == count
     assert all(s.acceleration.dtype == wp.float64 for s in storage.stages)
@@ -72,7 +72,7 @@ def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -
     for duration in (0.0001, 0.0008):
         with patch.object(wp, "empty_like", wraps=wp.empty_like) as allocations:
             result = solver.rollout(params, state, control, duration=duration)
-        assert solver._scratch.rollout.scratch is storage
+        assert solver._scratch.rollout.sequences[0].scratch is storage
         counts.append(allocations.call_count)
         assert result.continuation.state.v.numpy()[0, 0] > 0.0
     assert counts[0] == counts[1]
@@ -280,7 +280,9 @@ def test_packed_rollout(
         edited = params.at[b][b.spec.root].set(length=lengths)
         schedule = {"duration": 4 * dt, "save_at": [0, dt, 3 * dt]}
         fresh = integrator.rollout(edited, state, control, **schedule)
-        assert allocate.call_count == 2
+        # Four rods share one layout. The rotor occupies a second layout.
+        expected = min(4, run.num_threads or 1) + 1
+        assert allocate.call_count == expected
     truncated = replace(failed.continuation, valid=failed.continuation.valid[:2])
     with pytest.raises(ValueError, match="one continuation flag per world"):
         integrator.resume(truncated, params, control, duration=dt)

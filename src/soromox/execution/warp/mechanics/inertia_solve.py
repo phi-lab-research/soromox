@@ -6,8 +6,8 @@ from dataclasses import dataclass
 
 import warp as wp
 
-from .. import commands as submit
 from ..math.spatial import Vec6d
+from ..scheduling import commands as submit
 from .coordinate_impedance import (
     CoordinateImpedanceFactors,
     apply_impedance_acceleration_correction,

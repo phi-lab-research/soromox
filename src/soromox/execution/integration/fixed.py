@@ -25,7 +25,7 @@ from .protocols import StepOperator
 if TYPE_CHECKING:
     from ...model import Model, ParameterRef
     from ..runtime import ModelRuntime
-    from ..warp.capture import CudaGraph
+    from ..warp.scheduling.cuda.graph import CudaGraph
 
 
 def ticks(value, dt, *, allow_zero=False):
