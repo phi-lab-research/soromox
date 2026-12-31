@@ -11,71 +11,79 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.func
-def _initial_entry(
-    work: DynamicsWorkspace, world: int, width: int, row: int, column: int, cached: bool
+def _initial_inertia_entry(
+    dynamics_workspace: DynamicsWorkspace,
+    world: int,
+    num_dofs: int,
+    row: int,
+    column: int,
+    has_cached_projection: bool,
 ) -> wp.float64:
-    """Read a lower triangle entry before adding projected mass terms.
+    """Compute the initial inertia matrix entry before accumulating mass sites.
 
     Args:
-        work: Armature, material corrections and projected inertia.
+        dynamics_workspace: Armature, material corrections and projected inertia.
         world: Model row.
-        width: Velocity dimension.
-        row: Inertia row in the tile.
-        column: Inertia column in the tile.
-        cached: Whether the physical inertia has already been assembled.
+        num_dofs: Number of generalized velocities.
+        row: Row in the generalized inertia matrix.
+        column: Column in the generalized inertia matrix.
+        has_cached_projection: Whether the physical inertia has already been assembled.
 
     Returns:
         Initial value, or zero for a masked entry.
     """
-    if row >= width or column > row:
+    if row >= num_dofs or column > row:
         return wp.float64(0.0)
-    index = row * width + column
-    value = work.terms[world, index]
-    for site in range(work.site_stiffness_ranges.shape[0]):
-        bounds = work.site_stiffness_ranges[site]
+    index = row * num_dofs + column
+    value = dynamics_workspace.terms[world, index]
+    for site in range(dynamics_workspace.site_stiffness_ranges.shape[0]):
+        bounds = dynamics_workspace.site_stiffness_ranges[site]
         if column >= bounds[0] and row < bounds[1]:
             local_row = row - bounds[0]
             slot = bounds[2] + local_row * (local_row + 1) // 2 + column - bounds[0]
-            value += work.site_inertia_corrections[slot, world]
-    if cached:
-        value += work.projected_matrix[world, index]
+            value += dynamics_workspace.site_inertia_corrections[slot, world]
+    if has_cached_projection:
+        value += dynamics_workspace.projected_matrix[world, index]
     return value
 
 
 @wp.func
-def _store_entry(
-    work: DynamicsWorkspace,
+def _store_inertia_entry(
+    dynamics_workspace: DynamicsWorkspace,
     world: int,
-    width: int,
+    num_dofs: int,
     row: int,
     column: int,
     value: wp.float64,
 ) -> None:
-    """Publish one entry and its symmetric counterpart.
+    """Store one inertia matrix entry and its symmetric counterpart.
 
     Args:
-        work: Matrix workspace and optional projection cache.
+        dynamics_workspace: Matrix workspace and optional projection cache.
         world: Model row.
-        width: Velocity dimension.
-        row: Inertia row in the tile.
-        column: Inertia column in the tile.
+        num_dofs: Number of generalized velocities.
+        row: Row in the generalized inertia matrix.
+        column: Column in the generalized inertia matrix.
         value: Final generalized inertia entry.
 
     Returns:
         None. Mask the upper triangle and the last partial tile.
     """
-    if row >= width or column > row:
+    if row >= num_dofs or column > row:
         return
-    index = row * width + column
-    if work.inertia_only and work.projected_matrix.shape[0] > 0:
-        work.projected_matrix[world, index] = value
+    index = row * num_dofs + column
+    if (
+        dynamics_workspace.inertia_only
+        and dynamics_workspace.projected_matrix.shape[0] > 0
+    ):
+        dynamics_workspace.projected_matrix[world, index] = value
     if row != column:
-        work.terms[world, column * width + row] = value
-    work.terms[world, index] = value
+        dynamics_workspace.terms[world, column * num_dofs + row] = value
+    dynamics_workspace.terms[world, index] = value
 
 
 @wp.func
-def _mass_entry(
+def _site_inertia_contribution(
     first: Vec6d, second: Vec6d, moment: wp.vec3d, mass: wp.float64
 ) -> wp.float64:
     """Contract the translational and angular terms in the original order.
@@ -141,18 +149,20 @@ def assemble_tile_or_force(
         tile_column = side - tile_column
     row = 2 * tile_row
     column = 2 * tile_column
-    cached = has_projection(dynamics_workspace, world)
-    entry_00 = _initial_entry(dynamics_workspace, world, num_dofs, row, column, cached)
-    entry_01 = _initial_entry(
-        dynamics_workspace, world, num_dofs, row, column + 1, cached
+    has_cached_projection = has_projection(dynamics_workspace, world)
+    inertia_00 = _initial_inertia_entry(
+        dynamics_workspace, world, num_dofs, row, column, has_cached_projection
     )
-    entry_10 = _initial_entry(
-        dynamics_workspace, world, num_dofs, row + 1, column, cached
+    inertia_01 = _initial_inertia_entry(
+        dynamics_workspace, world, num_dofs, row, column + 1, has_cached_projection
     )
-    entry_11 = _initial_entry(
-        dynamics_workspace, world, num_dofs, row + 1, column + 1, cached
+    inertia_10 = _initial_inertia_entry(
+        dynamics_workspace, world, num_dofs, row + 1, column, has_cached_projection
     )
-    if not cached:
+    inertia_11 = _initial_inertia_entry(
+        dynamics_workspace, world, num_dofs, row + 1, column + 1, has_cached_projection
+    )
+    if not has_cached_projection:
         # Duplicate the last read on odd edges. Only valid entries are stored.
         next_row = wp.min(row + 1, num_dofs - 1)
         next_column = wp.min(column + 1, num_dofs - 1)
@@ -164,14 +174,20 @@ def assemble_tile_or_force(
             right = sites.columns[site, world, next_column]
             left_moment = sites.moments[site, world, column]
             right_moment = sites.moments[site, world, next_column]
-            entry_00 += _mass_entry(first, left, left_moment, mass)
-            entry_01 += _mass_entry(first, right, right_moment, mass)
-            entry_10 += _mass_entry(second, left, left_moment, mass)
-            entry_11 += _mass_entry(second, right, right_moment, mass)
-    _store_entry(dynamics_workspace, world, num_dofs, row, column, entry_00)
-    _store_entry(dynamics_workspace, world, num_dofs, row, column + 1, entry_01)
-    _store_entry(dynamics_workspace, world, num_dofs, row + 1, column, entry_10)
-    _store_entry(dynamics_workspace, world, num_dofs, row + 1, column + 1, entry_11)
+            inertia_00 += _site_inertia_contribution(first, left, left_moment, mass)
+            inertia_01 += _site_inertia_contribution(first, right, right_moment, mass)
+            inertia_10 += _site_inertia_contribution(second, left, left_moment, mass)
+            inertia_11 += _site_inertia_contribution(second, right, right_moment, mass)
+    _store_inertia_entry(dynamics_workspace, world, num_dofs, row, column, inertia_00)
+    _store_inertia_entry(
+        dynamics_workspace, world, num_dofs, row, column + 1, inertia_01
+    )
+    _store_inertia_entry(
+        dynamics_workspace, world, num_dofs, row + 1, column, inertia_10
+    )
+    _store_inertia_entry(
+        dynamics_workspace, world, num_dofs, row + 1, column + 1, inertia_11
+    )
 
 
 @wp.kernel
