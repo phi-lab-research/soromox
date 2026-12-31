@@ -19,7 +19,7 @@ from ..math.linear_algebra import (
     solve_with_factors,
 )
 from .coordinate_impedance import solve_with_coordinate_impedance
-from .inertia import RecursiveInertia
+from .inertia import RecursiveInertia, project_planar_inertia, project_planar_wrench
 from .mechanical_properties import mechanical_properties
 from .motion import attachment_motion_maps, eval_motion
 
@@ -114,8 +114,6 @@ def eval_recursive_dynamics(
         & jnp.isfinite(v).all()
         & jnp.isfinite(generalized_input).all()
     )
-    rotation = poses[:, :3, :3]
-    tensor = small_matrix_product(small_matrix_product(rotation, inertia), rotation.mT)
     multiple = generalized_input.ndim == 2
     if not v.size:
         return generalized_input.T, jnp.where(valid, 0, int(StatusCode.INVALID_INPUT))
@@ -140,13 +138,38 @@ def eval_recursive_dynamics(
         # Retain all local strain coordinates, irrespective of basis order.
         angular = jnp.concatenate((angular[:, :, 2:5], angular[:, :, 6:]), axis=2)
         linear = jnp.concatenate((linear[:, :, 2:5], linear[:, :, 6:]), axis=2)
+    if planar:
+        # Sources are contiguous by owner. Equal site counts allow one contraction
+        # per block. For uneven counts project each site before summing by owner.
+        site_counts = np.bincount(owners, minlength=count)
+        uniform_site_counts = bool(np.all(site_counts == site_counts[0]))
+        num_groups = count if uniform_site_counts else len(sites)
+        sites_per_group = int(site_counts[0]) if uniform_site_counts else 1
+        num_columns = angular.shape[-1]
+        angular_z = angular[:, 2].reshape(num_groups, sites_per_group, num_columns)
+        linear_xy = linear[:, :2].reshape(num_groups, sites_per_group, 2, num_columns)
+        inertia_zz = inertia[sites, 2, 2].reshape(num_groups, sites_per_group)
+        site_mass = mass[sites].reshape(num_groups, sites_per_group)
+    else:
+        rotation = poses[:, :3, :3]
+        tensor = small_matrix_product(
+            small_matrix_product(rotation, inertia), rotation.mT
+        )
     if physical_inertia is not None:
         blocks = physical_inertia.blocks
     else:
-        kinetic = small_matrix_product(
-            small_matrix_product(angular.mT, tensor[sites]), angular
-        ) + mass[sites, None, None] * (small_matrix_product(linear.mT, linear))
-        blocks = _group_sum(kinetic, owners, count)
+        if planar:
+            kinetic = jax.vmap(project_planar_inertia)(
+                angular_z, linear_xy, inertia_zz, site_mass
+            )
+            blocks = (
+                kinetic if uniform_site_counts else _group_sum(kinetic, owners, count)
+            )
+        else:
+            kinetic = small_matrix_product(
+                small_matrix_product(angular.mT, tensor[sites]), angular
+            ) + mass[sites, None, None] * small_matrix_product(linear.mT, linear)
+            blocks = _group_sum(kinetic, owners, count)
         # Unit pivots on unused padding keep local solves independent of block width.
         diagonal = jnp.append(joint_armature, 1)[indices]
         blocks = blocks.at[:, boundary_width + local, boundary_width + local].add(
@@ -194,16 +217,34 @@ def eval_recursive_dynamics(
     extra_loads = generalized_input[1:] if multiple else None
     loads = pack_local_loads(effort if forward else jnp.zeros_like(v))
     if compute_bias:
-        spin = (small_matrix_product(tensor, omega[..., None]))[..., 0]
-        moment = (small_matrix_product(tensor, angular_bias_acceleration[..., None]))[
-            ..., 0
-        ] + jnp.cross(omega, spin)
-        force = mass[:, None] * (linear_bias_acceleration - packed_params[:3])
-        projected_loads = (
-            small_matrix_product(angular.mT, moment[sites, :, None])
-            + small_matrix_product(linear.mT, force[sites, :, None])
-        )[..., 0]
-        loads -= _group_sum(projected_loads, owners, count)
+        if planar:
+            # Rotation about z leaves Izz invariant. The gyroscopic term has
+            # no z component, including for non-diagonal center inertias.
+            moment_z = inertia_zz * angular_bias_acceleration[sites, 2].reshape(
+                num_groups, sites_per_group
+            )
+            force_xy = site_mass[..., None] * (
+                linear_bias_acceleration[sites, :2] - packed_params[:2]
+            ).reshape(num_groups, sites_per_group, 2)
+            projected_loads = jax.vmap(project_planar_wrench)(
+                angular_z, linear_xy, moment_z, force_xy
+            )
+            loads -= (
+                projected_loads
+                if uniform_site_counts
+                else _group_sum(projected_loads, owners, count)
+            )
+        else:
+            spin = (small_matrix_product(tensor, omega[..., None]))[..., 0]
+            moment = (
+                small_matrix_product(tensor, angular_bias_acceleration[..., None])
+            )[..., 0] + jnp.cross(omega, spin)
+            force = mass[:, None] * (linear_bias_acceleration - packed_params[:3])
+            projected_loads = (
+                small_matrix_product(angular.mT, moment[sites, :, None])
+                + small_matrix_product(linear.mT, force[sites, :, None])
+            )[..., 0]
+            loads -= _group_sum(projected_loads, owners, count)
         loads -= pack_local_loads(passive_force)
 
     def recover_accelerations(
