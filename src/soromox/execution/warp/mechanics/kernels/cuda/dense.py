@@ -1,21 +1,39 @@
 # ruff: noqa: UP018
 """Solve a dense system after all entries have been assembled."""
 
+from pathlib import Path
+
 import warp as wp
 
 from .....status import StatusCode
-from ...dense import eval_forward_dynamics, factor_and_solve
 
 wp.set_module_options({"enable_backward": False})
-_INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
-_SINGULAR = wp.constant(int(StatusCode.SINGULAR))
+_CHOLESKY = Path(__file__).with_suffix(".cuh").read_text(encoding="utf-8")
 
 
-@wp.kernel
-def solve_forward_dynamics_cuda_kernel(
+def dense_threads_per_world(num_dofs: int) -> int:
+    """Choose the lanes needed for one panel of a dense CUDA system.
+
+    Args:
+        num_dofs: Positive dimension of the inertia matrix.
+
+    Returns:
+        The smallest power of two covering one row per lane, capped at
+        one warp. Larger systems advance in successive panels.
+    """
+    return min(32, 1 << (num_dofs - 1).bit_length())
+
+
+@wp.func_native(
+    f"constexpr int invalid_input = {int(StatusCode.INVALID_INPUT)};\n"
+    f"constexpr int singular = {int(StatusCode.SINGULAR)};\n" + _CHOLESKY
+)
+def factor_dense_cuda(
+    world: int,
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
+    threads_per_world: int,
     terms: wp.array2d[wp.float64],
     inertia_only: bool,
     loads: wp.array3d[wp.float64],
@@ -24,13 +42,15 @@ def solve_forward_dynamics_cuda_kernel(
 ) -> None:
     """Solve for accelerations and propagate the first failure in each world.
 
-    Launch one thread per world after assembly on the same stream. The
-    factorization overwrites the inertia entries for that world.
+    Each group uses independent rows of shared memory and synchronizes
+    only its own lanes. The factor overwrites the lower inertia triangle.
 
     Args:
+        world: Local model row shared by the group.
         packed_params: Physical parameters, state and applied load.
         configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
+        threads_per_world: Power of two lanes assigned to one dense system.
         terms: Inertia and compensated load buffers.
         inertia_only: Store only the physical Cholesky factor for response loads.
         loads: Site loads with mass in the last column.
@@ -40,31 +60,49 @@ def solve_forward_dynamics_cuda_kernel(
     Returns:
         None. Write status and accelerations, masking failed rows with NaNs.
     """
-    world = wp.tid()
-    status = status_codes[world]
-    for site in range(loads.shape[0]):
-        if loads[site, world, 3 * num_dofs] < wp.float64(0.0):
-            status = _INVALID_INPUT
-    if inertia_only:
-        solved = factor_and_solve(terms, result, world, num_dofs, False)
-        if status == 0 and not solved:
-            status = _SINGULAR
-        status_codes[world] = status
-        return
-    solved = eval_forward_dynamics(
-        terms,
+    ...
+
+
+@wp.kernel
+def solve_forward_dynamics_cuda_kernel(
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    threads_per_world: int,
+    terms: wp.array2d[wp.float64],
+    inertia_only: bool,
+    loads: wp.array3d[wp.float64],
+    result: wp.array2d[wp.float64],
+    status_codes: wp.array[int],
+) -> None:
+    """Solve for accelerations and propagate the first failure in each world.
+
+    Launch exactly 32 threads per block and one group per world. Smaller
+    systems share a warp without sharing pivots, loads or diagnostics.
+
+    Args:
+        packed_params: Physical parameters, state and applied load.
+        configuration_offset: Configuration start adjusted for floating coordinates.
+        num_dofs: Generalized velocity width.
+        threads_per_world: Power of two lanes assigned to one dense system.
+        terms: Inertia and compensated load buffers.
+        inertia_only: Store only the physical Cholesky factor for response loads.
+        loads: Site loads with mass in the last column.
+        result: Acceleration destination.
+        status_codes: Motion diagnostics in group order.
+
+    Returns:
+        None. Write status and accelerations, masking failed rows with NaNs.
+    """
+    factor_dense_cuda(
+        wp.tid() // threads_per_world,
         packed_params,
-        world,
+        configuration_offset,
         num_dofs,
-        configuration_offset + 2 * num_dofs,
+        threads_per_world,
+        terms,
+        inertia_only,
+        loads,
         result,
+        status_codes,
     )
-    if status == 0 and not solved:
-        status = _SINGULAR
-    for j in range(num_dofs):
-        if status == 0 and not wp.isfinite(result[world, j]):
-            status = _INVALID_INPUT
-    status_codes[world] = status
-    if status != 0:
-        for j in range(num_dofs):
-            result[world, j] = wp.float64(wp.nan)

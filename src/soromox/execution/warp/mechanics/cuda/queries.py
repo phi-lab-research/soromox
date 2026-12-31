@@ -6,6 +6,7 @@ from ...scheduling import commands as submit
 from .. import kernels
 from ..kernels.cuda import recursive as tree_kernels
 from ..kernels.cuda.assembly import export_terms_cuda_kernel
+from ..kernels.cuda.dense import dense_threads_per_world
 from ..workspace import _MechanicsBuffers
 
 
@@ -153,11 +154,13 @@ def launch_cuda_dense_dynamics(
             block_dim=32,
         )
         return
+    threads_per_world = dense_threads_per_world(num_dofs)
     submit.launch(
         kernels.solve_forward_dynamics_cuda_kernel,
-        dim=num_worlds,
+        dim=num_worlds * threads_per_world,
         inputs=[
             *operands,
+            threads_per_world,
             dynamics_workspace.terms,
             dynamics_workspace.inertia_only,
             dense_stages.sites.loads,
