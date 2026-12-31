@@ -23,7 +23,8 @@ class InitialConstraintResponse:
     """Carry physical data at the accepted start of a step.
 
     Attributes:
-        inertia: Physical matrix or local kinetic blocks before factorization.
+        inertia: Physical inertia and columns at the projected configuration.
+        use_implicit_layout: Group coupled motions for the next implicit stage.
         equations: Kinematic rows at the accepted initial state.
         response: Inverse inertia applied to the transposed Jacobian, omitted for implicit stages.
     """
@@ -31,6 +32,7 @@ class InitialConstraintResponse:
     equations: EquationBlock | None = None
     response: Any = None
     inertia: Any = None
+    use_implicit_layout: bool = False
 
 
 @dataclass(frozen=True)

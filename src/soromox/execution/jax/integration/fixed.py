@@ -75,6 +75,7 @@ def rollout(owner, params, state, control, count, ids, valid):
         history = save(history, state, 0)
 
     entry = state
+    use_implicit_layout = owner.uses_implicit_passive_forces
     inertia = None
     if count and owner.runtime.has_constraints:
         rows = owner.runtime.constraint_owners[owner.runtime.models[0]]
@@ -83,7 +84,11 @@ def rollout(owner, params, state, control, count, ids, valid):
         retain = (
             count > 1 and state.v.shape[1] > 1 and not any(map(is_unilateral, rows))
         )
-        initial = InitialConstraintResponse() if retain else None
+        initial = (
+            InitialConstraintResponse(use_implicit_layout=use_implicit_layout)
+            if retain
+            else None
+        )
         entry, status = owner.project_trial_state(
             params, state, status, projected_inertia_cache=initial
         )
@@ -93,7 +98,9 @@ def rollout(owner, params, state, control, count, ids, valid):
     def step(carry, index):
         x, diagnostics, h, physical = carry
         projected_inertia_cache = (
-            InitialConstraintResponse(inertia=physical)
+            InitialConstraintResponse(
+                inertia=physical, use_implicit_layout=use_implicit_layout
+            )
             if physical is not None
             else None
         )

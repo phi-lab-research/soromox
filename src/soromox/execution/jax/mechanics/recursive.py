@@ -62,7 +62,7 @@ def eval_recursive_dynamics(
 
     Returns:
         Generalized effort or acceleration and status code. When requested,
-        pair the response with its physical blocks before elimination.
+        pair the response with its physical blocks and motion columns before elimination.
     """
     compute_bias = name not in ("inertia_product", "inertia_response")
     uses_quaternion_base = q.size != v.size

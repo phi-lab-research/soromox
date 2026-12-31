@@ -9,6 +9,7 @@ from jax import Array
 from .... import model as sm
 from ... import mechanics as mech
 from ...arrays import Parameters, State
+from ...constraints import InitialConstraintResponse
 from ...integration.fixed import FixedStepIntegrator
 from ...mechanics import layout, traversal
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
@@ -218,7 +219,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         include_pose: bool = False,
         solve_additional_loads: Array | None = None,
         physical_inertia: DenseInertia | RecursiveInertia | None = None,
-        retain_inertia: bool = False,
+        projected_inertia_cache: InitialConstraintResponse | None = None,
         inertia_only: bool = False,
     ) -> tuple[_Result, Status]:
         """Validate operands and map the query across homogeneous worlds.
@@ -235,7 +236,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             include_pose: Return the primal transform with the frame Jacobian.
             solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
             physical_inertia: Previously projected physical matrix or local kinetic blocks.
-            retain_inertia: Return inertia alongside the physical response.
+            projected_inertia_cache: Request physical blocks and motion columns in the next stage's layout.
             inertia_only: Solve physical load rows without evaluating a free acceleration.
 
         Returns:
@@ -306,12 +307,19 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             else None
         )
 
-        # Coupled motions can require a different recursive partition in
-        # the implicit stage. Its pre-elimination blocks are incompatible.
-        if physical_inertia is not None and not (dt and implicit_schedule is not None):
+        # Match the compressed motion columns across projection and dynamics.
+        # Projection uses the same grouping but always solves at dt = 0.
+        schedule = block_schedule
+        if implicit_schedule is not None and (
+            implicit_integrator is not None
+            or (
+                projected_inertia_cache is not None
+                and projected_inertia_cache.use_implicit_layout
+            )
+        ):
+            schedule = implicit_schedule
+        if physical_inertia is not None:
             values.extend(jax.tree.leaves(physical_inertia))
-        else:
-            physical_inertia = None
 
         def one(
             q: Array,
@@ -371,15 +379,13 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 v,
                 world_input,
                 world_reference_abscissas,
-                implicit_schedule
-                if dt and implicit_schedule is not None
-                else block_schedule,
+                schedule,
                 dt,
                 impedance_decomposition,
                 include_pose,
                 solve_additional_loads,
                 accepted,
-                retain_inertia,
+                projected_inertia_cache is not None,
             )
 
         result, code = map_worlds(

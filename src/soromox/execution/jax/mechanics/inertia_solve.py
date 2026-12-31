@@ -49,7 +49,7 @@ def inertia_response(
         state,
         generalized_input=loads,
         inertia_only=True,
-        retain_inertia=projected_inertia_cache is not None,
+        projected_inertia_cache=projected_inertia_cache,
     )
     if projected_inertia_cache is not None:
         value, projected_inertia_cache.inertia = value
