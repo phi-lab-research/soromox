@@ -268,7 +268,14 @@ def test_branch_schedule(device: str) -> None:
     np.testing.assert_array_equal(tree.blocks.nodes.numpy(), [0, 1, 2, 3])
     assert tree.block_status_codes.shape == (4, 3)
     assert group.motion_workspace.motion_columns.shape[2] == 2
-    assert len(tree.motion.levels) != len(tree.blocks.levels)
+    # Gauss sites lie on the branches. Only the physical fork splits the
+    # motion schedule. The root includes the identity and its tip, and
+    # only the longer child branch crosses another link boundary.
+    assert tree.motion.levels == tree.blocks.levels
+    sites = len(model.link_layouts[0].quadrature.fractions)
+    np.testing.assert_array_equal(
+        np.diff(tree.motion.ranges.numpy()), [sites + 2, 2 * sites + 1, sites]
+    )
 
 
 def test_block_site_projection(device: str) -> None:

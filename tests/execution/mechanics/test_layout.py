@@ -332,14 +332,68 @@ def test_impedance_rank_and_cancellation() -> None:
 
 
 def test_shared_metric_intervals() -> None:
-    """Keep the same seven full intervals for all eight variable endpoints."""
+    """Share all eight Gauss increments across the metric endpoints."""
     link = uniform_rod("rod", 0.2)
     gvs = sm.GVS.legendre(order=3, quadrature=sm.GaussLegendre(points=8))
     model = sm.ModelSpec(link).build(spatial_discretization=gvs)
     target = link.frame(s=[np.linspace(0.01, 0.19, 8).tolist()])
-    for shared, count in ((True, 15), (False, 64)):
+    for shared, count in ((True, 16), (False, 72)):
         motion = traversal.kinematics(model, 2, target, share_metric=shared)
         assert (
             np.count_nonzero(motion.steps[:, traversal.KIND] == traversal.BACKBONE)
             == count
         )
+
+
+def test_gauss_motion_grid() -> None:
+    """Reuse quadrature sites across cell, material and cross section boundaries."""
+    rod = sm.LinkSpec(
+        "tube",
+        length=0.2,
+        density=1000.0,
+        cross_section=sm.CrossSectionProfile(
+            (0.0, 0.4, 1.0),
+            tuple(sm.CrossSection.circular(radius=r) for r in (0.01, 0.02, 0.01)),
+        ),
+        material=sm.MaterialProfile(
+            (0.0, 0.8, 1.0),
+            tuple(sm.IsotropicMaterial(e, 0.3) for e in (1e6, 2e6, 3e6)),
+        ),
+    )
+    model = sm.ModelSpec(rod).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, cells=2, quadrature=sm.GaussLegendre(points=2, intervals=2)
+        )
+    )
+    grid = model.link_layouts[0].quadrature
+    assert grid.boundaries == (0.0, 0.25, 0.4, 0.5, 0.75, 0.8, 1.0)
+    edges = np.union1d(grid.boundaries, grid.fractions)
+    path = traversal.kinematics(model, 1, rod.tip)
+    rows = path.steps[1:]
+    np.testing.assert_array_equal(rows[:, traversal.LOWER], edges[:-1])
+    np.testing.assert_array_equal(rows[:, traversal.UPPER], edges[1:])
+    np.testing.assert_array_equal(rows[:, traversal.CELL], edges[:-1] >= 0.5)
+    np.testing.assert_array_equal(rows[:, traversal.PARENT], np.arange(len(rows)))
+
+    dynamics = layout.build_dynamics_layout(model, 1)
+    mass = dynamics.motion_traversal
+    np.testing.assert_array_equal(mass.steps, path.steps[:-1])
+    np.testing.assert_array_equal(mass.targets, np.searchsorted(edges, grid.fractions))
+    np.testing.assert_array_equal(dynamics.mass_sites[:, layout.WEIGHT], grid.weights)
+
+
+def test_gauss_frame_prefixes() -> None:
+    """Reuse a complete path for earlier, partial and repeated frame requests."""
+    rod = uniform_rod("rod", 0.2)
+    model = sm.ModelSpec(rod).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, quadrature=sm.GaussLegendre(points=3)
+        )
+    )
+    first, middle, last = model.link_layouts[0].quadrature.fractions
+    frames = rod.frame(fraction=[[1.0, 0.0, last, 0.3, middle, first, 0.3]])
+    path = traversal.kinematics(model, 1, frames)
+    np.testing.assert_array_equal(path.targets, [4, 0, 3, 5, 2, 1, 5])
+    assert len(path.steps) == 6
+    assert path.steps[5, traversal.PARENT] == 1
+    assert path.reference_abscissas[0, 5] == 0.3
