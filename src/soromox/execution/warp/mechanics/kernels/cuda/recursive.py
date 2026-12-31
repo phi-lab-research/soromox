@@ -19,10 +19,10 @@ from ...kinematics import active_columns
 from ...mechanical_properties import update_cached_params
 from ...motion import MotionWorkspace, load_motion, transport
 from ...recursive import (
-    BlockSiteContributions,
     PlanarBlockSiteContributions,
     PlanarRecursiveFactors,
-    RecursiveFactors,
+    SpatialBlockSiteContributions,
+    SpatialRecursiveFactors,
     accumulate_columns,
     boundary_column,
     eliminate_block,
@@ -426,12 +426,14 @@ def _make_elimination_kernels(
     """
 
     factor_type = (
-        PlanarRecursiveFactors if elimination_config.is_planar else RecursiveFactors
+        PlanarRecursiveFactors
+        if elimination_config.is_planar
+        else SpatialRecursiveFactors
     )
     site_type = (
         PlanarBlockSiteContributions
         if elimination_config.is_planar
-        else BlockSiteContributions
+        else SpatialBlockSiteContributions
     )
     use_projected_sites = elimination_config.threads_per_group > 1
     groups = elimination_config.groups

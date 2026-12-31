@@ -52,7 +52,7 @@ from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionPro
 from .motion import Motion, MotionWorkspace, PlanarMotion
 from .recursive import (
     PlanarRecursiveFactors,
-    RecursiveFactors,
+    SpatialRecursiveFactors,
     allocate_recursive_factors,
 )
 
@@ -133,7 +133,7 @@ class _MechanicsBuffers:
     """Double precision scratch, omitted when a kernel writes the destination directly."""
     status_codes: wp.array
     """Group diagnostics before global scatter."""
-    factors: RecursiveFactors | PlanarRecursiveFactors | None
+    factors: SpatialRecursiveFactors | PlanarRecursiveFactors | None
     """Private recursive factors for this model group."""
     cuda_dense_stages: CudaDenseStages | None
     """Scratch buffers for dense CUDA projection and assembly."""

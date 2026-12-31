@@ -229,7 +229,7 @@ def launch_projection_motion(
                 group.packed_params,
                 offset,
                 num_dofs,
-                group.factors or recursive.RecursiveFactors(),
+                group.factors or recursive.SpatialRecursiveFactors(),
                 group.status_codes,
             ],
         )

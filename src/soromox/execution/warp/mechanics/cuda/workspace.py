@@ -15,8 +15,8 @@ from ...math.spatial import Mat6, Vec6d
 from ..kernels import CudaSiteContributions
 from ..kernels.cuda.block_elimination import COOPERATIVE, FUSED, EliminationConfig
 from ..recursive import (
-    BlockSiteContributions,
     PlanarBlockSiteContributions,
+    SpatialBlockSiteContributions,
 )
 
 
@@ -180,7 +180,7 @@ class CudaRecursiveStages:
     valid: wp.array
     block_status_codes: wp.array
     elimination_config: EliminationConfig
-    projected_sites: BlockSiteContributions | PlanarBlockSiteContributions
+    projected_sites: SpatialBlockSiteContributions | PlanarBlockSiteContributions
 
 
 def _allocate_cuda_block_sites(
@@ -189,7 +189,7 @@ def _allocate_cuda_block_sites(
     num_sites: int,
     num_worlds: int,
     device: Any,
-) -> BlockSiteContributions | PlanarBlockSiteContributions:
+) -> SpatialBlockSiteContributions | PlanarBlockSiteContributions:
     """Pack site projection scratch by the width of the owning block.
 
     Args:
@@ -222,7 +222,9 @@ def _allocate_cuda_block_sites(
                 columns += width
                 entries += width * (width + 1) // 2
     is_planar = elimination_config.is_planar
-    sites = PlanarBlockSiteContributions() if is_planar else BlockSiteContributions()
+    sites = (
+        PlanarBlockSiteContributions() if is_planar else SpatialBlockSiteContributions()
+    )
     vector = wp.vec3d if is_planar else Vec6d
     sites.ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
     sites.boundary_offsets = wp.array(boundary_offsets, dtype=wp.vec2i, device=device)
@@ -311,6 +313,6 @@ def allocate_cuda_tree_stages(
         else (
             PlanarBlockSiteContributions()
             if motion_traversal.is_planar
-            else BlockSiteContributions()
+            else SpatialBlockSiteContributions()
         ),
     )

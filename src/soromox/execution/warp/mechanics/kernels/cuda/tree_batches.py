@@ -8,10 +8,10 @@ from ....scheduling.cuda.ranges import locate_work
 from ...assembly import DynamicsWorkspace
 from ...motion import MotionWorkspace
 from ...recursive import (
-    BlockSiteContributions,
     PlanarBlockSiteContributions,
     PlanarRecursiveFactors,
-    RecursiveFactors,
+    SpatialBlockSiteContributions,
+    SpatialRecursiveFactors,
 )
 from .motion import evaluate_increment_cuda
 from .recursive import (
@@ -81,7 +81,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
     return TreeGroup
 
 
-SpatialTreeGroup = _tree_group(RecursiveFactors, BlockSiteContributions)
+SpatialTreeGroup = _tree_group(SpatialRecursiveFactors, SpatialBlockSiteContributions)
 PlanarTreeGroup = _tree_group(PlanarRecursiveFactors, PlanarBlockSiteContributions)
 
 

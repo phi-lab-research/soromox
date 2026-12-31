@@ -10,10 +10,10 @@ from .....status import StatusCode
 from ...assembly import DynamicsWorkspace
 from ...motion import MotionWorkspace
 from ...recursive import (
-    BlockSiteContributions,
     PlanarBlockSiteContributions,
     PlanarRecursiveFactors,
-    RecursiveFactors,
+    SpatialBlockSiteContributions,
+    SpatialRecursiveFactors,
 )
 
 
@@ -90,12 +90,14 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
         Native function accepting the same factors as the fused inward pass.
     """
     factor_type = (
-        PlanarRecursiveFactors if elimination_config.is_planar else RecursiveFactors
+        PlanarRecursiveFactors
+        if elimination_config.is_planar
+        else SpatialRecursiveFactors
     )
     site_type = (
         PlanarBlockSiteContributions
         if elimination_config.is_planar
-        else BlockSiteContributions
+        else SpatialBlockSiteContributions
     )
     constants = (
         f"constexpr int boundary_width = {3 if elimination_config.is_planar else 6};\n"
