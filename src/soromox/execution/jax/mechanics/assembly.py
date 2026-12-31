@@ -8,7 +8,12 @@ from ...mechanics import DynamicsTerms, layout
 from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
 from ...queries import UnsupportedQueryError
 from .configuration import configuration_rate_matrix
-from .inertia import DenseInertia
+from .inertia import (
+    DenseInertia,
+    project_planar_inertia,
+    project_planar_wrench,
+    project_spatial_inertia,
+)
 from .kinematics import eval_frame_motion
 from .mechanical_properties import mechanical_properties
 from .motion import eval_mass_motion
@@ -182,23 +187,22 @@ def assemble(
     if name == "static_residual":
         return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid
     if dynamics_layout.supports_planar_inertia:
-        spin = angular[:, 2]
-        iz = inertia[:, 2, 2]
+        angular_z, linear_xy = angular[:, 2], linear[:, :2]
+        inertia_zz = inertia[:, 2, 2]
         if physical_inertia is None:
-            matrix += jnp.einsum("sn,sm,s->nm", spin, spin, iz) + jnp.einsum(
-                "sin,sim,s->nm", linear[:, :2], linear[:, :2], mass
-            )
+            matrix += project_planar_inertia(angular_z, linear_xy, inertia_zz, mass)
         if acceleration is not None:
-            coriolis = spin.T @ (iz * acceleration[:, 2]) + jnp.einsum(
-                "sin,si,s->n", linear[:, :2], acceleration[:, 3:5], mass
+            coriolis = project_planar_wrench(
+                angular_z,
+                linear_xy,
+                inertia_zz * acceleration[:, 2],
+                mass[:, None] * acceleration[:, 3:5],
             )
     elif name != "gravity_force":
         rotation = frames[:, :3, :3]
         world = rotation @ inertia @ rotation.transpose(0, 2, 1)
         if physical_inertia is None:
-            matrix += jnp.einsum(
-                "sin,sij,sjm->nm", angular, world, angular
-            ) + jnp.einsum("s,sin,sim->nm", mass, linear, linear)
+            matrix += project_spatial_inertia(angular, linear, world, mass)
         if acceleration is not None:
             omega = angular @ v
             moment = jnp.einsum("sij,sj->si", world, acceleration[:, :3]) + jnp.cross(

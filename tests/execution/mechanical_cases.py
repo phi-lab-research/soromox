@@ -976,15 +976,17 @@ def check_planar_dynamics(prepare: Prepare, host: ToHost, *, rolling: bool) -> N
         np.testing.assert_allclose(projected, spatial, atol=1.0e-12)
 
     if not rolling:
-        _check_planar_chain(prepare, host)
+        for payload in (False, True):
+            _check_planar_chain(prepare, host, payload=payload)
 
 
-def _check_planar_chain(prepare: Prepare, host: ToHost) -> None:
+def _check_planar_chain(prepare: Prepare, host: ToHost, *, payload: bool) -> None:
     """Compare a chain with mixed basis orders and its spatial embedding.
 
     Args:
         prepare: Bind one world with the selected solver.
         host: Copy results to the host.
+        payload: Give one block an additional site with an offset center of mass.
     """
     results = []
     for plane in ("xy", None):
@@ -999,7 +1001,19 @@ def _check_planar_chain(prepare: Prepare, host: ToHost) -> None:
             )
             for name in ("first", "second")
         )
-        spec = sm.ModelSpec(first).attach(second, parent=first.tip)
+        spec = sm.ModelSpec(first, gravity=(1.0, -9.0, 2.0)).attach(
+            second, parent=first.tip
+        )
+        if payload:
+            spec = spec.with_inertias(
+                sm.InertiaSpec(
+                    "sensor",
+                    second.frame(s=0.09),
+                    0.04,
+                    com=(0.01, -0.005, 0.02),
+                    inertia_com=((4e-5, 0, 1e-6), (0, 5e-5, 2e-6), (1e-6, 2e-6, 6e-5)),
+                )
+            )
         model = spec.build(
             spatial_discretization={
                 first: sm.GVS.legendre(order=0, strain_components=("kappa_z",)),
@@ -1023,6 +1037,7 @@ def _check_planar_chain(prepare: Prepare, host: ToHost) -> None:
                     terms.coriolis_force,
                     terms.gravity_force,
                     run.forward_dynamics(params, state),
+                    run.inverse_dynamics(params, state, state.v),
                 )
             )
         )

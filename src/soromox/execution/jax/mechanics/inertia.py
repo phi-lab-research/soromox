@@ -2,6 +2,7 @@
 
 from typing import NamedTuple
 
+import jax.numpy as jnp
 from jax import Array
 
 
@@ -21,3 +22,58 @@ class RecursiveInertia(NamedTuple):
     """One physical inertia block per branch, including armature."""
     columns: Array
     """Compressed angular and linear motion columns at each node origin."""
+
+
+def project_planar_inertia(
+    angular_z: Array, linear_xy: Array, inertia_zz: Array, mass: Array
+) -> Array:
+    """Accumulate the kinetic contribution of all sites in one planar block.
+
+    Args:
+        angular_z: Angular velocity map with shape (sites, columns).
+        linear_xy: Center velocity map with shape (sites, 2, columns).
+        inertia_zz: Moment of inertia about each center's z axis.
+        mass: Mass at each center.
+
+    Returns:
+        Inertia in the supplied motion columns, including any boundary motion.
+    """
+    return jnp.einsum("sn,sm,s->nm", angular_z, angular_z, inertia_zz) + jnp.einsum(
+        "sin,sim,s->nm", linear_xy, linear_xy, mass
+    )
+
+
+def project_planar_wrench(
+    angular_z: Array, linear_xy: Array, moment_z: Array, force_xy: Array
+) -> Array:
+    """Project center wrenches onto the motion columns of a planar block.
+
+    Args:
+        angular_z: Angular velocity map with shape (sites, columns).
+        linear_xy: Center velocity map with shape (sites, 2, columns).
+        moment_z: Moment about each center's z axis.
+        force_xy: In-plane force at each center with shape (sites, 2).
+
+    Returns:
+        Generalized efforts summed over the sites in this block.
+    """
+    return angular_z.T @ moment_z + jnp.einsum("sin,si->n", linear_xy, force_xy)
+
+
+def project_spatial_inertia(
+    angular: Array, linear: Array, inertia: Array, mass: Array
+) -> Array:
+    """Accumulate spatial inertia without materializing a matrix per site.
+
+    Args:
+        angular: Angular velocity maps with shape (sites, 3, columns).
+        linear: Center velocity maps with shape (sites, 3, columns).
+        inertia: Center inertia tensors in world axes, one per site.
+        mass: Mass at each center.
+
+    Returns:
+        Kinetic form in the supplied motion columns.
+    """
+    return jnp.einsum("sin,sij,sjm->nm", angular, inertia, angular) + jnp.einsum(
+        "s,sin,sim->nm", mass, linear, linear
+    )
