@@ -191,12 +191,16 @@ def _convert_kernel(source: wp.array2d[Any], target: wp.array2d[Any]) -> None:
     target[i, j] = type(target[i, j])(source[i, j])
 
 
-def copy_state(source: State, target: State) -> None:
+def copy_state(
+    source: State, target: State, *, conversions: dict | None = None
+) -> None:
     """Transfer the state between public and private storage.
 
     Args:
         source: State in either precision.
         target: Independent buffers with the same layout.
+        conversions: Optional rollout cache of conversion commands. Each command
+            binds a private field and refreshes its public operand on every call.
 
     Returns:
         None. Queue field transfers on the active stream.
@@ -209,8 +213,27 @@ def copy_state(source: State, target: State) -> None:
         if x.size:
             if x.dtype == y.dtype:
                 submit.copy(y, x)
-            else:
+            elif conversions is None:
                 submit.launch(_convert_kernel, x.shape, inputs=[x, y], device=x.device)
+            else:
+                # Each private buffer has a fixed address for the lifetime of
+                # this rollout. The caller can replace the public state.
+                index = 0 if x.dtype == wp.float32 else 1
+                pair = (x, y)
+                slot = (index, pair[1 - index].ptr)
+                command = conversions.get(slot)
+                if command is None:
+                    command = wp.launch(
+                        _convert_kernel,
+                        x.shape,
+                        inputs=list(pair),
+                        device=x.device,
+                        record_cmd=True,
+                    )
+                    conversions[slot] = command
+                else:
+                    command.set_param_at_index(index, pair[index])
+                command.launch()
 
 
 @wp.kernel
@@ -406,6 +429,7 @@ class _PreparedRollout:
             self.tables.frame_configurations = {}
         self.status = run.status()
         self.validation_codes = wp.empty_like(self.status.code)
+        self.conversions = {}
         self.states = (working_state(state), working_state(state))
         self.scratch = allocate_step_storage(
             integrator, self.states[0], self.status, self.validation_codes
@@ -507,7 +531,7 @@ class _PreparedRollout:
             None. Reset sticky diagnostics before applying the restart mask.
         """
         self.tables.refresh(params, control)
-        copy_state(state, self.states[0])
+        copy_state(state, self.states[0], conversions=self.conversions)
         self.status.clear()
         if valid is not None:
             self.validation_codes.zero_()
@@ -552,7 +576,7 @@ class _PreparedRollout:
                 for k, x in self.states[count % 2]._leaves.items()
             },
         )
-        copy_state(self.states[count % 2], last)
+        copy_state(self.states[count % 2], last, conversions=self.conversions)
         return samples, last
 
 
