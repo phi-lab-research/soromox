@@ -5,6 +5,7 @@ import warp as wp
 
 from ....model import Frame, Model
 from ...arrays import Parameters, State
+from ...mechanics.traversal import attachment_frame
 from ..scheduling import commands as submit
 from ..scheduling.cuda.streams import current_stream
 from .cuda.queries import launch_cuda_increments
@@ -194,7 +195,10 @@ def frame_response(
         return pose, columns, velocity, bias
     if key not in local.frame_responses:
         workspace = _allocate_workspace(
-            runtime, "jacobian", target=frame, only_model=model
+            runtime,
+            "jacobian",
+            target=attachment_frame(frame, runtime._frame_rows.get(model)),
+            only_model=model,
         )
         local.frame_responses[key] = workspace.groups[model]
     group = local.frame_responses[key]

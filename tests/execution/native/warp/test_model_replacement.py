@@ -15,7 +15,7 @@ from soromox.execution.warp.api import CudaGraph, warmup_kernels
 from soromox.execution.warp.derivatives import instructions
 from soromox.execution.warp.mechanics import workspace
 from soromox.model import presets
-from tests.cases.mechanisms import filtered_flexor, hinged_rod
+from tests.cases.mechanisms import filtered_flexor, hinged_rod, uniform_rod
 from tests.execution.integration_cases import coupled_joints, rotor
 
 
@@ -570,3 +570,61 @@ def test_replace_coupled_joints(device: str) -> None:
         np.testing.assert_allclose(
             history.continuation.state[model].v.numpy(), velocities[model]
         )
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_partitioned_closure_frames(device: str, shared: bool) -> None:
+    """Keep physical attachment rows through uneven splits and model changes.
+
+    Args:
+        device: CPU or CUDA device.
+        shared: Use the same attachment in every world.
+    """
+    rod = uniform_rod("rod", 0.2)
+    spec = sm.ModelSpec(rod, root_joint=sm.JointSpec.free())
+    fractions = 0.5 if shared else (0.4, 0.5, 0.6, 0.55, 0.45)
+    anchor = sm.world_frame.offset(sm.Transform(xyz=(0.1, 0, 0)))
+    model = spec.constrain(
+        "pin", anchor, rod.frame(fraction=fractions), kind="point"
+    ).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, strain_components=("kappa_y", "kappa_z")
+        )
+    )
+    cpu = wp.get_device(device).is_cpu
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        dtype="float64",
+        num_worlds=5,
+        num_threads=2 if cpu else None,
+    )
+    params = run.parameters()
+    state = run.state(params)
+    dt = 0.0001
+    method = smx.LinearlyImplicitEuler()
+    solver = run.integrator(method, dt=dt)
+    expected = solver.step(params, state)
+    actual = solver.rollout(params, state, duration=dt).continuation.state
+    np.testing.assert_allclose(actual.q.numpy(), expected.q.numpy(), atol=1e-11)
+    np.testing.assert_allclose(actual.v.numpy(), expected.v.numpy(), atol=1e-11)
+    rows = [0, 2, 3, 4]
+    expected_q, expected_v = expected.q.numpy()[rows], expected.v.numpy()[rows]
+    other = rotor()
+    change = run.replace_models({1: other}, params, state, run.control())
+    new = change.runtime
+    result = new.integrator(method, dt=dt).rollout(
+        change.params, change.state, duration=dt
+    )
+    final = result.continuation.state[model]
+    np.testing.assert_allclose(final.q.numpy(), expected_q, atol=1e-11)
+    np.testing.assert_allclose(final.v.numpy(), expected_v, atol=1e-11)
+    # A caller-specified local query grid already uses the surviving row order.
+    targets = {
+        model: rod.frame(fraction=(0.1, 0.2, 0.3, 0.4)),
+        other: other.spec.root.tip,
+    }
+    poses = new.forward_kinematics(change.params, change.state, targets)[model]
+    np.testing.assert_allclose(
+        poses.numpy()[:, 0, 3], [0.02, 0.04, 0.06, 0.08], atol=1e-11
+    )

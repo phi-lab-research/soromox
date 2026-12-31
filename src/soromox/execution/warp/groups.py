@@ -4,7 +4,6 @@ from collections import defaultdict
 from dataclasses import dataclass, fields, replace
 from typing import Any
 
-import numpy as np
 import warp as wp
 
 from ...model import Model
@@ -13,7 +12,7 @@ from ..arrays import Data, State
 from ..mechanics.types import DynamicsTerms
 from ..runtime import ModelRuntime
 from .fields import describe_fields
-from .layouts import entities, layout_signature
+from .layouts import entities, layout_signature, varying_mounts
 from .scheduling import commands as submit
 from .scheduling.cuda.streams import current_stream
 from .status import WarpStatus
@@ -190,12 +189,9 @@ def partition(
         return run._layout_groups
     layouts = defaultdict(list)
     for model in run.groups:
-        frames = [edge.parent for edge in model.spec.connections]
-        frames.extend(inertia.frame for inertia in model.spec.inertias)
-        varies = any(np.atleast_1d(frame.coordinate).shape[0] > 1 for frame in frames)
         key = (
             model
-            if separate or varies
+            if separate or varying_mounts(model)
             else (layout_signature(model), selections[model] if selections else ())
         )
         layouts[key].append(model)

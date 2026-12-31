@@ -1157,7 +1157,12 @@ def test_projected_inertia_lifetime(device: str, solver: str) -> None:
     np.testing.assert_array_equal(reuse.numpy(), [1, 0])
     accepted = result.continuation.state.q.numpy()
     np.testing.assert_array_equal(accepted[1], q[1])
-    projected = method._scratch.rollout.sequences[0].tables.projected_inertia
+    binding = (
+        method._scratch.cpu_bindings[False]
+        if runtime.device.is_cpu
+        else method._scratch.binding
+    )
+    projected = binding.rollout.sequences[0].tables.projected_inertia
     keys = projected.dynamics_workspace.projected_configuration
     np.testing.assert_array_equal(keys.numpy()[0], accepted[0])
     assert np.isnan(keys.numpy()[1, 0])

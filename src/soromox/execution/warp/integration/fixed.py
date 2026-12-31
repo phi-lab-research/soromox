@@ -1,6 +1,7 @@
 # ruff: noqa: UP018
 """Warp proposal validation, rollback and sparse endpoint recording."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
@@ -15,7 +16,7 @@ from .. import groups
 from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
 from ..scheduling import commands as submit
 from ..scheduling import run_sequence
-from ..scheduling.cpu.capture import can_capture_cpu, capture_step
+from ..scheduling.cpu.capture import can_capture_cpu, capture_step, cpu_rollout
 from ..scheduling.cpu.partitions import WorldPartition, world_ranges
 from ..scheduling.cpu.workers import run_world_ranges
 from ..scheduling.cuda.streams import current_stream
@@ -301,7 +302,10 @@ def commit(state, proposal, status, out, *, scratch=None):
         out = State(run, {k: wp.empty_like(x) for k, x in state._leaves.items()})
     if not isinstance(out, State) or out.runtime is not run:
         raise ValueError("Expected out from this runtime")
-    used = {x.ptr for x in state._leaves.values() if x.size}
+    # A private CPU step validates a separate proposal before overwriting
+    # its own accepted state. Public destinations must remain independent.
+    in_place = out is state and isinstance(state, _WorkingState) and scratch is not None
+    used = set() if in_place else {x.ptr for x in state._leaves.values() if x.size}
     for k, x in state._leaves.items():
         dest = out._leaves[k]
         state._validate_leaf(dest, "out")
@@ -416,14 +420,14 @@ def step_index(step: int, num_bindings: int) -> int:
 
 
 class _StepSequence:
-    """Bind entry and alternating steps to a layout or a CPU partition."""
+    """Bind steps to a layout or a CPU partition."""
 
     def __init__(
         self,
         integrator: Any,
         params: Parameters,
         control: Control | None,
-        states: tuple[State, State],
+        states: tuple[State, ...],
         status: WarpStatus,
         validation_codes: wp.array,
         partition: WorldPartition | None,
@@ -435,7 +439,7 @@ class _StepSequence:
             integrator: Integration method and step size.
             params: Physical fields for the layout.
             control: Optional held commands.
-            states: Alternating working buffers.
+            states: Private working buffers for entry and accepted states.
             status: Sticky per-world diagnostics.
             validation_codes: Step acceptance flags.
             partition: CPU rows owned by this worker, or None for the whole layout.
@@ -449,7 +453,7 @@ class _StepSequence:
             integrator = replace(integrator, runtime=partition.runtime)
             params = partition.view(params)
             control = partition.view(control) if control is not None else None
-            states = (partition.view(states[0]), partition.view(states[1]))
+            states = tuple(partition.view(state) for state in states)
             rows = partition.rows
             status = WarpStatus(
                 *(
@@ -500,17 +504,26 @@ class _StepSequence:
                 for stage in self.scratch.stages:
                     stage.workspace = bound
         self.steps = []
-        # Only the first step consumes caller data. Later inputs have already
-        # passed endpoint projection with these parameters and tolerances.
-        for index in (0, 1, 0) if run.has_constraints else (0, 1):
-            source = self.states[index]
+        self.capture_cpu = capture_cpu
+        self.has_entry_step = run.has_constraints
+        # The first constrained step keeps the caller input for rollback.
+        # Subsequent CPU steps commit into the same private buffer. CUDA
+        # and tape recordings retain independent alternating destinations.
+        if capture_cpu:
+            directions = ((0, 1), (1, 1)) if run.has_constraints else ((0, 0),)
+        else:
+            directions = ((0, 1), (1, 0))
+            if run.has_constraints:
+                directions += ((0, 1),)
+        for source_index, destination_index in directions:
+            source = self.states[source_index]
             with submit.prepare(self.tables) as calls:
                 integrator._advance(
                     params,
                     source,
                     control,
                     self.status,
-                    self.states[1 - index],
+                    self.states[destination_index],
                     scratch=self.scratch,
                     projected=source if run.has_constraints and self.steps else None,
                 )
@@ -518,8 +531,21 @@ class _StepSequence:
                 capture_step(calls) if capture_cpu else partial(run_sequence, calls)
             )
 
+    def state_index(self, step: int) -> int:
+        """Locate the accepted state after a given number of steps.
+
+        Args:
+            step: Number of completed integration steps.
+
+        Returns:
+            Buffer index for both history and continuation.
+        """
+        if self.capture_cpu:
+            return int(step > 0 and self.has_entry_step)
+        return step % 2
+
     def refresh(self, params: Parameters, control: Control | None) -> None:
-        """Update the addresses read by all directions of this sequence.
+        """Refresh the addresses read by the recorded steps.
 
         Args:
             params: Current layout parameters.
@@ -570,21 +596,30 @@ class _StepSequence:
             ids: Ordered sample indices.
 
         Returns:
-            None. Write samples and update the alternating state buffers.
+            None. Write samples and update private state buffers.
         """
         step = 0
         for slot, stop in enumerate((*ids, count)):
-            while step < stop:
-                self.steps[step_index(step, len(self.steps))]()
-                step += 1
+            if self.capture_cpu:
+                if step == 0 and stop:
+                    self.steps[0]()
+                    step = 1
+                replay = self.steps[-1]
+                for _ in range(step, stop):
+                    replay()
+                step = stop
+            else:
+                while step < stop:
+                    self.steps[step_index(step, len(self.steps))]()
+                    step += 1
             if slot < len(ids):
-                for command in self.saves[step % 2]:
+                for command in self.saves[self.state_index(step)]:
                     command.set_param_at_index(1, slot)
                     command.launch()
 
 
 class _PreparedRollout:
-    """Prepare the entry and alternating steps with a shared history layout."""
+    """Prepare the rollout steps and a shared history layout."""
 
     def __init__(
         self, integrator: Any, params: Parameters, state: State, control: Control | None
@@ -604,9 +639,14 @@ class _PreparedRollout:
         self.status = run.status()
         self.validation_codes = wp.empty_like(self.status.code)
         self.conversions = {}
-        self.states = (working_state(state), working_state(state))
         self.output_dtype = getattr(wp, run.dtype)
         capture_cpu = can_capture_cpu(run.device)
+        initial = working_state(state)
+        self.states = (
+            (initial,)
+            if capture_cpu and not run.has_constraints
+            else (initial, working_state(state))
+        )
         self.pool = run._cpu_pool if capture_cpu else None
         partitions = (
             (None,)
@@ -632,7 +672,7 @@ class _PreparedRollout:
         self.sample_count = 0
 
     def bind_history(self, count: int) -> None:
-        """Bind both save directions once per output shape.
+        """Bind sample writes once per output shape.
 
         Args:
             count: Number of requested samples per world.
@@ -709,19 +749,60 @@ class _PreparedRollout:
                 [partial(sequence.advance, count, ids) for sequence in self.sequences],
             )
         samples = State(run, {k: wp.clone(x) for k, x in self.samples.items()})
+        accepted = self.states[self.sequences[0].state_index(count)]
         last = State(
             run,
             {
                 k: wp.empty(x.shape, dtype=self.output_dtype, device=x.device)
-                for k, x in self.states[count % 2]._leaves.items()
+                for k, x in accepted._leaves.items()
             },
         )
-        copy_state(self.states[count % 2], last, conversions=self.conversions)
+        copy_state(accepted, last, conversions=self.conversions)
         return samples, last
 
 
+class _RolloutBinding:
+    """Own the rollout buffers for one stream and command signature."""
+
+    def __init__(
+        self, integrator: Any, params: Parameters, state: State, control: Control | None
+    ) -> None:
+        """Prepare the layout and shared continuation flags.
+
+        Args:
+            integrator: Bound integration method.
+            params: Physical fields for the initial binding.
+            state: Input field layout.
+            control: Held commands or None for passive execution.
+
+        Returns:
+            None. Bind per-layout storage and the continuation mask.
+        """
+        run = integrator.runtime
+        if groups.can_group(run) or (
+            can_capture_cpu(run.device) and len(run.groups) > 1
+        ):
+            self.layouts = [
+                (g, replace(integrator, runtime=g.runtime))
+                for g in groups.partition(run)
+            ]
+            self.status = run.status()
+        else:
+            self.layouts = ()
+            self.rollout = _PreparedRollout(integrator, params, state, control)
+            self.status = self.rollout.status
+        self.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
+        self.finish = wp.launch(
+            _valid_kernel,
+            run.num_worlds,
+            inputs=[self.status.code, self.valid],
+            device=run.device,
+            record_cmd=True,
+        )
+
+
 def _grouped_rollout(
-    integrator: Any,
+    binding: _RolloutBinding,
     params: Parameters,
     state: State,
     control: Control | None,
@@ -732,7 +813,7 @@ def _grouped_rollout(
     """Pack once per layout and restore model views after the final step.
 
     Args:
-        integrator: Integrator for the original world order.
+        binding: Prepared layouts and diagnostics for all worlds.
         params: Physical parameters by model.
         state: Initial state or continuation.
         control: Optional held commands by model.
@@ -744,7 +825,7 @@ def _grouped_rollout(
         Saved samples and endpoint state indexed by the original models.
     """
     histories, endpoints = {}, {}
-    for group, local in integrator._scratch.layouts:
+    for group, local in binding.layouts:
         packed_params = group.pack(params, reuse=True)
         packed_state = group.pack(state, reuse=True)
         packed_control = (
@@ -759,11 +840,9 @@ def _grouped_rollout(
         history, endpoint = prepared.execute(local, count, ids)
         histories.update(groups.split(group, history))
         endpoints.update(groups.split(group, endpoint))
-        groups.transfer_status(
-            prepared.status, integrator._scratch.status, gather=False
-        )
-    return groups.combine(integrator.runtime, histories), groups.combine(
-        integrator.runtime, endpoints
+        groups.transfer_status(prepared.status, binding.status, gather=False)
+    return groups.combine(params.runtime, histories), groups.combine(
+        params.runtime, endpoints
     )
 
 
@@ -806,39 +885,74 @@ def rollout(
         raise ValueError(
             "Expected one continuation flag per world on the runtime device"
         )
-    cache = integrator._scratch
-    stream = current_stream(run.device)
-    key = (stream, control is not None, can_capture_cpu(run.device))
-    if getattr(cache, "key", None) != key:
-        if groups.can_group(run) or (
-            can_capture_cpu(run.device) and len(run.groups) > 1
-        ):
-            cache.layouts = [
-                (g, replace(integrator, runtime=g.runtime))
-                for g in groups.partition(run)
-            ]
-            cache.status = run.status()
+    scratch = integrator._scratch
+    controlled = control is not None
+    if run.device.is_cpu and not hasattr(scratch, "cpu_bindings"):
+        scratch.cpu_bindings = {}
+    # A CPU recording is process-wide. Decide whether a private recording
+    # can start only after other callers have left their recording scopes.
+    guard = (
+        cpu_rollout(record=controlled not in scratch.cpu_bindings)
+        if run.device.is_cpu
+        else nullcontext()
+    )
+    with guard:
+        private_cpu = can_capture_cpu(run.device)
+        if private_cpu:
+            binding = scratch.cpu_bindings.get(controlled)
         else:
-            cache.layouts = ()
-            cache.rollout = _PreparedRollout(integrator, params, state, control)
-            cache.status = cache.rollout.status
-        cache.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
-        cache.finish = wp.launch(
-            _valid_kernel,
-            run.num_worlds,
-            inputs=[cache.status.code, cache.valid],
-            device=run.device,
-            record_cmd=True,
+            key = (current_stream(run.device), controlled)
+            binding = scratch.binding if getattr(scratch, "key", None) == key else None
+        fresh = binding is None
+        if fresh:
+            binding = _RolloutBinding(integrator, params, state, control)
+        result = _execute_rollout(
+            binding, integrator, params, state, control, count, ids, valid
         )
-        cache.key = key
-    if cache.layouts:
+        # Grouped execution records each layout on first use. Publish only
+        # after every layout has finished recording successfully.
+        if fresh:
+            if private_cpu:
+                scratch.cpu_bindings[controlled] = binding
+            else:
+                scratch.key, scratch.binding = key, binding
+        return result
+
+
+def _execute_rollout(
+    binding: _RolloutBinding,
+    integrator: Any,
+    params: Parameters,
+    state: State,
+    control: Control | None,
+    count: int,
+    ids: tuple[int, ...],
+    valid: wp.array | None,
+) -> tuple[Rollout, WarpStatus]:
+    """Advance prepared layouts and detach the returned history and status.
+
+    Args:
+        binding: Private buffers for this command signature.
+        integrator: Bound method owning the continuation.
+        params: Physical parameters for this call.
+        state: Entry state.
+        control: Constant commands.
+        count: Number of integration steps.
+        ids: Ordered sample indices.
+        valid: Optional mask of eligible worlds.
+
+    Returns:
+        Independent trajectory and diagnostics in caller order.
+    """
+    run = integrator.runtime
+    if binding.layouts:
         samples, last = _grouped_rollout(
-            integrator, params, state, control, count, ids, valid
+            binding, params, state, control, count, ids, valid
         )
     else:
-        cache.rollout.reset(params, state, control, valid)
-        samples, last = cache.rollout.execute(integrator, count, ids)
-    cache.finish.launch()
+        binding.rollout.reset(params, state, control, valid)
+        samples, last = binding.rollout.execute(integrator, count, ids)
+    binding.finish.launch()
     times = {
         m: samples._leaves[m, None, "time"].reshape((len(rows), len(ids)))
         for m, rows in run.groups.items()
@@ -847,17 +961,17 @@ def rollout(
         *(
             wp.clone(x)
             for x in (
-                cache.status.world_id,
-                cache.status.code,
-                cache.status.operation,
-                cache.status.field,
-                cache.status.step,
-                cache.status.time,
+                binding.status.world_id,
+                binding.status.code,
+                binding.status.operation,
+                binding.status.field,
+                binding.status.step,
+                binding.status.time,
             )
         )
     )
     return Rollout(
         next(iter(times.values())) if len(times) == 1 else times,
         samples,
-        Continuation(integrator, last, wp.clone(cache.valid)),
+        Continuation(integrator, last, wp.clone(binding.valid)),
     ), status

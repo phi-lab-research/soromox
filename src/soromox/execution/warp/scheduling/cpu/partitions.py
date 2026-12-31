@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 import warp as wp
 
 from ....arrays import Data
+from ...layouts import varying_mounts
 from .. import run_sequence
 from .workers import run_world_ranges
 
@@ -93,6 +94,11 @@ class WorldPartition:
         """
         self.rows = rows
         model = runtime.models[0]
+        if model not in runtime._frame_rows and any(
+            len(frame.coordinate) != runtime.num_worlds
+            for frame in varying_mounts(model)
+        ):
+            raise ValueError("Incorrect number of frame rows")
         self.runtime = model.prepare(
             backend="warp",
             device=runtime.device,

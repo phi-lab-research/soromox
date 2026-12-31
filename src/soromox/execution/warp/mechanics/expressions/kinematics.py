@@ -192,8 +192,9 @@ def attachment_pose(
         World transform of the attachment.
     """
     model = runtime.models[0]
+    rows = runtime._frame_rows.get(model)
     path = traversal.kinematics(
-        model, runtime.num_worlds, frame, runtime._frame_rows.get(model)
+        model, runtime.num_worlds, traversal.attachment_frame(frame, rows), rows
     )
     packed = pack_traversal(graph, path, params)
     return eval_frame_poses(path, packed, q)[0]
