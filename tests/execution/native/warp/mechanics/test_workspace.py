@@ -148,7 +148,7 @@ def test_mechanics_launches(device: str, name: str) -> None:
         options["acceleration"] = {model: state[model].v for model in run.groups}
     query = run.query(name)
     scratch = [(g.packed_params.ptr, g.result.ptr) for g in work.groups.values()]
-    for _ in range(2):
+    for invocation in range(2):
         with patch.object(wp, "launch", wraps=wp.launch) as launches:
             value, diagnostics = query(
                 params,
@@ -178,6 +178,10 @@ def test_mechanics_launches(device: str, name: str) -> None:
             if kernel not in auxiliary:
                 assert call.kwargs["block_dim"] == 32
                 evaluations.append((kernel, call.kwargs["dim"]))
+        if run.device.is_cpu and name == "dynamics_terms" and invocation:
+            # Replay the existing commands without binding kernels again.
+            assert not evaluations
+            continue
         if run.device.is_cuda and name == "dynamics_terms":
             stages = work.groups[rod].cuda_dense_stages
             assert stages is not None
@@ -191,7 +195,7 @@ def test_mechanics_launches(device: str, name: str) -> None:
                 ),
                 (kernels.project_sites_cuda_kernel, stages.sites.loads.shape[:2]),
                 (kernels.assemble_terms_cuda_kernel, (stages.term_count, 1)),
-                (export_terms_cuda_kernel, 1),
+                (export_terms_cuda_kernel, 32),
             ]
             continue
         expected = (
@@ -324,3 +328,31 @@ def test_site_cache_strides(device: str) -> None:
     )
     assert values.shape == (5, 3)
     assert values.strides == ((8, 40) if device == "cpu" else (24, 8))
+
+
+def test_bound_cpu_terms_refresh() -> None:
+    """Observe edits and bind new storage before reusing CPU launch commands."""
+    model = compliant_arm().build()
+    run = model.prepare(backend="warp", device="cpu", num_worlds=2)
+    params = run.parameters()
+    state = run.state(params)
+    status = run.status()
+    out = api.allocate_output(run, "dynamics_terms")
+    run.dynamics_terms(params, state, out=out, status=status)
+    initial = out.gravity_force.numpy().copy()
+    state.q.fill_(0.42)
+    edited = params.at[model.spec.links[-1]].set(
+        mass=wp.array([0.6, 0.8], dtype=wp.float32, device="cpu")
+    )
+    run.dynamics_terms(edited, state, out=out, status=status)
+    expected = run.dynamics_terms(edited, state)
+    assert not np.allclose(initial, out.gravity_force.numpy())
+    np.testing.assert_array_equal(
+        out.gravity_force.numpy(), expected.gravity_force.numpy()
+    )
+    new = api.allocate_output(run, "dynamics_terms")
+    run.dynamics_terms(params, run.state(params), out=new, status=status)
+    np.testing.assert_array_equal(new.gravity_force.numpy(), initial)
+    np.testing.assert_array_equal(
+        out.gravity_force.numpy(), expected.gravity_force.numpy()
+    )

@@ -424,3 +424,12 @@ def repeat_while(
                 body()
 
     execute(repeat)
+
+
+def is_preparing() -> bool:
+    """Check for an enclosing command sequence.
+
+    Returns:
+        True while binding commands to stable input and output storage.
+    """
+    return _current.get() is not None

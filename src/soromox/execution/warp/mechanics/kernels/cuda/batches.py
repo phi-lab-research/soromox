@@ -2,9 +2,16 @@
 
 import warp as wp
 
+from ....scheduling.cuda.ranges import locate_work
 from ...assembly import DynamicsWorkspace
 from ...motion import MotionWorkspace
-from .assembly import assemble_term
+from .assembly import assemble_term, export_terms_cuda
+from .dense import factor_dense_cuda
+from .motion import (
+    compose_motion_column_cuda,
+    compose_motion_cuda,
+    evaluate_increment_cuda,
+)
 from .projection import CudaSiteContributions, project_site
 
 wp.set_module_options({"enable_backward": False})
@@ -21,6 +28,10 @@ class AssemblyGroup:
         motion: Composed frames and velocity columns.
         dynamics: Physical descriptors and term buffers.
         sites: Independent projection destinations.
+        valid: Validity per motion increment.
+        status: Diagnostic codes per world.
+        result: Output terms or accelerations.
+        lanes: Cooperative solve width per world.
     """
 
     operands: wp.array2d[wp.float64]
@@ -29,24 +40,10 @@ class AssemblyGroup:
     motion: MotionWorkspace
     dynamics: DynamicsWorkspace
     sites: CudaSiteContributions
-
-
-@wp.func
-def locate_work(ends: wp.array[int], index: int) -> tuple[int, int]:
-    """Resolve a flat work index without padding models to the largest layout.
-
-    Args:
-        ends: Inclusive final thread index per model.
-        index: Global thread index.
-
-    Returns:
-        Model index and local thread index.
-    """
-    group = wp.lower_bound(ends, index)
-    local = index
-    if group > 0:
-        local -= ends[group - 1] + 1
-    return group, local
+    valid: wp.array2d[int]
+    status: wp.array[int]
+    result: wp.array2d[wp.float64]
+    lanes: int
 
 
 @wp.kernel
@@ -99,4 +96,130 @@ def assemble_groups_cuda_kernel(
         group.num_dofs,
         group.sites,
         group.dynamics,
+    )
+
+
+@wp.kernel
+def evaluate_increments_groups_cuda_kernel(
+    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Evaluate local poses and rates across layouts.
+
+    Args:
+        groups: Device workspaces in layout order.
+        ends: Inclusive final thread index per layout.
+
+    Returns:
+        None. Write results in local world order.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    count = group.operands.shape[0]
+    evaluate_increment_cuda(
+        local // count,
+        local % count,
+        group.operands,
+        group.offset,
+        group.num_dofs,
+        group.motion,
+        not group.dynamics.inertia_only and not group.dynamics.gravity_only,
+        group.valid,
+    )
+
+
+@wp.kernel
+def compose_poses_groups_cuda_kernel(
+    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Compose one world per thread across layouts.
+
+    Args:
+        groups: Device workspaces in layout order.
+        ends: Inclusive final thread index per layout.
+
+    Returns:
+        None. Write results in local world order.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    compose_motion_cuda(
+        local,
+        group.operands,
+        group.offset,
+        group.num_dofs,
+        group.motion,
+        group.dynamics,
+        group.valid,
+        group.status,
+    )
+
+
+@wp.kernel
+def compose_columns_groups_cuda_kernel(
+    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Transport one velocity column per thread across layouts.
+
+    Args:
+        groups: Device workspaces in layout order.
+        ends: Inclusive final thread index per layout.
+
+    Returns:
+        None. Write results in local world order.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    compose_motion_column_cuda(
+        local // group.num_dofs, local % group.num_dofs, group.motion
+    )
+
+
+@wp.kernel
+def solve_dense_groups_cuda_kernel(
+    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Factor local systems within aligned cooperative groups.
+
+    Args:
+        groups: Device workspaces in layout order.
+        ends: Inclusive final thread index per layout.
+
+    Returns:
+        None. Write results in local world order.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    world = local // group.lanes
+    if world < group.operands.shape[0]:
+        factor_dense_cuda(
+            world,
+            group.operands,
+            group.offset,
+            group.num_dofs,
+            group.lanes,
+            group.dynamics.terms,
+            group.dynamics.inertia_only,
+            group.sites.loads,
+            group.result,
+            group.status,
+        )
+
+
+@wp.kernel
+def export_terms_groups_cuda_kernel(
+    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Validate and export terms in parallel across models.
+
+    Args:
+        groups: Device workspaces in layout order.
+        ends: Inclusive final thread index per layout.
+
+    Returns:
+        None. Write results in local world order.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    export_terms_cuda(
+        local, group.dynamics.terms, group.sites.loads, group.result, group.status
     )

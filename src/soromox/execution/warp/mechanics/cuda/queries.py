@@ -95,7 +95,6 @@ def launch_cuda_dense_dynamics(
     configuration_offset: int,
     num_dofs: int,
     *,
-    assembled: bool = False,
     solve: bool = True,
 ) -> None:
     """Finish the requested dense dynamics operation after motion composition.
@@ -104,7 +103,6 @@ def launch_cuda_dense_dynamics(
         group: Bound descriptors, operands, stage storage and destinations.
         configuration_offset: Configuration start adjusted for floating coordinates.
         num_dofs: Generalized velocity width.
-        assembled: Projection and reduction already ran across layouts.
         solve: Factor the matrix for forward dynamics or a response load.
 
     Returns:
@@ -117,34 +115,31 @@ def launch_cuda_dense_dynamics(
     num_worlds = len(group.layout.world_ids)
     operands = [group.packed_params, configuration_offset, num_dofs]
     motion = [*operands, group.motion_workspace]
-    if not assembled:
-        submit.launch(
-            kernels.project_sites_cuda_kernel,
-            dim=(dense_stages.sites.loads.shape[0], num_worlds),
-            inputs=[*motion, dynamics_workspace, dense_stages.sites],
-            device=device,
-            block_dim=32,
-        )
-        submit.launch(
-            kernels.assemble_terms_cuda_kernel,
-            dim=(
-                num_dofs**2
-                if dynamics_workspace.inertia_only
-                else dense_stages.term_count,
-                num_worlds,
-            ),
-            inputs=[
-                num_dofs,
-                dense_stages.sites,
-                dynamics_workspace,
-            ],
-            device=device,
-            block_dim=32,
-        )
+    submit.launch(
+        kernels.project_sites_cuda_kernel,
+        dim=(dense_stages.sites.loads.shape[0], num_worlds),
+        inputs=[*motion, dynamics_workspace, dense_stages.sites],
+        device=device,
+        block_dim=32,
+    )
+    submit.launch(
+        kernels.assemble_terms_cuda_kernel,
+        dim=(
+            num_dofs**2 if dynamics_workspace.inertia_only else dense_stages.term_count,
+            num_worlds,
+        ),
+        inputs=[
+            num_dofs,
+            dense_stages.sites,
+            dynamics_workspace,
+        ],
+        device=device,
+        block_dim=32,
+    )
     if not solve:
         submit.launch(
             export_terms_cuda_kernel,
-            dim=num_worlds,
+            dim=num_worlds * 32,
             inputs=[
                 dynamics_workspace.terms,
                 dense_stages.sites.loads,

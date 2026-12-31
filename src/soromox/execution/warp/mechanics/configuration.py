@@ -29,8 +29,9 @@ _OPERATION_IDS = {
 }
 
 
-@wp.kernel
-def _apply_configuration_operation_kernel(
+@wp.func
+def apply_configuration_row(
+    w: int,
     q: wp.array2d[Any],
     operand: wp.array2d[Any],
     operation_id: int,
@@ -41,6 +42,7 @@ def _apply_configuration_operation_kernel(
     """Compute one configuration operation per world and thread.
 
     Args:
+        w: Local world row.
         q: Stored coordinates.
         operand: Velocity, displacement or target.
         operation_id: Operation index for a coordinate change or tangent transformation.
@@ -51,7 +53,7 @@ def _apply_configuration_operation_kernel(
     Returns:
         None. Write each mapped row.
     """
-    w = wp.tid()
+
     first_coordinate = int(0)
     output_offset = int(0)
     if has_free_root:
@@ -143,6 +145,32 @@ def _apply_configuration_operation_kernel(
         elif operation_id == _DIFFERENCE:
             value -= q[w, i]
         out[w, i + output_offset] = value
+
+
+@wp.kernel
+def _apply_configuration_operation_kernel(
+    q: wp.array2d[Any],
+    operand: wp.array2d[Any],
+    operation_id: int,
+    has_free_root: bool,
+    scale: wp.float64,
+    out: wp.array2d[Any],
+) -> None:
+    """Compute one configuration operation per world and thread.
+
+    Args:
+        q: Stored coordinates.
+        operand: Velocity, displacement or target.
+        operation_id: Operation index for a coordinate change or tangent transformation.
+        has_free_root: Whether the first four coordinates are a quaternion.
+        scale: Retraction magnitude.
+        out: Native result.
+
+    Returns:
+        None. Write each mapped row.
+    """
+    w = wp.tid()
+    apply_configuration_row(w, q, operand, operation_id, has_free_root, scale, out)
 
 
 def apply_configuration_operation(

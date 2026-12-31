@@ -31,10 +31,6 @@ from .cuda.queries import (
 from .dynamics_terms import evaluate_dynamics_term_kernel
 from .kernels.cpu.coordinate_impedance import forward_dynamics_with_impedance_cpu_kernel
 from .kernels.cpu.motion import evaluate_projection_motion_cpu_kernel
-from .kernels.cuda.batches import (
-    assemble_groups_cuda_kernel,
-    project_groups_cuda_kernel,
-)
 from .kernels.cuda.coordinate_impedance import (
     solve_impedance_directions_cuda_kernel,
     solve_impedance_efforts_cuda_kernel,
@@ -115,7 +111,7 @@ def launch_mechanics(
         operation_id: Mechanical operation ID.
         output: Validated group destination.
         global_status_codes: Diagnostic scratch in global world order.
-        assembled: The packed CUDA batch has already produced this group’s terms.
+        assembled: The mixed CUDA batch already computed this group’s output.
 
     Returns:
         None. Enqueue writes to output and global_status_codes on the current stream.
@@ -299,7 +295,7 @@ def _launch_packed(
         output: Validated destination array or dynamics terms.
         runtime: Owner of the CPU worker pool.
         world_batch: Optional partition shared with the physical response.
-        assembled: Reuse terms produced across multiple CUDA groups.
+        assembled: Reuse an output computed across multiple CUDA groups.
 
     Returns:
         None. Write directly to the destination or convert the assembly scratch.
@@ -332,7 +328,7 @@ def _launch_packed(
             block_dim=32,
         )
         return
-    if group.cuda_recursive_stages is not None:
+    if not assembled and group.cuda_recursive_stages is not None:
         if device.runtime.tape is not None:
             launch_cuda_tree_motion(group, configuration_offset, num_dofs)
             launch_cuda_tree_dynamics(group, configuration_offset, num_dofs)
@@ -343,17 +339,15 @@ def _launch_packed(
                     launch_cuda_tree_dynamics(group, configuration_offset, num_dofs)
                 group.bound_commands[operation_id] = partial(run_sequence, calls)
             submit.execute(group.bound_commands[operation_id])
-    elif group.cuda_dense_stages is not None:
-        if not assembled:
-            launch_cuda_dense_motion(group, configuration_offset, num_dofs)
+    elif not assembled and group.cuda_dense_stages is not None:
+        launch_cuda_dense_motion(group, configuration_offset, num_dofs)
         launch_cuda_dense_dynamics(
             group,
             configuration_offset,
             num_dofs,
-            assembled=assembled,
             solve=operation_id == OPERATION_IDS["forward_dynamics"],
         )
-    else:
+    elif not assembled:
         if group.dynamics_workspace is None:
             kernel = kernels.evaluate_frames_kernel
             inputs = [
@@ -554,6 +548,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             or workspace.target != target
         ):
             raise ValueError("Workspace does not match the query")
+        reuse = out is not None and status is not None
         if out is None:
             out = _allocate_output(
                 runtime, (group.layout for group in workspace.groups.values())
@@ -603,34 +598,75 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             or status.code.size != runtime.num_worlds
         ):
             raise ValueError("Incompatible status buffer")
+        if (
+            runtime.device.is_cpu
+            and name == "dynamics_terms"
+            and reuse
+            and not submit.is_preparing()
+            and runtime.device.runtime.tape is None
+            and not runtime.device.is_capturing
+        ):
+            # Keep one binding per query and thread. The table owns its operand
+            # views, preventing address reuse while the commands are live.
+            destinations = tuple(
+                x for model in runtime.groups for x in _arrays(outputs[model])
+            )
+            buffers = (
+                *state._leaves.values(),
+                *destinations,
+                status.code,
+                status.operation,
+                status.field,
+                status.step,
+                status.time,
+            )
+            key = (
+                id(workspace),
+                tuple((x.ptr, x.shape, x.strides, x.dtype) for x in buffers),
+            )
+            if getattr(scratch, "binding_key", None) != key:
+                tables = submit.FieldTables()
+                with submit.prepare(tables) as calls:
+                    launch(workspace, params, state, generalized_input, outputs, status)
+                scratch.binding_key = key
+                scratch.binding = (tables, calls, workspace)
+            tables, calls, _ = scratch.binding
+            tables.refresh(params, None)
+            run_sequence(calls)
+        else:
+            launch(workspace, params, state, generalized_input, outputs, status)
+        return out, status
+
+    def launch(
+        workspace: Workspace,
+        params: Parameters,
+        state: State,
+        generalized_input: wp.array | dict | None,
+        outputs: dict,
+        status: WarpStatus,
+    ) -> None:
+        """Submit all layouts after validating buffers and aliasing.
+
+        Args:
+            workspace: Stable native scratch.
+            params: Physical fields.
+            state: Current configuration and velocity.
+            generalized_input: Requested acceleration or force.
+            outputs: Validated destinations in model order.
+            status: Sticky diagnostics in caller order.
+        """
         batch = workspace._assembly
         if batch is not None:
-            for model, group in workspace.groups.items():
-                if (
-                    isinstance(group, _MechanicsBuffers)
-                    and group.cuda_dense_stages is not None
+            for group in workspace.groups.values():
+                if isinstance(group, _MechanicsBuffers) and (
+                    group.cuda_dense_stages is not None
+                    or group.cuda_recursive_stages is not None
                 ):
                     launch_pack_operands(group, params, state, generalized_input)
-                    width = model.num_generalized_velocities
-                    launch_cuda_dense_motion(
-                        group,
-                        group.config_start + model.num_generalized_coordinates - width,
-                        width,
-                    )
-            submit.launch(
-                project_groups_cuda_kernel,
-                dim=batch.num_sites,
-                inputs=[batch.groups, batch.site_ends],
-                device=runtime.device,
-                block_dim=32,
-            )
-            submit.launch(
-                assemble_groups_cuda_kernel,
-                dim=batch.num_terms,
-                inputs=[batch.groups, batch.term_ends],
-                device=runtime.device,
-                block_dim=32,
-            )
+            for kernel, size, inputs in batch.launches:
+                submit.launch(
+                    kernel, dim=size, inputs=inputs, device=runtime.device, block_dim=32
+                )
         for model, group in workspace.groups.items():
             launch_mechanics(
                 group,
@@ -642,9 +678,11 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 workspace.status_codes,
                 assembled=batch is not None
                 and isinstance(group, _MechanicsBuffers)
-                and group.cuda_dense_stages is not None,
+                and (
+                    group.cuda_dense_stages is not None
+                    or group.cuda_recursive_stages is not None
+                ),
             )
         status.record(workspace.status_codes, operation_id)
-        return out, status
 
     return mech.bind(runtime, name, evaluate)

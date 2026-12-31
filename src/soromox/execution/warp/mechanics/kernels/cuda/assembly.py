@@ -104,6 +104,64 @@ def assemble_terms_cuda_kernel(
 _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 
 
+@wp.func_native("""
+#ifdef __CUDA_ARCH__
+return __any_sync(0xffffffffu, flag);
+#else
+return flag;
+#endif
+""")
+def _any_invalid(flag: int) -> int:
+    """Vote on invalid entries in one full CUDA warp.
+
+    Args:
+        flag: Whether this lane detected an invalid entry.
+
+    Returns:
+        Nonzero if any lane detected an error.
+    """
+    ...
+
+
+@wp.func
+def export_terms_cuda(
+    index: int,
+    terms: wp.array2d[wp.float64],
+    loads: wp.array3d[wp.float64],
+    result: wp.array2d[wp.float64],
+    status_codes: wp.array[int],
+) -> None:
+    """Check assembled terms without factoring the physical inertia.
+
+    Args:
+        index: Flat lane index across worlds.
+        terms: Assembled equations in generalized velocity order.
+        loads: Contributions with a negative mass sentinel for invalid sites.
+        result: Contiguous output rows for the selected query.
+        status_codes: Motion and material diagnostics per world.
+
+    Returns:
+        None. Each warp masks all outputs of a failed world.
+    """
+
+    world = index // 32
+    lane = index % 32
+    status = status_codes[world]
+    invalid = int(0)  # noqa: UP018
+    for site in range(lane, loads.shape[0], 32):
+        if loads[site, world, loads.shape[2] - 1] < wp.float64(0.0):
+            invalid = 1
+    for j in range(lane, result.shape[1], 32):
+        if not wp.isfinite(terms[world, j]):
+            invalid = 1
+    if _any_invalid(invalid) != 0:
+        status = _INVALID_INPUT
+    if lane == 0:
+        status_codes[world] = status
+    for j in range(lane, result.shape[1], 32):
+        result[world, j] = wp.where(status == 0, terms[world, j], wp.float64(wp.nan))
+
+
 @wp.kernel
 def export_terms_cuda_kernel(
     terms: wp.array2d[wp.float64],
@@ -120,16 +178,7 @@ def export_terms_cuda_kernel(
         status_codes: Motion and material diagnostics per world.
 
     Returns:
-        None. Each thread masks all outputs of a failed world.
+        None. Each warp masks all outputs of a failed world.
     """
-    world = wp.tid()
-    status = status_codes[world]
-    for site in range(loads.shape[0]):
-        if loads[site, world, loads.shape[2] - 1] < wp.float64(0.0):
-            status = _INVALID_INPUT
-    for j in range(result.shape[1]):
-        if not wp.isfinite(terms[world, j]):
-            status = _INVALID_INPUT
-    status_codes[world] = status
-    for j in range(result.shape[1]):
-        result[world, j] = wp.where(status == 0, terms[world, j], wp.float64(wp.nan))
+    index = wp.tid()
+    export_terms_cuda(index, terms, loads, result, status_codes)

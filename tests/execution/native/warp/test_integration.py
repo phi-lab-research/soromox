@@ -11,7 +11,12 @@ import soromox as smx
 from soromox import model as sm
 from soromox.execution.warp.integration import fixed
 from soromox.execution.warp.mechanics import queries, workspace
-from tests.cases.mechanisms import filtered_flexor, uniform_rod
+from tests.cases.mechanisms import (
+    bending_rod,
+    filtered_flexor,
+    mixed_rod_tree,
+    uniform_rod,
+)
 from tests.execution.integration_cases import (
     IMPLICIT_CASES,
     check_custom_method,
@@ -532,3 +537,71 @@ def test_packed_working_state(device: str) -> None:
                 )
         else:
             state = end
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize(
+    "method", [smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler()]
+)
+def test_mixed_layout_steps(
+    device: str, solver: str, method: smx.IntegrationMethod
+) -> None:
+    """Compare different widths and branch depths in an interleaved rollout.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        solver: Inertia solver to exercise.
+        method: Explicit or implicit treatment of passive loads.
+    """
+    rod = bending_rod(rolling=False, order=2, plane=None)
+    tree = mixed_rod_tree()
+    planar = bending_rod(rolling=False)
+    options = {
+        "backend": "warp",
+        "device": device,
+        "dtype": "float64",
+        "forward_dynamics_solver": solver,
+    }
+    run = smx.ModelRuntime.from_models([tree, rod, planar, tree, rod, tree], **options)
+    dt = 1e-5
+    params = run.parameters()
+    state = run.state(params)
+    solver_instance = run.integrator(method, dt=dt)
+
+    def rollout() -> tuple:
+        """Run a short interval with the bound input.
+
+        Returns:
+            Saved history and world diagnostics.
+        """
+        return solver_instance.rollout(
+            params, state, duration=3 * dt, save_dt=dt, errors="return"
+        )
+
+    result, status = rollout()
+    status.raise_if_failed()
+    if device != "cpu":
+        with wp.ScopedCapture(device=device) as capture:
+            result, status = rollout()
+    for model in run.groups:
+        state[model].v.fill_(0.003)
+    if device != "cpu":
+        wp.capture_launch(capture.graph)
+    else:
+        result, status = rollout()
+    status.raise_if_failed()
+    for model, ids in run.groups.items():
+        reference = model.prepare(num_worlds=len(ids), **options)
+        p = reference.parameters()
+        x = reference.state(p)
+        x.v.fill_(0.003)
+        expected = reference.integrator(method, dt=dt).rollout(
+            p, x, duration=3 * dt, save_dt=dt
+        )
+        for actual, target in (
+            (result.state[model].q, expected.state.q),
+            (result.state[model].v, expected.state.v),
+        ):
+            np.testing.assert_allclose(
+                actual.numpy(), target.numpy(), rtol=1e-9, atol=1e-11
+            )

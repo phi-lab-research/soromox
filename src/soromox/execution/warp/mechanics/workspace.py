@@ -47,6 +47,7 @@ from .cuda.workspace import (
     allocate_cuda_dense_stages,
     allocate_cuda_tree_stages,
     bind_cuda_assembly,
+    bind_cuda_trees,
     use_cuda_projection,
 )
 from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
@@ -936,14 +937,27 @@ def _allocate_workspace(
         dict(target) if isinstance(target, dict) else target,
         {m: groups[m] for m in runtime.groups if m in groups},
         wp.empty(runtime.num_worlds, dtype=wp.int32, device=device),
-        bind_cuda_assembly(
-            [
-                groups[m]
-                for m in runtime.groups
-                if m in groups
-                and isinstance(groups[m], _MechanicsBuffers)
-                and groups[m].cuda_dense_stages is not None
-            ]
+        (
+            bind_cuda_trees(
+                [
+                    g
+                    for g in groups.values()
+                    if isinstance(g, _MechanicsBuffers)
+                    and g.cuda_recursive_stages is not None
+                ]
+            )
+            if name == "forward_dynamics"
+            and runtime.forward_dynamics_solver == "recursive"
+            else bind_cuda_assembly(
+                [
+                    groups[m]
+                    for m in runtime.groups
+                    if m in groups
+                    and isinstance(groups[m], _MechanicsBuffers)
+                    and groups[m].cuda_dense_stages is not None
+                ],
+                name == "forward_dynamics",
+            )
         )
         if device.is_cuda
         else None,
