@@ -92,6 +92,24 @@ def test_shared_motion() -> None:
             com,
         )
         assert valid
+        # A projection can change velocity without changing the physical columns.
+        with patch("soromox.execution.jax.mechanics.motion.point_jacobians") as build:
+            reused = eval_motion(
+                motion_traversal,
+                packed_params,
+                q,
+                -2 * v,
+                reference_abscissas,
+                velocity_directions,
+                com,
+                retained_columns=columns,
+            )
+        build.assert_not_called()
+        assert reused[-1]
+        assert reused[2] is columns
+        np.testing.assert_allclose(reused[3], -2 * omega, atol=1e-11)
+        np.testing.assert_allclose(reused[4], 4 * angular_bias_acceleration, atol=1e-11)
+        np.testing.assert_allclose(reused[5], 4 * linear_bias_acceleration, atol=1e-11)
         pose = poses(q)
         expected = point_jacobians(pose, jax.jacfwd(poses)(q)) @ velocity_directions
         (spin, _), (angular, acceleration) = jax.jvp(velocity, (q,), (v,))

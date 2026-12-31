@@ -1,5 +1,7 @@
 """Constraint equations in JAX."""
 
+from unittest.mock import patch
+
 import diffrax as dfx
 import jax
 import jax.numpy as jnp
@@ -9,6 +11,7 @@ import pytest
 import soromox as smx
 from soromox import model as sm
 from soromox.execution.jax.math.linear_algebra import solve_policy
+from soromox.execution.jax.mechanics import recursive
 from tests.cases.mechanisms import compliant_arm, rotary_stage
 from tests.execution.constraint_cases import (
     check_activation_order_products,
@@ -22,7 +25,7 @@ from tests.execution.constraint_cases import (
     check_repeated_activations,
     floating_pin,
 )
-from tests.execution.integration_cases import rotor
+from tests.execution.integration_cases import compound_joint, rotor
 
 
 def test_floating_pin_precision() -> None:
@@ -643,3 +646,59 @@ def test_floating_pin_rollout_products(solver: str) -> None:
         for actual, expected in zip(products(True), products(False), strict=True):
             assert jnp.all(jnp.isfinite(actual))
             np.testing.assert_allclose(actual, expected, rtol=1e-8, atol=1e-9)
+
+
+@pytest.mark.parametrize("coupled", [False, True])
+@pytest.mark.parametrize(
+    "method", [smx.LinearlyImplicitEuler(), smx.SemiImplicitEuler()]
+)
+def test_projected_compound_motion(
+    coupled: bool, method: smx.IntegrationMethod
+) -> None:
+    """Verify recursive column reuse across projection and the next stage.
+
+    Args:
+        coupled: Couple the hinge and screw with a passive spring.
+        method: Euler scheme consuming the projected configuration.
+    """
+    spec = compound_joint().spec
+    if not coupled:
+        spec = spec.with_passive_elements()
+    joint = spec.joints[0]
+    lock = sm.CoordinateConstraint(
+        "lock", joint.coordinate(motion=joint.motions[0]), 0.1, relation="equal"
+    )
+    with jax.enable_x64(True):
+        runtime = (
+            spec.with_constraints(lock)
+            .build()
+            .prepare(
+                backend="jax",
+                num_worlds=2,
+                dtype="float64",
+                forward_dynamics_solver="recursive",
+            )
+        )
+        params = runtime.parameters()
+        initial = runtime.state(
+            params,
+            q=jnp.array([[0.1, 0.3], [0.1, -0.7]]),
+            v=jnp.array([[0.2, 0.5], [0.4, -0.8]]),
+        )
+        solver = runtime.integrator(method, dt=0.002)
+        with patch.object(
+            recursive, "eval_motion", wraps=recursive.eval_motion
+        ) as motion:
+            result = solver.rollout(params, initial, duration=0.006)
+        dynamics = [
+            call for call in motion.call_args_list if call.kwargs["compute_bias"]
+        ]
+        assert dynamics and all(
+            call.kwargs["retained_columns"] is not None for call in dynamics
+        )
+        expected = jax.lax.fori_loop(
+            0, 3, lambda _, x: solver.step(params, x, errors="return")[0], initial
+        )
+        actual = result.continuation.state
+        np.testing.assert_allclose(actual.q, expected.q, atol=1e-11, rtol=1e-10)
+        np.testing.assert_allclose(actual.v, expected.v, atol=1e-11, rtol=1e-10)
