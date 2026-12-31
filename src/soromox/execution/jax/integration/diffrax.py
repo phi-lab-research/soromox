@@ -16,6 +16,7 @@ from ...integration import Continuation, Diffrax, Rollout
 from ...integration.projection import ConstrainedIntegrator
 from ...queries import ErrorPolicy, UnsupportedQueryError
 from ...status import OPERATION_IDS, Status, StatusCode
+from ..devices import primary_device
 from ..status import make_status
 
 if TYPE_CHECKING:
@@ -362,8 +363,8 @@ class DiffraxIntegrator(ConstrainedIntegrator):
         single = runtime.models[0].prepare(
             backend="jax",
             device="cpu"
-            if runtime.device.platform == "cpu"
-            else f"cuda:{runtime.device.id}",
+            if primary_device(runtime.device).platform == "cpu"
+            else f"cuda:{primary_device(runtime.device).id}",
             num_worlds=1,
             dtype=runtime.dtype,
             forward_dynamics_solver=runtime.forward_dynamics_solver,

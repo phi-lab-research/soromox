@@ -4,11 +4,14 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
+from jax.sharding import NamedSharding, PartitionSpec
 
+from ...arrays import Control, Parameters, State
 from ...constraints import InitialConstraintResponse, is_unilateral
 from ...integration import Continuation, Rollout
+from ...integration.fixed import FixedStepIntegrator
 from ...queries import UnsupportedQueryError
-from ...status import OPERATION_IDS
+from ...status import OPERATION_IDS, Status
 from ..status import make_status, merge_status
 
 
@@ -37,7 +40,15 @@ def commit(state, proposal, status, out, *, scratch=None):
 
 
 @partial(jax.jit, static_argnames=("owner", "count", "ids"))
-def rollout(owner, params, state, control, count, ids, valid):
+def rollout(
+    owner: FixedStepIntegrator,
+    params: Parameters,
+    state: State,
+    control: Control | None,
+    count: int,
+    ids: tuple[int, ...],
+    valid: jax.Array | None,
+) -> tuple[Rollout, Status]:
     """Compile one scan per integrator, schedule and operand signature.
 
     Only the bound integrator and save schedule are static. The physical
@@ -55,6 +66,33 @@ def rollout(owner, params, state, control, count, ids, valid):
     Returns:
         History, continuation and status.
     """
+    runtime = owner.runtime
+    if isinstance(runtime.device, NamedSharding):
+        if any(
+            x.runtime is not runtime for x in (params, state, control) if x is not None
+        ):
+            raise ValueError("Rollout inputs must belong to the mesh runtime")
+        # Keep the global layout, including mounts and closure endpoints.
+        # XLA partitions the scan and handles uneven rows internally.
+        rows = NamedSharding(runtime.device.mesh, PartitionSpec("world"))
+
+        def partition(value: jax.Array) -> jax.Array:
+            """Partition independent world rows and replicate singleton inputs.
+
+            Args:
+                value: One numeric field with a leading world axis.
+
+            Returns:
+                The same global array with its placement specified for the scan.
+            """
+            return jax.lax.with_sharding_constraint(
+                value, rows if value.shape[0] > 1 else runtime.device
+            )
+
+        params, state, control, valid = jax.tree.map(
+            partition, (params, state, control, valid)
+        )
+
     status = make_status(
         jnp.zeros(owner.runtime.num_worlds, dtype=jnp.int32)
         if valid is None

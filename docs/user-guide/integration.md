@@ -111,6 +111,15 @@ continuation.
 === "JAX"
 
     JAX reuses the compiled scan for compatible array shapes and schedules.
+    To split independent worlds across local devices, pass a mesh with a
+    single axis named `world` when preparing the model. For example, with
+    four devices visible to JAX, use
+    `model.prepare(backend="jax", device=jax.make_mesh((4,), ("world",)), num_worlds=256)`.
+    Configure logical CPU devices before initializing JAX. Fixed step
+    rollouts split the worlds across devices for the whole time interval.
+    Singleton inputs are shared. Each world keeps its own attachment
+    coordinates, even when the world count divides unevenly. Other queries
+    use replicated placement. For a single world, select one device.
     For a cost that uses only the final configuration, compile the consumer
     with the rollout so JAX can omit unused outputs. Keep the status for
     error handling outside the compiled call.

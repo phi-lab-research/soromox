@@ -25,6 +25,8 @@ from .status import Status
 from .worlds import group_worlds
 
 if TYPE_CHECKING:
+    from jax.sharding import Mesh
+
     from ..model import Frame, Model, ParameterRef, Span
     from ..model.actuation.transmissions.routing import CustomProfile
     from .warp.mechanics.workspace import Workspace
@@ -41,7 +43,7 @@ class ModelRuntime(ConstrainedDynamics):
         models: Sequence[Model],
         *,
         backend: str,
-        device: str | None = None,
+        device: str | Mesh | None = None,
         dtype: str = "float32",
         num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
@@ -52,7 +54,7 @@ class ModelRuntime(ConstrainedDynamics):
         Args:
             models: One built model per world.
             backend: Explicit numerical backend.
-            device: Backend device name or its default.
+            device: Backend device name, local JAX world mesh or default device.
             dtype: Floating point precision, float32 or float64.
             num_threads: Maximum CPU workers for Warp mechanics. Defaults to the
                 available CPUs, capped by world count. One runs inline. Leave
@@ -169,7 +171,7 @@ class ModelRuntime(ConstrainedDynamics):
         models: Sequence[Model],
         *,
         backend: str,
-        device: str | None = None,
+        device: str | Mesh | None = None,
         dtype: str = "float32",
         num_threads: int | None = None,
         forward_dynamics_solver: str = "dense",
@@ -180,7 +182,7 @@ class ModelRuntime(ConstrainedDynamics):
         Args:
             models: World order. Repeat a model to share its layout.
             backend: Explicit numerical backend.
-            device: Backend device name or its default.
+            device: Backend device name, local JAX world mesh or default device.
             dtype: Floating point precision.
             num_threads: Maximum CPU workers for Warp mechanics. Defaults to the
                 available CPUs, capped by world count. One runs inline. Leave
