@@ -120,7 +120,12 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
 
     Returns:
         Native function accepting the same factors as the fused inward pass.
+
+    Raises:
+        ValueError: Scalar elimination must leave its root load for recovery.
     """
+    if elimination_config.threads_per_group <= 1:
+        raise ValueError("Native root substitution requires a cooperative group")
     factor_type = (
         PlanarRecursiveFactors
         if elimination_config.is_planar

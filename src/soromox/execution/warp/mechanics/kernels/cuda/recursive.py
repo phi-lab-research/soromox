@@ -543,6 +543,7 @@ def recover_cuda_branch(
     for i in range(ranges[branch], ranges[branch + 1]):
         block = nodes[i]
         parent = recursive_factors.elimination_blocks[block, 2]
+        # Scalar eliminate_block leaves every load unsolved, including roots.
         if groups == 32:
             if parent >= 0:
                 block_status_codes[block, world] = block_status_codes[parent, world]
