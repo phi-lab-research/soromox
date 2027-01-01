@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from .... import model as sm
@@ -24,13 +25,14 @@ from ...mechanics.strain import strain_map
 from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status, StatusCode
+from ..devices import primary_device
 from ..operands import map_worlds
 from ..status import make_status
 from .assembly import assemble
 from .dense import eval_forward_dynamics, solve_inertia
 from .dynamics_terms import eval_dynamics_term
 from .inertia import DenseInertia, RecursiveInertia
-from .kinematics import sample_frames
+from .kinematics import frame_motion_columns, sample_frames
 from .recursive import eval_recursive_dynamics
 from .strain import sample_strain
 
@@ -53,9 +55,11 @@ def _evaluate_world(
     dt: float,
     impedance_decomposition: CoordinateImpedanceDecomposition | None,
     include_pose: bool = False,
+    include_bias: bool = False,
     solve_additional_loads: Array | None = None,
     physical_inertia: DenseInertia | RecursiveInertia | None = None,
     retain_inertia: bool = False,
+    assemble_composite_inertia: bool = False,
 ) -> tuple[_Result, Array]:
     """Evaluate a mechanical query in one world.
 
@@ -71,9 +75,11 @@ def _evaluate_world(
         block_schedule: Static block partition for recursive dynamics and inertia products.
         dt: Implicit interval in seconds or zero for ordinary queries.
         impedance_decomposition: Coupled coordinate loads, if present.
+        include_bias: Include frame convective acceleration with a Jacobian.
         include_pose: Retain the primal transform when computing a constraint Jacobian.
         solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
         physical_inertia: Previously projected physical matrix or local kinetic blocks.
+        assemble_composite_inertia: Assemble dense dynamics from uniform spatial blocks.
         retain_inertia: Return inertia alongside the physical response.
 
     Returns:
@@ -90,13 +96,23 @@ def _evaluate_world(
                 q = jnp.concatenate((q[:1], q[1:][indices]))
             else:
                 q = q[indices]
-        pose, columns, valid = sample_frames(
-            frame_traversal,
-            packed_params,
-            q,
-            reference_abscissas,
-            query_name == "jacobian",
-        )
+        if include_bias:
+            pose, columns, bias, valid = frame_motion_columns(
+                frame_traversal,
+                packed_params,
+                q,
+                reference_abscissas,
+                v if indices is None else v[indices],
+            )
+            pose, columns, bias = pose[0], columns[0], bias[0]
+        else:
+            pose, columns, valid = sample_frames(
+                frame_traversal,
+                packed_params,
+                q,
+                reference_abscissas,
+                query_name == "jacobian",
+            )
         if columns is None:
             result = pose
         else:
@@ -104,6 +120,8 @@ def _evaluate_world(
                 full = jnp.zeros((*columns.shape[:-1], v.size), dtype=columns.dtype)
                 columns = full.at[..., indices].set(columns)
             result = (pose, columns) if include_pose else columns
+            if include_bias:
+                result = (pose, columns, bias)
         valid &= jnp.isfinite(q).all()
     elif (
         query_name in DERIVED_MATRICES
@@ -124,6 +142,7 @@ def _evaluate_world(
                 q,
                 v,
                 name=query_name,
+                assemble_composite_inertia=assemble_composite_inertia,
                 solve_additional_loads=solve_additional_loads,
                 physical_inertia=physical_inertia,
                 retain_inertia=retain_inertia,
@@ -193,6 +212,33 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         else layout.build_dynamics_layout(model, runtime.num_worlds)
     )
 
+    composite_schedule = None
+    if (
+        query_name == "forward_dynamics"
+        and runtime.forward_dynamics_solver == "dense"
+        and (
+            primary_device(runtime.device).platform == "cpu"
+            or (
+                runtime.dtype == "float64"
+                and any(
+                    group.variable
+                    for group in dynamics_layout.mass_traversal.motion_groups.strain
+                )
+            )
+        )
+        and not dynamics_layout.supports_planar_inertia
+    ):
+        # Uniform spatial chains contract local columns without full site maps
+        # or padding. On GPU the repeated variable strain sites benefit
+        # from this reuse. Keep the direct FP32 projection order on GPU.
+        chain = elimination_schedule(dynamics_layout.mass_traversal)
+        blocks = chain.blocks
+        if (
+            chain.levels is None
+            and len(blocks) > 1
+            and np.all(blocks[:, 1] - blocks[:, 0] == chain.width)
+        ):
+            composite_schedule = chain
     block_schedule = implicit_schedule = None
     if query_name in EFFORT_QUERIES or (
         query_name == "forward_dynamics"
@@ -217,6 +263,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         out: object | None = None,
         status: Status | None = None,
         include_pose: bool = False,
+        include_bias: bool = False,
         solve_additional_loads: Array | None = None,
         physical_inertia: DenseInertia | RecursiveInertia | None = None,
         projected_inertia_cache: InitialConstraintResponse | None = None,
@@ -233,6 +280,7 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             workspace: Must be None on JAX.
             out: Must be None on JAX.
             status: Must be None on JAX.
+            include_bias: Include frame convective acceleration with a Jacobian.
             include_pose: Return the primal transform with the frame Jacobian.
             solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
             physical_inertia: Previously projected physical matrix or local kinetic blocks.
@@ -309,7 +357,13 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
 
         # Match the compressed motion columns across projection and dynamics.
         # Projection uses the same grouping but always solves at dt = 0.
-        schedule = block_schedule
+        assemble_composite_inertia = (
+            composite_schedule is not None
+            and physical_inertia is None
+            and projected_inertia_cache is None
+            and not (dt and len(dynamics_layout.coordinate_impedance.pairs))
+        )
+        schedule = composite_schedule if assemble_composite_inertia else block_schedule
         if implicit_schedule is not None and (
             implicit_integrator is not None
             or (
@@ -383,9 +437,11 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
                 dt,
                 impedance_decomposition,
                 include_pose,
+                include_bias,
                 solve_additional_loads,
                 accepted,
                 projected_inertia_cache is not None,
+                assemble_composite_inertia,
             )
 
         result, code = map_worlds(

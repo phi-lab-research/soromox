@@ -8,7 +8,13 @@ import pytest
 import soromox as smx
 from soromox import NumericalError
 from soromox import model as sm
-from tests.cases.mechanisms import compliant_arm, rotary_stage, uniform_rod
+from soromox.execution.arrays import State
+from tests.cases.mechanisms import (
+    compliant_arm,
+    filtered_flexor,
+    rotary_stage,
+    uniform_rod,
+)
 from tests.execution.integration_cases import coupled_joints, rotor
 
 
@@ -695,3 +701,59 @@ def check_projected_impedance(prepare: Callable, host: Callable) -> None:
         np.testing.assert_allclose(
             host(actual.v), host(expected.v), rtol=1e-10, atol=1e-11
         )
+
+
+def check_transmission_bias(backend: str, device: str, host: Callable) -> None:
+    """Compare signed routed accelerations with differences of physical rates.
+
+    Args:
+        backend: Native numerical backend.
+        device: CPU or CUDA device.
+        host: Copy a result to NumPy.
+    """
+    spec = filtered_flexor()
+    link = spec.root
+    chord = sm.Span(sm.world_frame.offset(sm.Transform(xyz=(0.0, 0.12, 0.0))), link.tip)
+    cable = sm.ActuatorSpec(
+        "cable", transmission=sm.Pushrod(chord), model=sm.DirectEffort()
+    )
+    winding = sm.Span(
+        link.frame(fraction=0.0, offset_yz=(0.003, 0)),
+        link.frame(fraction=1.0, offset_yz=(0.003, 0)),
+        routing=sm.routing.PrescribedPath.helical(radius=0.003, turns=2.0),
+    )
+    tendon = sm.ActuatorSpec(
+        "wound", transmission=sm.Tendon(winding), model=sm.DirectEffort()
+    )
+    spec = spec.with_actuators(cable, tendon).with_constraints(
+        sm.TransmissionCoordinateConstraint("extension", cable, 0.0, relation="equal"),
+        sm.TransmissionCoordinateConstraint("winding", tendon, 0.0, relation="upper"),
+    )
+    model = spec.build(
+        spatial_discretization=sm.GVS.legendre(
+            order=1, strain_components=("kappa_y", "kappa_z")
+        )
+    )
+    runtime = model.prepare(backend=backend, device=device, dtype="float64")
+    p = runtime.parameters()
+    q = np.array([[0.3, -0.4, 0.1, 0.2]])
+    v = np.array([[-3.0, 2.0, 1.0, -1.0]])
+
+    def state(dt: float) -> State:
+        """Advance the modal coordinates along the test velocity.
+
+        Args:
+            dt: Signed time displacement in seconds.
+
+        Returns:
+            State at the displaced coordinates with constant velocity.
+        """
+        return runtime.state(
+            p, q=runtime.import_arrays(q + dt * v), v=runtime.import_arrays(v)
+        )
+
+    bias = host(runtime.constraint_equations(p, state(0.0)).values.acceleration_bias)
+    rates = [host(runtime.transmission_rates(p, state(dt))) for dt in (1e-5, -1e-5)]
+    reference = (rates[0] - rates[1]) * np.array([[1.0, -1.0]]) / 2e-5
+    np.testing.assert_allclose(bias, reference, rtol=1e-7, atol=1e-10)
+    assert np.all(np.abs(bias) > 1e-9)

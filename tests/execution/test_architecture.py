@@ -202,3 +202,55 @@ def test_backend_math_dependencies() -> None:
                                 "soromox.autodiff.",
                             )
                         ), (path, name)
+
+
+def test_forward_modules_reserve_autodiff_for_derivative_rules() -> None:
+    """Guard ordinary backend paths including transforms bound before a test."""
+    transforms = {
+        "jax": {
+            "grad",
+            "jacfwd",
+            "jacrev",
+            "jacobian",
+            "jvp",
+            "vjp",
+            "linearize",
+            "hessian",
+            "value_and_grad",
+            "linear_transpose",
+        },
+        "warp": {"Tape", "grad"},
+    }
+    for backend, forbidden in transforms.items():
+        for folder in ("math", "mechanics", "constraints", "integration", "actuation"):
+            for path in (EXECUTION_ROOT / backend / folder).rglob("*.py"):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                aliases = set()
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        aliases.update(
+                            alias.asname or backend
+                            for alias in node.names
+                            if alias.name == backend
+                        )
+                    if isinstance(node, ast.ImportFrom) and node.module == backend:
+                        assert not forbidden.intersection(
+                            alias.name for alias in node.names
+                        ), path
+                # A custom derivative runs only when the caller asks for it.
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.FunctionDef) and any(
+                        isinstance(d, ast.Attribute) and d.attr in {"defjvp", "defvjp"}
+                        for d in node.decorator_list
+                    ):
+                        node.body.clear()
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, ast.Attribute)
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id in aliases
+                        and node.attr in forbidden
+                    ):
+                        raise AssertionError(
+                            f"{path}:{node.lineno} references {backend}.{node.attr}"
+                        )

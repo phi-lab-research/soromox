@@ -12,6 +12,7 @@ from soromox.execution import UnsupportedQueryError
 from soromox.execution.warp import api
 from tests.cases.mechanisms import compliant_arm, filtered_flexor
 from tests.execution.mechanical_cases import MECHANICAL_CASES
+from tests.execution.native.forward_execution import check_forward_execution
 
 
 @pytest.mark.parametrize("case,solver", MECHANICAL_CASES)
@@ -77,3 +78,17 @@ def test_unsupported_workspace(device: str) -> None:
             api.allocate_output(run, name)
         with pytest.raises(UnsupportedQueryError, match=name):
             api.allocate_workspace(run, name)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_forward_execution(
+    device: str, monkeypatch: pytest.MonkeyPatch, solver: str
+) -> None:
+    """Guard standard mechanics, constraints and integration against AD.
+
+    Args:
+        device: CPU or CUDA device.
+        monkeypatch: Temporary differentiation guards.
+        solver: Forward dynamics solver.
+    """
+    check_forward_execution(monkeypatch, "warp", solver, device)

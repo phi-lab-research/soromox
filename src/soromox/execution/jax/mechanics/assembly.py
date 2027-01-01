@@ -7,7 +7,6 @@ from jax import Array
 from ...mechanics import DynamicsTerms, layout
 from ...mechanics.queries import ENERGY_COMPONENTS, TERM_NAMES
 from ...queries import UnsupportedQueryError
-from .configuration import configuration_rate_matrix
 from .inertia import (
     DenseInertia,
     project_planar_inertia,
@@ -16,7 +15,7 @@ from .inertia import (
 )
 from .kinematics import eval_frame_motion
 from .mechanical_properties import mechanical_properties
-from .motion import eval_mass_motion
+from .motion import eval_coriolis_columns, eval_mass_motion
 
 
 # Reduced precision projections can erase small positive inertia pivots
@@ -59,7 +58,7 @@ def assemble(
         components is None
         and not coupled
         and name not in TERM_NAMES
-        and name != "static_residual"
+        and name not in ("static_residual", "coriolis_matrix")
     ):
         raise UnsupportedQueryError(f"Unknown dynamics assembly: {name}")
     uses_quaternion_base = q.size != v.size
@@ -79,26 +78,6 @@ def assemble(
         & jnp.isfinite(physical).all()
         & jnp.isfinite(v).all()
     )
-
-    def poses(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
-        """Shift body frames to their moving centers.
-
-        Args:
-            configuration: Differentiable configuration.
-
-        Returns:
-            Center transforms and auxiliary poses and validity.
-        """
-        frames, ok = eval_frame_motion(
-            dynamics_layout.mass_traversal,
-            packed_params,
-            configuration,
-            reference_abscissas,
-        )
-        centers = frames.at[:, :3, 3].add(
-            jnp.einsum("sij,sj->si", frames[:, :3, :3], com)
-        )
-        return centers, (centers, ok)
 
     if components is not None:
         energy = jnp.zeros((), dtype=v.dtype)
@@ -135,29 +114,61 @@ def assemble(
                 0.5 * q @ (passive_force - damping_force - coordinate_preload)
                 + elastic_energy_offset
             )
-        if "kinetic" in components:
-            # A single directional derivative gives all center velocities.
-            velocity = (
-                configuration_rate_matrix(physical) @ v if uses_quaternion_base else v
-            )
-            frames, rates, (_, ok) = jax.jvp(
-                poses, (physical,), (velocity,), has_aux=True
+        if "kinetic" in components or "gravitational" in components:
+            kinetic = "kinetic" in components
+            records, ok = eval_frame_motion(
+                dynamics_layout.mass_traversal,
+                packed_params,
+                physical,
+                reference_abscissas,
+                directions=v[:, None] if kinetic else None,
             )
             valid &= ok
-            spin = frames[:, :3, :3].transpose(0, 2, 1) @ rates[:, :3, :3]
-            omega = spin[:, [2, 0, 1], [1, 2, 0]]
-            linear = rates[:, :3, 3]
+            rotation = records[:, :3, :3]
+            offset = (rotation @ com[..., None])[..., 0]
+            position = (records[:, 3] if kinetic else records[:, :3, 3]) + offset
+        if "kinetic" in components:
+            omega = (rotation.mT @ records[:, 4, :, None])[..., 0]
+            linear = records[:, 5] + jnp.cross(records[:, 4], offset)
             energy += 0.5 * (
                 jnp.einsum("si,sij,sj->", omega, inertia, omega)
                 + jnp.einsum("s,si,si->", mass, linear, linear)
                 + joint_armature @ (v**2)
             )
         if "gravitational" in components:
-            if "kinetic" not in components:
-                frames, (_, ok) = poses(physical)
-                valid &= ok
-            energy -= mass @ (frames[:, :3, 3] @ packed_params[:3])
+            energy -= mass @ (position @ packed_params[:3])
         return energy, valid
+
+    if name == "coriolis_matrix":
+        rotation, columns, mixed, ok = eval_coriolis_columns(
+            dynamics_layout.mass_traversal,
+            packed_params,
+            physical,
+            v,
+            reference_abscissas,
+            com,
+        )
+        angular = columns[:, :3]
+        tensor = rotation @ inertia @ rotation.mT
+        spin = angular @ v
+        momentum = (tensor @ spin[..., None])[..., 0]
+        # Symmetric product for omega cross (I omega). Each column pairs
+        # the physical velocity with a unit generalized velocity.
+        moment = (
+            tensor @ mixed[:, :3]
+            + 0.5
+            * (
+                jnp.cross(spin[:, None], (tensor @ angular).mT)
+                + jnp.cross(angular.mT, momentum[:, None])
+            ).mT
+        )
+        return (
+            jnp.einsum("sin,sim->nm", angular, moment)
+            + jnp.einsum(
+                "sin,sim->nm", columns[:, 3:], mass[:, None, None] * mixed[:, 3:]
+            ),
+            valid & ok,
+        )
 
     matrix = (
         jnp.diag(joint_armature)

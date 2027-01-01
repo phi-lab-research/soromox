@@ -370,6 +370,27 @@ def small_matrix_product(left: Array, right: Array) -> Array:
     return jnp.sum(left[..., None] * right[..., None, :, :], axis=-2)
 
 
+def motion_matrix_product(left: Array, right: Array) -> Array:
+    """Multiply matrices for pose and motion propagation.
+
+    Preserve the explicit FP32 reduction order because rotation errors
+    accumulate along a chain. Use native multiplication for FP64 on CPU and
+    fuse the small products with the surrounding expressions on GPU.
+
+    Args:
+        left: Matrix with shape (..., m, k).
+        right: Matrix with shape (..., k, n) and broadcastable batch axes.
+
+    Returns:
+        Matrix product with shape (..., m, n).
+    """
+    if left.dtype == jnp.float32:
+        return small_matrix_product(left, right)
+    return jax.lax.platform_dependent(
+        left, right, cpu=jnp.matmul, default=small_matrix_product
+    )
+
+
 def least_squares_with_multipliers(matrix: Array, rhs: Array) -> tuple[Array, Array]:
     """Solve a batched least squares problem in the original row units.
 

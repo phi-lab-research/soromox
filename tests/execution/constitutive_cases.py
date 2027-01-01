@@ -298,7 +298,8 @@ def check_mixed_modes(
             proximal: sm.GVS(basis=ramp),
             distal: sm.GVS(
                 basis=CosineBasis(strain_components=("sigma_x",)),
-                quadrature=sm.GaussLegendre(points=6),
+                # Resolve the axial cosine integral to the analytical tolerance.
+                quadrature=sm.GaussLegendre(points=8),
             ),
         }
     )

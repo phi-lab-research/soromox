@@ -1,6 +1,5 @@
 """System matrices, force components and energies."""
 
-import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -8,7 +7,7 @@ from ...mechanics import layout
 from ...mechanics.queries import ENERGIES
 from ...queries import UnsupportedQueryError
 from .assembly import assemble
-from .configuration import configuration_rate_matrix
+from .mechanical_properties import passive_matrix
 
 
 def eval_dynamics_term(
@@ -36,7 +35,7 @@ def eval_dynamics_term(
         UnsupportedQueryError: If the requested term has no implementation.
     """
 
-    if name in ENERGIES:
+    if name in ENERGIES or name == "coriolis_matrix":
         return assemble(dynamics_layout, name, packed_params, q, v, reference_abscissas)
 
     def effort(x: Array, speed: Array) -> tuple[Array, Array]:
@@ -49,20 +48,20 @@ def eval_dynamics_term(
         Returns:
             Generalized force and validity.
         """
-        key = "coriolis_force" if name == "coriolis_matrix" else "passive_force"
         terms, ok = assemble(
-            dynamics_layout, key, packed_params, x, speed, reference_abscissas
+            dynamics_layout,
+            "passive_force",
+            packed_params,
+            x,
+            speed,
+            reference_abscissas,
         )
-        return getattr(terms, key), ok
+        return terms.passive_force, ok
 
-    if name == "stiffness_matrix":
-        stiffness, valid = jax.jacfwd(effort, has_aux=True)(q, v)
-        if q.size != v.size:
-            stiffness = stiffness @ configuration_rate_matrix(q)
-        return stiffness, valid
-    if name in ("damping_matrix", "coriolis_matrix"):
-        matrix, valid = jax.jacfwd(effort, argnums=1, has_aux=True)(q, v)
-        return (0.5 * matrix if name == "coriolis_matrix" else matrix), valid
+    if name in ("stiffness_matrix", "damping_matrix"):
+        return passive_matrix(
+            dynamics_layout, packed_params, q, v, damping=name == "damping_matrix"
+        )
     if name in ("elastic_force", "damping_force"):
         elastic_force, valid = effort(q, jnp.zeros_like(v))
         if name == "elastic_force":

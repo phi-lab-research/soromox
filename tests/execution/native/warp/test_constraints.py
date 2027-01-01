@@ -22,7 +22,6 @@ from soromox.execution.warp.scheduling import commands
 from soromox.execution.warp.scheduling.cpu import partitions
 from tests.cases.mechanisms import (
     compliant_arm,
-    filtered_flexor,
     mixed_rod_tree,
     rotary_stage,
     uniform_rod,
@@ -37,6 +36,7 @@ from tests.execution.constraint_cases import (
     check_projection_budget,
     check_projection_momentum,
     check_repeated_activations,
+    check_transmission_bias,
     floating_pin,
 )
 from tests.execution.integration_cases import rotor
@@ -538,45 +538,7 @@ def test_transmission_bias(device: str) -> None:
     Args:
         device: CPU or CUDA device.
     """
-    spec = filtered_flexor()
-    link = spec.root
-    chord = sm.Span(sm.world_frame.offset(sm.Transform(xyz=(0.0, 0.12, 0.0))), link.tip)
-    cable = sm.ActuatorSpec(
-        "cable", transmission=sm.Pushrod(chord), model=sm.DirectEffort()
-    )
-    winding = sm.Span(
-        link.frame(fraction=0.0, offset_yz=(0.003, 0)),
-        link.frame(fraction=1.0, offset_yz=(0.003, 0)),
-        routing=sm.routing.PrescribedPath.helical(radius=0.003, turns=2.0),
-    )
-    tendon = sm.ActuatorSpec(
-        "wound", transmission=sm.Tendon(winding), model=sm.DirectEffort()
-    )
-    spec = spec.with_actuators(cable, tendon).with_constraints(
-        sm.TransmissionCoordinateConstraint("extension", cable, 0.0, relation="equal"),
-        sm.TransmissionCoordinateConstraint("winding", tendon, 0.0, relation="upper"),
-    )
-    model = spec.build(
-        spatial_discretization=sm.GVS.legendre(
-            order=1, strain_components=("kappa_y", "kappa_z")
-        )
-    )
-    runtime = model.prepare(backend="warp", device=device, dtype="float64")
-    p = runtime.parameters()
-    q = np.array([[0.3, -0.4, 0.1, 0.2]])
-    v = np.array([[-3.0, 2.0, 1.0, -1.0]])
-
-    def state(dt: float) -> State:
-        """Advance the modal coordinates along the test velocity."""
-        return runtime.state(
-            p, q=runtime.import_arrays(q + dt * v), v=runtime.import_arrays(v)
-        )
-
-    bias = runtime.constraint_equations(p, state(0.0)).values.acceleration_bias.numpy()
-    rates = [runtime.transmission_rates(p, state(dt)).numpy() for dt in (1e-5, -1e-5)]
-    reference = (rates[0] - rates[1]) * np.array([[1.0, -1.0]]) / 2e-5
-    np.testing.assert_allclose(bias, reference, rtol=1e-7, atol=1e-10)
-    assert np.all(np.abs(bias) > 1e-9)
+    check_transmission_bias("warp", device, lambda array: array.numpy())
 
 
 def test_replay_bound_crossing(device: str) -> None:

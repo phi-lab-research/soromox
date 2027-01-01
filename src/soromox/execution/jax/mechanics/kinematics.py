@@ -12,7 +12,7 @@ from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule
 from ...mechanics.scheduling import LevelSchedule
 from ..math.lie_algebra import se2, se3
-from ..math.linear_algebra import small_matrix_product
+from ..math.linear_algebra import motion_matrix_product
 from ..math.rotations import quaternion_to_rotation_matrix
 from .joints import eval_joint_motion, eval_screw_motion
 from .links import eval_link_motion
@@ -40,6 +40,7 @@ def eval_relative_motion(
     *,
     directions: Array | None = None,
     compute_bias: bool = False,
+    compute_mixed_bias: bool = False,
 ) -> tuple[Array, Array]:
     """Evaluate independent local increments before traversing the tree.
 
@@ -50,6 +51,7 @@ def eval_relative_motion(
         reference_abscissas: Endpoints for the world.
         directions: Velocity columns, with physical velocity last for bias.
         compute_bias: Include angular and origin acceleration.
+        compute_mixed_bias: Pair every velocity column with the final physical velocity.
         metric_intervals: Sample rows and the selected lower bounds in this world.
 
     Returns:
@@ -71,6 +73,7 @@ def eval_relative_motion(
         metric_intervals=metric_intervals,
         directions=directions,
         compute_bias=compute_bias,
+        compute_mixed_bias=compute_mixed_bias,
     )
     groups = motion_traversal.motion_groups
     motions = []
@@ -101,20 +104,27 @@ def eval_relative_motion(
         increments = jnp.concatenate(parts)[groups.order]
     else:
         poses = fixed[groups.fixed]
+        bias_width = (
+            directions.shape[1] - 1 if compute_mixed_bias else int(compute_bias)
+        )
         vectors = jnp.zeros(
-            (len(poses), 6, directions.shape[1] + int(compute_bias)), dtype=q.dtype
+            (len(poses), 6, directions.shape[1] + bias_width), dtype=q.dtype
         )
         if links or motions:
             xi = jnp.concatenate((*links, *motions))
             rates = jnp.concatenate((*rates, *joint_rates))
-            acceleration = (
-                jnp.concatenate((*biases, *(jnp.zeros_like(m) for m in motions)))
-                if compute_bias
-                else None
-            )
+            acceleration = None
+            if compute_bias:
+                joint_bias = [
+                    jnp.zeros_like(r[..., :-1] if compute_mixed_bias else r[..., -1])
+                    for r in joint_rates
+                ]
+                acceleration = jnp.concatenate((*biases, *joint_bias))
             moving, columns, bias = jax.vmap(se3.exp_motion)(xi, rates, acceleration)
             if compute_bias:
-                columns = jnp.concatenate((columns, bias[..., None]), axis=2)
+                columns = jnp.concatenate(
+                    (columns, bias if compute_mixed_bias else bias[..., None]), axis=2
+                )
             poses = jnp.concatenate((poses, moving))
             vectors = jnp.concatenate((vectors, columns))
         increments = jnp.concatenate(
@@ -153,33 +163,16 @@ def eval_relative_motion(
     return increments, valid
 
 
-def motion_matrix_product(left: Array, right: Array) -> Array:
-    """Multiply matrices for pose and motion propagation.
-
-    Preserve the explicit FP32 reduction order because rotation errors
-    accumulate along a chain. Use native matrix multiplication for FP64.
-
-    Args:
-        left: Matrix with shape (..., m, k).
-        right: Matrix with shape (..., k, n) and broadcastable batch axes.
-
-    Returns:
-        Matrix product with shape (..., m, n).
-    """
-    if left.dtype == jnp.float32:
-        return small_matrix_product(left, right)
-    return jax.lax.platform_dependent(
-        left, right, cpu=jnp.matmul, default=small_matrix_product
-    )
-
-
-def compose_node_motion(parent: Array, local: Array, *, compute_bias: bool) -> Array:
+def compose_node_motion(
+    parent: Array, local: Array, *, compute_bias: bool, compute_mixed_bias: bool = False
+) -> Array:
     """Propagate angular and linear columns through a moving attachment.
 
     Args:
         parent: Rows for rotation, position, then pairs of angular and linear vectors.
         local: Child increment with the same ordering in parent axes.
         compute_bias: Treat the final two vector pairs as velocity and acceleration.
+        compute_mixed_bias: Propagate a mixed acceleration per direction with velocity between the two sets of columns.
 
     Returns:
         Child pose and motion in world axes at the child origin.
@@ -191,7 +184,30 @@ def compose_node_motion(parent: Array, local: Array, *, compute_bias: bool) -> A
     shift = jnp.cross(angular, rotated[3])
     spin = angular + rotated[4::2]
     linear = parent[5::2] + rotated[5::2] + shift
-    if compute_bias:
+    if compute_mixed_bias:
+        # Rows contain Jacobian columns, physical velocity, then the mixed
+        # acceleration columns. Symmetrize each product of velocity terms.
+        width = len(angular) // 2
+        local_spin, local_linear = rotated[4::2], rotated[5::2]
+        relative = shift + 2 * local_linear
+
+        def transport_bias(columns: Array) -> Array:
+            """Pair parent angular velocity with relative motion.
+
+            Args:
+                columns: Angular or linear transport terms in world axes.
+
+            Returns:
+                Symmetric cross terms for each velocity direction.
+            """
+            return 0.5 * (
+                jnp.cross(angular[width], columns[:width])
+                + jnp.cross(angular[:width], columns[width])
+            )
+
+        spin = spin.at[width + 1 :].add(transport_bias(local_spin))
+        linear = linear.at[width + 1 :].add(transport_bias(relative))
+    elif compute_bias:
         # The moving axes contribute angular transport, centripetal and
         # twice the relative translational velocity to the acceleration.
         alpha = spin[-1] + jnp.cross(angular[-2], rotated[-4])

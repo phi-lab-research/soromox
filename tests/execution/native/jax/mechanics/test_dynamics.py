@@ -13,6 +13,7 @@ from soromox.execution import Status, UnsupportedQueryError
 from soromox.execution.status import StatusCode
 from tests.cases.mechanisms import (
     Arm,
+    bending_rod,
     compliant_arm,
     filtered_flexor,
     uniform_rod,
@@ -348,3 +349,58 @@ def test_dependent_coordinates(force: float) -> None:
     assert np.isnan(acceleration[0]).all()
     matrix = run.inertia_matrix(params, state)
     np.testing.assert_allclose(matrix[1] @ acceleration[1], load[0], atol=1e-3)
+
+
+@pytest.mark.parametrize("floating", [False, True])
+def test_coriolis_columns(floating: bool) -> None:
+    """Compare analytical columns with the velocity derivative of force.
+
+    Args:
+        floating: Include geometric angular velocity at a quaternion root.
+    """
+    with jax.enable_x64(True):
+        link = uniform_rod("rod", 0.25)
+        spec = sm.ModelSpec(
+            link, root_joint=sm.JointSpec.free() if floating else sm.JointSpec.fixed()
+        )
+        model = spec.build(
+            spatial_discretization=sm.GVS.legendre(
+                order=1, strain_components=("kappa_y", "kappa_z", "sigma_x")
+            )
+        )
+        run = model.prepare(backend="jax", dtype="float64")
+        params = run.parameters()
+        v = jnp.linspace(-0.4, 1.1, model.num_generalized_velocities)[None]
+        q = run.retract_configuration(run.state(params).q, 0.5 * v)
+
+        def force(velocity: jax.Array) -> jax.Array:
+            """Evaluate Coriolis force at a fixed configuration.
+
+            Args:
+                velocity: Generalized velocity in a single world.
+
+            Returns:
+                Velocity dependent generalized force.
+            """
+            return run.coriolis_force(
+                params, run.state(params, q=q, v=velocity), errors="return"
+            )[0]
+
+        matrix = run.coriolis_matrix(params, run.state(params, q=q, v=v))[0]
+        expected = 0.5 * jax.jacfwd(force)(v)[0, :, 0, :]
+        np.testing.assert_allclose(matrix, expected, rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(matrix @ v[0], force(v)[0], atol=1e-12)
+
+
+def test_coriolis_matrix_small_velocity() -> None:
+    """Preserve linear scaling when the corresponding squared speed underflows."""
+    run = bending_rod(rolling=True, order=1).prepare(
+        backend="jax", num_worlds=3, dtype="float32"
+    )
+    params = run.parameters()
+    q = jnp.full((3, 3), 0.2, dtype=jnp.float32)
+    v = jnp.array([[1.0], [1e-17], [0.0]], dtype=q.dtype) * jnp.ones_like(q)
+    matrix = run.coriolis_matrix(params, run.state(params, q=q, v=v))
+    assert jnp.linalg.norm(matrix[0]) > 0
+    np.testing.assert_allclose(matrix[1] / 1e-17, matrix[0], rtol=1e-5, atol=1e-12)
+    np.testing.assert_array_equal(matrix[2], 0)

@@ -65,3 +65,87 @@ def solve_inertia(
     if scale is not None:
         result = scale * result
     return result, singular
+
+
+def solve_composite_inertia(
+    blocks: Array,
+    loads: Array,
+    transport: Array,
+    additional_loads: Array | None,
+    solve_additional_loads: Array | None,
+) -> tuple[Array, Array]:
+    """Form the dense inertia of a chain of equal width mechanical blocks.
+
+    Args:
+        blocks: Local inertia on incoming twist and local velocities.
+        loads: Applied efforts less bias, including the incoming wrench.
+        transport: Map from the parent block to each incoming twist.
+        additional_loads: Independent generalized load rows or None.
+        solve_additional_loads: Whether to solve the additional columns.
+
+    Returns:
+        Cholesky solution and singularity flag.
+    """
+    count, boundary, total = transport.shape
+    width = total - boundary
+    num_dofs = count * width
+
+    def accumulate(
+        carry: tuple[Array, Array], local: tuple[Array, Array, Array]
+    ) -> tuple[tuple[Array, Array], tuple[Array, Array]]:
+        """Transfer the composite inertia and wrench toward the root.
+
+        Args:
+            carry: Inertia and load transferred from the child.
+            local: Block matrix, load and parent map.
+
+        Returns:
+            Contribution to the parent and completed local rows.
+        """
+        matrix, load, mapping = local
+        matrix = matrix + carry[0]
+        load = load + carry[1]
+        parent = (
+            mapping.T @ (matrix[:boundary, :boundary] @ mapping),
+            mapping.T @ load[:boundary],
+        )
+        return parent, (matrix[boundary:], load[boundary:])
+
+    empty = (jnp.zeros_like(blocks[0]), jnp.zeros_like(loads[0]))
+    _, (rows, rhs) = jax.lax.scan(
+        accumulate, empty, (blocks, loads, transport), reverse=True
+    )
+
+    def propagate(parent: Array, inputs: tuple[Array, Array]) -> tuple[Array, Array]:
+        """Propagate the incoming velocity map by one block.
+
+        Args:
+            parent: Map at the preceding block.
+            inputs: Child transport and offset of the parent coordinates.
+
+        Returns:
+            Map at the child for the next iteration and the off-diagonal product.
+        """
+        mapping, start = inputs
+        moved = mapping[:, :boundary] @ parent
+        child = jax.lax.dynamic_update_slice_in_dim(
+            moved, mapping[:, boundary:], start, axis=1
+        )
+        return child, child
+
+    root = jnp.zeros((boundary, num_dofs), dtype=blocks.dtype)
+    _, maps = jax.lax.scan(
+        propagate, root, (transport[1:], jnp.arange(count - 1) * width)
+    )
+    lower = rows[1:, :, :boundary] @ maps
+    triangle = jnp.pad(lower.reshape(-1, num_dofs), ((width, 0), (0, 0)))
+    indices = jnp.arange(num_dofs).reshape(count, width)
+    matrix = (
+        (triangle + triangle.T)
+        .at[indices[:, :, None], indices[:, None, :]]
+        .set(rows[:, :, boundary:])
+    )
+    force = rhs.reshape(num_dofs)
+    if additional_loads is not None:
+        force = jnp.column_stack((force, additional_loads.T))
+    return solve_inertia(matrix, force, solve_additional_loads)

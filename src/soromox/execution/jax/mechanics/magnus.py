@@ -29,6 +29,7 @@ def increment_rates(
     right_rates: Array,
     *,
     compute_bias: bool,
+    compute_mixed_bias: bool = False,
 ) -> tuple[Array, Array]:
     """Apply the bilinear product rule to the Magnus commutator.
 
@@ -39,6 +40,7 @@ def increment_rates(
         left_rates: First Gauss strain columns with optional velocity last.
         right_rates: Second Gauss strain columns in the same order.
         compute_bias: Compute the quadratic term along the last column.
+        compute_mixed_bias: Pair every direction with the physical velocity.
 
     Returns:
         Increment columns and second time derivative at constant velocity.
@@ -49,6 +51,12 @@ def increment_rates(
         se3.bracket(left_rates, right[..., None])
         + se3.bracket(left[..., None], right_rates)
     )
+    if compute_mixed_bias:
+        # Half the velocity derivative of the quadratic bracket term.
+        return columns, factor * (
+            se3.bracket(left_rates[..., :-1], right_rates[..., -1:])
+            + se3.bracket(left_rates[..., -1:], right_rates[..., :-1])
+        )
     bias = (
         2 * factor[..., 0] * se3.bracket(left_rates[..., -1], right_rates[..., -1])
         if compute_bias
