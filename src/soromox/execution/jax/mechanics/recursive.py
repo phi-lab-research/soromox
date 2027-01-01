@@ -1,6 +1,7 @@
 """Assemble and eliminate local inertia and effort blocks in tree order."""
 
 from collections.abc import Callable
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -187,7 +188,8 @@ def eval_recursive_dynamics(
             masses = mass[sites].reshape(count, sites_per_block)
             shape = (count, sites_per_block, 3, angular.shape[-1])
 
-            blocks = jax.vmap(project_spatial_inertia)(
+            project = partial(project_spatial_inertia, independent=boundary_width == 0)
+            blocks = jax.vmap(project)(
                 angular.reshape(shape), linear.reshape(shape), tensors, masses
             )
         else:

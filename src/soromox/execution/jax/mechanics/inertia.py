@@ -2,6 +2,7 @@
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -61,7 +62,12 @@ def project_planar_wrench(
 
 
 def project_spatial_inertia(
-    angular: Array, linear: Array, inertia: Array, mass: Array
+    angular: Array,
+    linear: Array,
+    inertia: Array,
+    mass: Array,
+    *,
+    independent: bool = False,
 ) -> Array:
     """Project angular and translational inertia with separate reductions.
 
@@ -70,22 +76,42 @@ def project_spatial_inertia(
         linear: Center velocity maps with the same shape.
         inertia: Center inertia tensor per site in world axes.
         mass: Mass of each site.
+        independent: A recursive block with no incoming motion columns.
 
     Returns:
         Kinetic form without concatenating the two motion maps.
     """
-    if angular.dtype != jnp.float64:
-        # Preserve the original reduction order for weak motion components.
+
+    def contract_sites() -> Array:
+        """Project inertia in the original order.
+
+        Returns:
+            Angular and translational contributions summed over sites.
+        """
         return jnp.einsum("sin,sij,sjm->nm", angular, inertia, angular) + jnp.einsum(
             "s,sin,sim->nm", mass, linear, linear
         )
-    # Apply the site inertia before reducing over sites and axes. Keeping
-    # both maps separate avoids a transposed six-component temporary.
-    angular_momentum = inertia @ angular
-    linear_momentum = mass[:, None, None] * linear
-    return jnp.einsum("sin,sim->nm", angular, angular_momentum) + jnp.einsum(
-        "sin,sim->nm", linear, linear_momentum
-    )
+
+    def project_momentum() -> Array:
+        """Apply site inertia before reducing over sites and axes.
+
+        Returns:
+            The kinetic form without a transposed six-component temporary.
+        """
+        angular_momentum = inertia @ angular
+        linear_momentum = mass[:, None, None] * linear
+        return jnp.einsum("sin,sim->nm", angular, angular_momentum) + jnp.einsum(
+            "sin,sim->nm", linear, linear_momentum
+        )
+
+    if angular.dtype != jnp.float64:
+        # Preserve the original reduction order for weak motion components.
+        return contract_sites()
+    if independent:
+        # GPU root blocks can avoid allocating a BLAS workspace when XLA
+        # chooses the contraction order. The CPU benefits from explicit order.
+        return jax.lax.platform_dependent(cpu=project_momentum, default=contract_sites)
+    return project_momentum()
 
 
 def project_spatial_wrench(
