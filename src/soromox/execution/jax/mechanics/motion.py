@@ -33,7 +33,7 @@ def eval_motion(
     retained_columns: Array | None = None,
     block_schedule: BlockSchedule | None = None,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
-    """Evaluate center motion and compressed spatial columns together.
+    """Evaluate center motion and compressed motion columns together.
 
     Args:
         motion_traversal: Tree motion and mass targets.
@@ -157,8 +157,10 @@ def eval_mass_motion(
         retained_columns: Full center columns from a compatible physical solve.
 
     Returns:
-        Center transforms, full point Jacobians, optional bias acceleration
-        and the validity of the local increments.
+        Planar centers (sites, 2) or spatial transforms (sites, 4, 4), point
+        Jacobians (sites, components, dofs), optional bias accelerations
+        (sites, components) and increment validity. Planar motion uses three
+        components and spatial motion uses six.
     """
     schedule = elimination_schedule(motion_traversal)
     local = schedule.local_columns

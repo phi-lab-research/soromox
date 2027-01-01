@@ -49,7 +49,7 @@ from .cuda.workspace import (
     use_cuda_projection,
 )
 from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
-from .motion import Motion, MotionWorkspace, PlanarMotion, StrainIncrement
+from .motion import MotionWorkspace, PlanarMotion, SpatialMotion, StrainIncrement
 from .recursive import (
     PlanarRecursiveFactors,
     SpatialRecursiveFactors,
@@ -1132,7 +1132,7 @@ def allocate_motion_workspace(
             shape, dtype=PlanarMotion, device=device
         )
     else:
-        motion_workspace.poses = wp.empty(shape, dtype=Motion, device=device)
+        motion_workspace.poses = wp.empty(shape, dtype=SpatialMotion, device=device)
     if is_planar:
         motion_workspace.planar_columns = wp.empty(
             columns, dtype=wp.vec3d, device=device

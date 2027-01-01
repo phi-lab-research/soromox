@@ -12,7 +12,7 @@ class DenseInertia(NamedTuple):
     matrix: Array
     """Generalized inertia including armature."""
     columns: Array
-    """World angular and linear motion columns per mass center."""
+    """Center motion maps (sites, 3, dofs) in the plane or (sites, 6, dofs) in space."""
 
 
 class RecursiveInertia(NamedTuple):
@@ -21,7 +21,7 @@ class RecursiveInertia(NamedTuple):
     blocks: Array
     """One physical inertia block per branch, including armature."""
     columns: Array
-    """Compressed angular and linear motion columns at each node origin."""
+    """Node motion maps with three planar or six spatial rows and local columns."""
 
 
 def project_planar_inertia(

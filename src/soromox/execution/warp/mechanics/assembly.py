@@ -6,14 +6,13 @@ import warp as wp
 from ...mechanics import layout, traversal
 from ..math.lie_algebra import se3
 from ..math.spatial import Vec6d, angular_part, linear_part
-from . import planar
 from .mechanical_properties import (
     DynamicsWorkspace,
     MassProperties,
     SectionProperties,
     eval_section_properties,
 )
-from .motion import MotionWorkspace, load_column, load_motion, point_column
+from .motion import MotionWorkspace, load_column, load_motion, point_column, rotate
 from .strain_basis import strain_basis_column
 
 
@@ -443,13 +442,13 @@ def planar_point_dynamics(
         Center position and moment about the center followed by xy force.
     """
     motion = motion_workspace.planar_poses[world, node]
-    center = motion.position + planar.rotate(
+    center = motion.position + rotate(
         motion.rotation, wp.vec2d(body.com[0], body.com[1])
     )
     wrench = wp.vec3d()
     if compute_coriolis:
-        velocity = planar.shift(motion.velocity, center)
-        bias = planar.shift(motion.bias_acceleration, center)
+        velocity = point_column(motion.velocity, center)
+        bias = point_column(motion.bias_acceleration, center)
         wrench = wp.vec3d(
             body.inertia_com[2, 2] * bias[0],
             body.mass * (bias[1] - velocity[0] * velocity[2]),
@@ -543,7 +542,7 @@ def accumulate_point_inertia(
             u = i
             if indices[1] >= 0:
                 u = motion_workspace.active_velocity_dofs[indices[1] + i]
-            left = planar.shift(motion_workspace.planar_columns[world, node, u], center)
+            left = point_column(motion_workspace.planar_columns[world, node, u], center)
             if compute_gravity:
                 dynamics_workspace.terms[world, offset + num_dofs + u] -= body.mass * (
                     left[1] * gravity[0] + left[2] * gravity[1]
@@ -555,7 +554,7 @@ def accumulate_point_inertia(
                     v = j
                     if indices[1] >= 0:
                         v = motion_workspace.active_velocity_dofs[indices[1] + j]
-                    right = planar.shift(
+                    right = point_column(
                         motion_workspace.planar_columns[world, node, v], center
                     )
                     entry = (

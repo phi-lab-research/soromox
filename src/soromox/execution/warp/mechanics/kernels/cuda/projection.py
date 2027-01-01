@@ -5,7 +5,6 @@ import warp as wp
 
 from .....mechanics import layout, traversal
 from ....math.spatial import Vec6d, angular_part, linear_part
-from ... import planar
 from ...assembly import (
     DynamicsWorkspace,
     MassProperties,
@@ -156,7 +155,7 @@ def project_site(
         if not dynamics_workspace.force_only and not reuse:
             sites.planar_inertia[site, world] = body.inertia_com[2, 2]
         for dof in range(num_dofs):
-            velocity = planar.shift(
+            velocity = point_column(
                 motion_workspace.planar_columns[world, node, dof], center
             )
             if not dynamics_workspace.force_only and not reuse:

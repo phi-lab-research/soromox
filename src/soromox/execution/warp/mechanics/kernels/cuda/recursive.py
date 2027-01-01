@@ -9,7 +9,6 @@ import warp as wp
 from .....mechanics import layout, traversal
 from .....status import StatusCode
 from ....scheduling.cuda.ranges import locate_work
-from ... import planar
 from ...assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
@@ -17,7 +16,13 @@ from ...assembly import (
 )
 from ...kinematics import active_columns
 from ...mechanical_properties import update_cached_params
-from ...motion import Motion, MotionWorkspace, block_columns, load_motion, transport
+from ...motion import (
+    MotionWorkspace,
+    SpatialMotion,
+    block_columns,
+    load_motion,
+    transport,
+)
 from ...recursive import (
     PlanarBlockSiteContributions,
     PlanarRecursiveFactors,
@@ -160,7 +165,7 @@ def _sync_motion_columns(width: int) -> None:
 @wp.func
 def _transport_column(
     motion: MotionWorkspace,
-    base: Motion,
+    base: SpatialMotion,
     world: int,
     parent: int,
     columns: wp.array3d[Any],
@@ -182,7 +187,7 @@ def _transport_column(
         Column about the world origin.
     """
     if wp.static(len(columns.dtype) == 3):
-        return planar.transport(
+        return transport(
             motion.planar_poses[world, parent], columns[world, node, index]
         )
     else:
@@ -229,7 +234,7 @@ def compose_branches_cuda(
         if node == 0:
             continue
         parent = int(motion_workspace.steps[node, traversal.PARENT])
-        base = Motion()
+        base = SpatialMotion()
         if motion_workspace.planar_poses.shape[0] == 0:
             base = load_motion(motion_workspace, world, parent)
         if lane == 0:

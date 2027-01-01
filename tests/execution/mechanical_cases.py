@@ -1013,8 +1013,81 @@ def check_planar_dynamics(prepare: Prepare, host: ToHost, *, rolling: bool) -> N
         np.testing.assert_allclose(projected, spatial, atol=1.0e-12)
 
     if not rolling:
+        _check_planar_fork(prepare, host)
         for payload in (False, True):
             _check_planar_chain(prepare, host, payload=payload)
+
+
+def _planar_fork(plane: str | None) -> sm.Model:
+    """Build an eccentric fork with a rigid spacer and an interior attachment.
+
+    Args:
+        plane: Use compact xy mechanics or its spatial embedding with None.
+
+    Returns:
+        Model with identical active strains in both representations.
+    """
+    root, spacer, second, third = [
+        sm.LinkSpec(
+            n,
+            length=0.2,
+            density=1000.0,
+            material=sm.IsotropicMaterial(1.0e5, 0.3),
+            cross_section=sm.CrossSection.circular(radius=0.02),
+            strain_plane=plane,
+        )
+        for n in ("root", "spacer", "second", "third")
+    ]
+    plate = sm.InertiaSpec(
+        "plate",
+        root.frame(fraction=0.6),
+        mass=0.035,
+        com=(0.01, 0.02, 0.03),
+        inertia_com=sm.diagonal_inertia(1e-5, 2e-5, 2e-5),
+    )
+    mount = sm.JointSpec.fixed(
+        parent_xform=sm.Transform(xyz=(0.03, 0.01, 0), rpy=(0, 0, 0.5))
+    )
+    spec = (
+        sm.ModelSpec(root, gravity=(2, -9.81, -0.7))
+        .with_inertias(plate)
+        .attach(spacer, parent=root.tip, joint=mount)
+        .attach(second, parent=spacer.tip)
+        .attach(third, parent=root.frame(fraction=0.52))
+    )
+    return spec.build(
+        spatial_discretization={
+            root: sm.GVS.legendre(
+                order=1, strain_components=("kappa_z", "sigma_x", "sigma_y")
+            ),
+            spacer: sm.GVS.rigid(),
+            second: sm.GVS.legendre(order=2, strain_components=("kappa_z",)),
+            third: sm.GVS.legendre(order=0, strain_components=("kappa_z", "sigma_y")),
+        }
+    )
+
+
+def _check_planar_fork(prepare: Prepare, host: ToHost) -> None:
+    """Check motion transport through a rotated mount and two branches.
+
+    Args:
+        prepare: Bind one world with the selected solver.
+        host: Copy accelerations to the host.
+    """
+    results = []
+    for plane in ("xy", None):
+        model = _planar_fork(plane)
+        run = prepare(model)
+        params = run.parameters()
+        shape = (1, model.num_generalized_velocities)
+        rng = np.random.default_rng(123)
+        state = run.state(
+            params,
+            q=run.import_arrays(0.01 * rng.normal(size=shape)),
+            v=run.import_arrays(rng.normal(size=shape)),
+        )
+        results.append(host(run.forward_dynamics(params, state)))
+    np.testing.assert_allclose(*results, atol=1e-8, rtol=1e-9)
 
 
 def _check_planar_chain(prepare: Prepare, host: ToHost, *, payload: bool) -> None:
