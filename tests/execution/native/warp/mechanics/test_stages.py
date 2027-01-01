@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import warp as wp
 
-from soromox import ModelRuntime
+from soromox import ModelRuntime, SemiImplicitEuler
 from soromox import model as sm
 from soromox.execution import NumericalError
 from soromox.execution.mechanics import layout
@@ -793,5 +793,73 @@ def test_independent_panels(device: str, inertia_only: bool) -> None:
             np.testing.assert_allclose(
                 np.einsum("wij,wj->wi", matrix, solved[valid, rows]),
                 loads[valid, rows],
+                atol=1e-11,
+            )
+
+
+@pytest.mark.parametrize("deeper_plane", ["xy", None])
+def test_asymmetric_tree_depths(device: str, deeper_plane: str | None) -> None:
+    """Compare unequal branches with independent solves across a warp boundary.
+
+    Args:
+        device: Warp device for mixed projection.
+        deeper_plane: Strain plane of the deeper tree, or None for spatial motion.
+    """
+    if device == "cpu":
+        pytest.skip("Mixed projection requires CUDA")
+    root, left, right, tip = (
+        sm.LinkSpec(
+            name,
+            length=0.15,
+            density=1000.0,
+            cross_section=sm.CrossSection.circular(radius=0.01),
+            material=sm.IsotropicMaterial(2e6, 0.45),
+            strain_plane=deeper_plane,
+        )
+        for name in ("root", "left", "right", "tip")
+    )
+    tree = (
+        sm.ModelSpec(root)
+        .attach(left, parent=root.tip)
+        .attach(right, parent=root.tip)
+        .attach(tip, parent=left.tip)
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=1, strain_components=("kappa_z",)
+            )
+        )
+    )
+    rod = bending_rod(rolling=False, plane="xy" if deeper_plane is None else None)
+    options = {
+        "backend": "warp",
+        "device": device,
+        "dtype": "float64",
+        "forward_dynamics_solver": "recursive",
+    }
+    run = ModelRuntime.from_models([rod, tree] + [rod] * 32, **options)
+    params = run.parameters()
+    state = run.state(params)
+    rng = np.random.default_rng(436)
+    for model in run.groups:
+        state[model].assign(
+            **{
+                field: run.import_arrays(rng.normal(0, 0.01, state[model].q.shape))
+                for field in ("q", "v")
+            }
+        )
+    method = SemiImplicitEuler()
+    result = run.integrator(method, dt=1e-5).rollout(params, state, duration=3e-5)
+    for model, rows in run.groups.items():
+        reference = model.prepare(num_worlds=len(rows), **options)
+        fields = reference.parameters()
+        initial = reference.state(fields, q=state[model].q, v=state[model].v)
+        expected = reference.integrator(method, dt=1e-5).rollout(
+            fields, initial, duration=3e-5
+        )
+        for field in ("q", "v"):
+            np.testing.assert_allclose(
+                getattr(result.state[model], field).numpy(),
+                getattr(expected.state, field).numpy(),
+                rtol=1e-9,
                 atol=1e-11,
             )

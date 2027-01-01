@@ -330,12 +330,25 @@ def bind_independent_blocks(
     )
 
 
-_MIXED_TREE_KERNELS = {
-    tree_batches.initialize_trees_cuda_kernel: tree_batches.initialize_mixed_trees_cuda_kernel,
-    tree_batches.compose_trees_cuda_kernel: tree_batches.compose_mixed_trees_cuda_kernel,
-    tree_batches.project_trees_cuda_kernel: tree_batches.project_mixed_trees_cuda_kernel,
-    tree_batches.project_tree_columns_cuda_kernel: tree_batches.project_mixed_tree_columns_cuda_kernel,
-}
+# Each stage consumes the preceding stage's complete output.
+_TREE_PROJECTION_STAGES = (
+    (
+        tree_batches.initialize_trees_cuda_kernel,
+        tree_batches.initialize_mixed_trees_cuda_kernel,
+    ),
+    (
+        tree_batches.compose_trees_cuda_kernel,
+        tree_batches.compose_mixed_trees_cuda_kernel,
+    ),
+    (
+        tree_batches.project_trees_cuda_kernel,
+        tree_batches.project_mixed_trees_cuda_kernel,
+    ),
+    (
+        tree_batches.project_tree_columns_cuda_kernel,
+        tree_batches.project_mixed_tree_columns_cuda_kernel,
+    ),
+)
 
 
 def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | None:
@@ -354,9 +367,10 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
     owners = []
     motion_groups = []
     finishes = []
-    # Insertion order within a depth is spatial then planar. A missing
-    # counterpart (e.g. a shorter tree) keeps its native launch.
-    projection: dict[tuple[wp.Kernel, int], list[tuple[int, list]]] = {}
+    # Each projection stage may have work in only one boundary dimension.
+    projection: dict[wp.Kernel, dict[int, dict[int, tuple[int, list]]]] = {
+        kernel: {} for kernel, _ in _TREE_PROJECTION_STAGES
+    }
     for planar in (False, True):
         selected = [
             g
@@ -416,6 +430,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             starts: list[int] | list[tuple[int, int]] | None = None,
             *,
             descriptors: wp.array = table,
+            boundary_width: int = 3 if planar else 6,
             depth: int = 0,
         ) -> None:
             """Reserve only active ranges within one launch.
@@ -425,6 +440,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 sizes: Work per layout, zero for inactive groups.
                 starts: First branch and optional count per layout for tree passes.
                 descriptors: Bound workspaces for this boundary dimension.
+                boundary_width: Three planar or six spatial components.
                 depth: Composition level for matching unlike trees.
 
             Returns:
@@ -437,8 +453,8 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             inputs = [descriptors, ends]
             if starts is not None:
                 inputs.append(wp.array(starts, dtype=int, device=device))
-            if kernel in _MIXED_TREE_KERNELS:
-                projection.setdefault((kernel, depth), []).append((total, inputs))
+            if kernel in projection:
+                projection[kernel].setdefault(depth, {})[boundary_width] = total, inputs
             else:
                 launches.append((kernel, total, inputs))
 
@@ -513,15 +529,15 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             )
         )
     projection_launches = []
-    for kernel, mixed in _MIXED_TREE_KERNELS.items():
-        for (operation, _), stages_at_depth in projection.items():
-            if operation is not kernel:
-                continue
-            if len(stages_at_depth) == 1:
-                total, inputs = stages_at_depth[0]
+    for kernel, mixed in _TREE_PROJECTION_STAGES:
+        for depth in sorted(projection[kernel]):
+            boundaries = projection[kernel][depth]
+            if len(boundaries) == 1:
+                total, inputs = next(iter(boundaries.values()))
                 projection_launches.append((kernel, total, inputs))
             else:
-                (count, spatial), (size, planar_inputs) = stages_at_depth
+                count, spatial = boundaries[6]
+                size, planar_inputs = boundaries[3]
                 start = aligned_thread_count(count, 1)
                 projection_launches.append(
                     (mixed, start + size, [count, start, *spatial, *planar_inputs])

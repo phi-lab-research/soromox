@@ -80,7 +80,11 @@ class MotionGroups:
 
     @cached_property
     def in_traversal_order(self) -> bool:
-        """Return whether the batches already follow traversal order."""
+        """Check whether grouped motion results need reordering.
+
+        Returns:
+            True when the batches already follow traversal order.
+        """
         return np.array_equal(self.order, np.arange(self.order.size))
 
     @classmethod
@@ -147,7 +151,11 @@ class Traversal:
 
     @cached_property
     def increments_in_world_frame(self) -> bool:
-        """Return whether every increment starts directly at the fixed world origin."""
+        """Check whether motion increments need composition with a parent pose.
+
+        Returns:
+            True when every increment starts directly at the fixed world origin.
+        """
         return bool(
             not self.metric_grid_start
             and self.steps[0, KIND] == FIXED
