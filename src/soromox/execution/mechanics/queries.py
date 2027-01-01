@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
     from ..integration.fixed import FixedStepIntegrator
     from ..runtime import ModelRuntime
     from ..warp.mechanics.workspace import Workspace
+    from ..warp.scheduling.binding import BoundOperation
 
 TERM_NAMES = tuple(field.name for field in dataclass_fields(DynamicsTerms))
 KINEMATICS = ("forward_kinematics", "jacobian", "strain")
@@ -343,8 +345,41 @@ class _JacobianQuery(_MechanicalQuery):
         return (value, diagnostics) if errors == "return" else value
 
 
+@dataclass(frozen=True)
 class _TermsQuery(_MechanicalQuery):
     """Evaluate a matrix, force, energy or the four terms of the dynamics equation."""
+
+    replay: Callable | None = None
+    """Try a previously validated binding before walking the operands."""
+
+    def bind(
+        self,
+        params: Parameters,
+        state: State,
+        *,
+        out: Any,
+        status: Status,
+        errors: ErrorPolicy = "return",
+        workspace: Workspace | None = None,
+    ) -> BoundOperation:
+        """Prepare a Warp query for repeated launches or CUDA graph capture.
+
+        Args:
+            params: Parameters on this runtime.
+            state: Current configuration and velocity storage.
+            out: Independent destination arrays.
+            status: Device diagnostics. Clear explicitly between independent runs.
+            errors: Bound operations require device diagnostics ("return").
+            workspace: Optional query scratch.
+
+        Returns:
+            A fixed operation. Edit values in place and rebind after replacing storage.
+        """
+        if self.runtime.backend != "warp":
+            raise UnsupportedQueryError("Mechanical command binding requires Warp")
+        if errors != "return" or out is None or status is None:
+            raise ValueError("Supply out, status and errors='return' for binding")
+        return self.runtime._ops.bind_terms(self, params, state, out, status, workspace)
 
     def __call__(
         self,
@@ -371,6 +406,15 @@ class _TermsQuery(_MechanicalQuery):
             optionally paired with diagnostics.
         """
 
+        if (
+            self.replay is not None
+            and errors in ("raise", "return")
+            and self.replay(params, state, workspace, out, status)
+        ):
+            if errors == "return":
+                return out, status
+            status.raise_if_failed()
+            return out
         return self._execute(
             params, state, errors=errors, workspace=workspace, out=out, status=status
         )
@@ -499,13 +543,20 @@ class _ForwardDynamicsQuery(_MechanicalQuery):
         return external_force
 
 
-def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
+def bind(
+    runtime: ModelRuntime,
+    name: str,
+    evaluate: Callable,
+    *,
+    replay: Callable | None = None,
+) -> Query:
     """Bind the public signature for a validated mechanical operation.
 
     Args:
         runtime: Owner of the query.
         name: Supported operation name.
         evaluate: Native evaluator consuming normalized inputs.
+        replay: Optional backend check for a reusable terms query.
 
     Returns:
         A callable with only the primary operands of the selected family.
@@ -518,7 +569,7 @@ def bind(runtime: ModelRuntime, name: str, evaluate: Callable) -> Query:
     if name == "jacobian":
         return _JacobianQuery(runtime, name, evaluate)
     if name in TERM_QUERIES or name == "static_residual":
-        return _TermsQuery(runtime, name, evaluate)
+        return _TermsQuery(runtime, name, evaluate, replay)
     if name in EFFORT_QUERIES:
         return _GeneralizedEffortQuery(runtime, name, evaluate)
     if name == "forward_dynamics":

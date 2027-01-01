@@ -233,3 +233,42 @@ def test_capture_releases_replaced_inputs(device: str) -> None:
     del capture
     gc.collect()
     assert original() is None
+
+
+def test_bound_mixed_terms(device: str) -> None:
+    """Check unequal groups, in-place changes and replacement of a single output.
+
+    Args:
+        device: Warp device for command and graph replay.
+    """
+    arm = compliant_arm().build()
+    rod = (
+        filtered_flexor()
+        .with_actuators()
+        .build(spatial_discretization=sm.GVS.legendre(order=1))
+    )
+    runtime = ModelRuntime.from_models(
+        [arm, rod, arm, arm], backend="warp", device=device
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    query = runtime.query("dynamics_terms")
+    out = api.allocate_output(runtime, "dynamics_terms")
+    status = runtime.status()
+    binding = query.bind(params, state, out=out, status=status)
+    binding.warmup()
+    replay = binding.capture() if device != "cpu" else binding
+    state[rod].q.fill_(0.04)
+    expected = query(params, state)
+    status.code.fill_(1)
+    assert replay.launch() is out
+    np.testing.assert_array_equal(status.code.numpy(), [1] * 4)
+    for model in (arm, rod):
+        for name in TERM_NAMES:
+            np.testing.assert_array_equal(
+                getattr(out[model], name).numpy(),
+                getattr(expected[model], name).numpy(),
+            )
+    out[arm] = expected[arm]
+    with pytest.raises(RuntimeError, match="storage changed"):
+        replay.launch()

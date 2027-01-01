@@ -31,7 +31,7 @@ from .operands import (
     validate,
 )
 from .scheduling.binding import bind as bind_step
-from .scheduling.binding import bind_product
+from .scheduling.binding import bind_product, bind_terms
 from .scheduling.cuda.capture import capture_cuda_steps
 from .status import merge_status
 
@@ -46,6 +46,7 @@ __all__ = [
     "create_derivative_cache",
     "bind_step",
     "bind_product",
+    "bind_terms",
     "capture_cuda_steps",
     "products",
     "apply_configuration_operation",

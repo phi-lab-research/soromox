@@ -8,6 +8,7 @@ import warp as wp
 
 from ...arrays import Parameters
 from . import commands, run_sequence
+from .cuda.streams import current_stream
 
 # A capture may outlive the thread's last binding. In particular, field
 # descriptors contain raw pointers that Warp cannot trace back to Parameters.
@@ -35,7 +36,7 @@ def retain_for_capture(device: wp.Device, *owners: Any) -> None:
 
 
 def can_reuse_commands(device: wp.Device, *, out: Any, status: Any) -> bool:
-    """Check whether a standalone query can reuse CPU launch commands.
+    """Check whether a standalone query can reuse native launch commands.
 
     Args:
         device: Device selected for this query.
@@ -43,12 +44,11 @@ def can_reuse_commands(device: wp.Device, *, out: Any, status: Any) -> bool:
         status: Caller-supplied diagnostic storage, if any.
 
     Returns:
-        True for stable CPU destinations outside tape and step recording.
+        True for stable native destinations outside tape and step recording.
         A tape needs ordinary launches, and a step collects its own commands.
     """
     return (
-        device.is_cpu
-        and out is not None
+        out is not None
         and status is not None
         and device.runtime.tape is None
         and not commands.is_preparing()
@@ -56,7 +56,7 @@ def can_reuse_commands(device: wp.Device, *, out: Any, status: Any) -> bool:
 
 
 class QueryCommands:
-    """Keep one CPU query binding per calling thread.
+    """Keep one query binding per calling thread.
 
     Attributes:
         workspace: Scratch storage referenced by the recorded kernels.
@@ -81,6 +81,7 @@ class QueryCommands:
         Returns:
             None. Stores the recorded calls for replay.
         """
+        self.stream = current_stream(params.runtime.device)
         self.workspace = workspace
         self.params = params
         self._signature = signature
@@ -120,9 +121,11 @@ def bind_query(
     Returns:
         A binding with fixed descriptors, safe to share with a captured graph.
     """
+    buffers = (*params._leaves.values(), *buffers)
     signature = commands.buffer_signature(buffers)
     if (
         previous is not None
+        and previous.stream == current_stream(params.runtime.device)
         and previous.workspace is workspace
         and previous.params is params
         and previous._signature == signature
