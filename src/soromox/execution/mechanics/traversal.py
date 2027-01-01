@@ -207,6 +207,100 @@ class Traversal:
         return ranges
 
 
+def active_velocity_dofs_by_node(
+    motion: Traversal,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find the velocity columns that can move each mass site.
+
+    Args:
+        motion: Parent ordered increments with local velocity ranges.
+
+    Returns:
+        Count and lookup offset for each node, plus packed indices for paths
+        with gaps. A negative offset identifies the contiguous prefix, so
+        serial mechanisms need no column index storage.
+    """
+    ranges = np.zeros((len(motion.steps), 2), dtype=np.int32)
+    ranges[:, 1] = -1
+    indices: list[int] = []
+    paths: dict[tuple[int, ...], int] = {}
+    for node, (start, stop) in enumerate(motion.velocity_ranges()):
+        if not node:
+            continue
+        parent = int(motion.steps[node, PARENT])
+        count, offset = ranges[parent]
+        if start == stop:
+            ranges[node] = count, offset
+        elif offset < 0 and start <= count:
+            ranges[node, 0] = max(stop, count)
+        else:
+            inherited = range(count) if offset < 0 else indices[offset : offset + count]
+            path = tuple(sorted(set(inherited).union(range(start, stop))))
+            if path not in paths:
+                paths[path] = len(indices)
+                indices.extend(path)
+            ranges[node] = len(path), paths[path]
+    return ranges, np.asarray(indices, dtype=np.int32)
+
+
+def inertia_site_ranges(
+    motion: Traversal, num_dofs: int, tile_width: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find the common descendant sites for each lower triangular tile.
+
+    Args:
+        motion: Motion nodes with one target per active mass.
+        num_dofs: Generalized velocity count.
+        tile_width: Number of velocity coordinates along each tile axis.
+
+    Returns:
+        First site, count and optional lookup offset per tile row when all
+        active columns are prefixes, otherwise per lower triangular tile,
+        followed by packed site IDs for noncontiguous sets. A negative offset
+        selects a contiguous interval. Identical sets share one lookup.
+    """
+    ranges, indices = active_velocity_dofs_by_node(motion)
+    side = (num_dofs + tile_width - 1) // tile_width
+    masks = [0] * side
+    targets = ranges[motion.targets]
+    nested = np.all(targets[:, 1] < 0)
+    if nested:
+        # A site contributing to row r also contributes to all earlier columns.
+        # Record its last active row, then accumulate the suffix unions once.
+        for site, count in enumerate(targets[:, 0].tolist()):
+            if count:
+                masks[(count - 1) // tile_width] |= 1 << site
+        for row in range(side - 2, -1, -1):
+            masks[row] |= masks[row + 1]
+    else:
+        for site, (count, offset) in enumerate(targets):
+            active = range(count) if offset < 0 else indices[offset : offset + count]
+            for tile in {int(index) // tile_width for index in active}:
+                masks[tile] |= 1 << site
+    shared: dict[int, tuple[int, int, int]] = {0: (0, 0, -1)}
+    packed: list[int] = []
+    bounds = []
+    for row, mask in enumerate(masks):
+        for other in (mask,) if nested else masks[: row + 1]:
+            common = mask & other
+            if common not in shared:
+                first = (common & -common).bit_length() - 1
+                count = common.bit_count()
+                offset = -1
+                if common.bit_length() != first + count:
+                    offset = len(packed)
+                    packed.extend(
+                        i
+                        for i in range(first, common.bit_length())
+                        if common & (1 << i)
+                    )
+                shared[common] = (first, count, offset)
+            bounds.append(shared[common])
+    return np.asarray(bounds, dtype=np.int32).reshape(-1, 3), np.asarray(
+        packed, dtype=np.int32
+    )
+
+
 @dataclass
 class _BackboneIntegrationPath:
     """Track the common path from one link base through its resolved grid.

@@ -26,6 +26,7 @@ from .inertia import (
     project_planar_inertia,
     project_planar_wrench,
     project_spatial_inertia,
+    project_spatial_wrench,
 )
 from .mechanical_properties import mechanical_properties
 from .motion import attachment_motion_maps, eval_motion, planar_attachment_map
@@ -264,11 +265,20 @@ def eval_recursive_dynamics(
                 small_matrix_product(tensor, angular_bias_acceleration[..., None])
             )[..., 0] + jnp.cross(omega, spin)
             force = mass[:, None] * (linear_bias_acceleration - packed_params[:3])
-            projected_loads = (
-                small_matrix_product(angular.mT, moment[sites, :, None])
-                + small_matrix_product(linear.mT, force[sites, :, None])
-            )[..., 0]
-            loads -= _group_sum(projected_loads, owners, count)
+            if uniform_site_counts and q.dtype == jnp.float64:
+                shape = (count, int(site_counts[0]), 3, angular.shape[-1])
+                loads -= jax.vmap(project_spatial_wrench)(
+                    angular.reshape(shape),
+                    linear.reshape(shape),
+                    moment[sites].reshape(shape[:-1]),
+                    force[sites].reshape(shape[:-1]),
+                )
+            else:
+                projected_loads = (
+                    small_matrix_product(angular.mT, moment[sites, :, None])
+                    + small_matrix_product(linear.mT, force[sites, :, None])
+                )[..., 0]
+                loads -= _group_sum(projected_loads, owners, count)
         loads -= pack_local_loads(passive_force)
 
     if assemble_composite_inertia:

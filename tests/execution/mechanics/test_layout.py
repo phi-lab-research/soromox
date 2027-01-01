@@ -1,5 +1,6 @@
 """Check mechanical field offsets and query dimensions without a backend."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -397,3 +398,51 @@ def test_gauss_frame_prefixes() -> None:
     assert len(path.steps) == 6
     assert path.steps[5, traversal.PARENT] == 1
     assert path.reference_abscissas[0, 5] == 0.3
+
+
+def test_inertia_site_ranges() -> None:
+    """Compare each tile with independent walks from mass sites to the root."""
+    for model in (
+        mixed_rod_tree(),
+        serial_model(),
+        bending_rod(rolling=False, order=2),
+    ):
+        motion = layout.build_dynamics_layout(model, 1).mass_traversal
+        # Interleave sites to exercise indexed ranges even on serial chains.
+        motion = replace(
+            motion, targets=np.random.default_rng(42).permutation(motion.targets)
+        )
+        count = model.num_generalized_velocities
+        paths = []
+        dofs = motion.velocity_ranges()
+        for node in motion.targets:
+            active = set()
+            while node:
+                active.update(range(*dofs[node]))
+                node = int(motion.steps[node, traversal.PARENT])
+            paths.append(active)
+        for width in (1, 2, 3):
+            ranges, indices = traversal.inertia_site_ranges(motion, count, width)
+            tiles = [
+                set(range(start, min(count, start + width)))
+                for start in range(0, count, width)
+            ]
+            nested = all(path == set(range(len(path))) for path in paths)
+            side = len(tiles)
+            assert len(ranges) == (side if nested else side * (side + 1) // 2)
+            for row, left in enumerate(tiles):
+                for column, right in enumerate(tiles[: row + 1]):
+                    first, size, offset = ranges[
+                        row if nested else row * (row + 1) // 2 + column
+                    ]
+                    expected = [
+                        site
+                        for site, path in enumerate(paths)
+                        if path & left and path & right
+                    ]
+                    actual = (
+                        range(first, first + size)
+                        if offset < 0
+                        else indices[offset : offset + size]
+                    )
+                    assert list(actual) == expected

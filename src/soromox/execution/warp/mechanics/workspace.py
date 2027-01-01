@@ -558,42 +558,6 @@ def _closure_frames(
     return result
 
 
-def _find_active_velocity_dofs_by_node(
-    motion: traversal.Traversal,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Find the velocity columns that can move each mass site.
-
-    Args:
-        motion: Parent ordered increments with local velocity ranges.
-
-    Returns:
-        Count and lookup offset for each node, plus packed indices for paths
-        with gaps. A negative offset identifies the contiguous prefix, so
-        serial mechanisms need no column index storage.
-    """
-    ranges = np.zeros((len(motion.steps), 2), dtype=np.int32)
-    ranges[:, 1] = -1
-    indices: list[int] = []
-    paths: dict[tuple[int, ...], int] = {}
-    for node, (start, stop) in enumerate(motion.velocity_ranges()):
-        if not node:
-            continue
-        parent = int(motion.steps[node, traversal.PARENT])
-        count, offset = ranges[parent]
-        if start == stop:
-            ranges[node] = count, offset
-        elif offset < 0 and start <= count:
-            ranges[node, 0] = max(stop, count)
-        else:
-            inherited = range(count) if offset < 0 else indices[offset : offset + count]
-            path = tuple(sorted(set(inherited).union(range(start, stop))))
-            if path not in paths:
-                paths[path] = len(indices)
-                indices.extend(path)
-            ranges[node] = len(path), paths[path]
-    return ranges, np.asarray(indices, dtype=np.int32)
-
-
 def _allocate_site_cache(
     num_entries: int, num_worlds: int, dtype: Any, device: Any, *, zero: bool = False
 ) -> wp.array:
@@ -781,11 +745,17 @@ def _allocate_workspace(
                 and isinstance(description, offsets.DynamicsLayout)
                 and use_cuda_projection(num_dofs, motion_traversal)
             ):
+                cache = runtime._workspaces
+                stream = current_stream(device)
+                if getattr(cache, "site_stream", None) != stream:
+                    cache.site_tables = {}
+                    cache.site_stream = stream
                 cuda_dense_stages = allocate_cuda_dense_stages(
                     num_worlds,
                     num_dofs,
                     description.mass_traversal,
                     device,
+                    cache.site_tables,
                     name,
                     use_planar_storage=use_planar_storage,
                 )
@@ -878,7 +848,7 @@ def _allocate_workspace(
             and cuda_dense_stages is None
         ):
             active_dof_ranges, active_velocity_dofs = (
-                _find_active_velocity_dofs_by_node(motion_traversal)
+                traversal.active_velocity_dofs_by_node(motion_traversal)
             )
             motion_workspace.active_dof_ranges = wp.array(
                 active_dof_ranges, dtype=wp.vec2i, device=device

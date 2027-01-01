@@ -70,6 +70,7 @@ def allocate_cuda_dense_stages(
     num_dofs: int,
     motion_traversal: traversal.Traversal,
     device: Any,
+    site_tables: dict[tuple, tuple[wp.array, wp.array]],
     name: str = "forward_dynamics",
     use_planar_storage: bool = False,
 ) -> CudaDenseStages:
@@ -80,6 +81,7 @@ def allocate_cuda_dense_stages(
         num_dofs: Generalized velocity width.
         motion_traversal: Motion traversal and mass samples.
         device: CUDA device of the runtime.
+        site_tables: Immutable index arrays shared on this runtime stream.
         name: Mechanical query selecting the required columns.
         use_planar_storage: Store angular z and linear xy components at each mass site.
 
@@ -91,6 +93,24 @@ def allocate_cuda_dense_stages(
     force_only = name in ("coriolis_force", "gravity_force")
     # Adjacent threads handle adjacent worlds at the same site and column.
     # Expose the same (site, world, column) indexing to every consumer.
+    if not force_only:
+        # Closure queries can add motion nodes. Share only when the ancestry,
+        # velocity slices and ordered mass targets all match.
+        key = (
+            num_dofs,
+            motion_traversal.steps[:, traversal.PARENT].tobytes(),
+            motion_traversal.velocity_ranges().tobytes(),
+            motion_traversal.targets.tobytes(),
+        )
+        if key not in site_tables:
+            ranges, indices = traversal.inertia_site_ranges(
+                motion_traversal, num_dofs, tile_width=2
+            )
+            site_tables[key] = (
+                wp.array(ranges, dtype=wp.vec3i, device=device),
+                wp.array(indices, dtype=int, device=device),
+            )
+        sites.site_ranges, sites.site_indices = site_tables[key]
     if use_planar_storage and not force_only:
         sites.planar_columns = wp.empty(
             (num_sites, num_dofs, num_worlds), dtype=wp.vec3d, device=device

@@ -89,6 +89,8 @@ class CudaSiteContributions:
         planar_columns: Angular z and linear xy point velocities for planar sites.
         planar_inertia: Moment of inertia about each center around z.
         moments: Inertia times each angular column, omitted for force queries.
+        site_ranges: First site, count and lookup offset per tile row or lower triangle tile.
+        site_indices: Ordered common descendants for tiles with gaps.
         loads: Per-site effort contributions and mass in kilograms.
     """
 
@@ -96,6 +98,8 @@ class CudaSiteContributions:
     planar_columns: wp.array3d[wp.vec3d]
     planar_inertia: wp.array2d[wp.float64]
     moments: wp.array3d[wp.vec3d]
+    site_ranges: wp.array[wp.vec3i]
+    site_indices: wp.array[int]
     loads: wp.array3d[wp.float64]
 
 

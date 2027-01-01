@@ -77,3 +77,22 @@ def project_spatial_inertia(
     return jnp.einsum("sin,sij,sjm->nm", angular, inertia, angular) + jnp.einsum(
         "s,sin,sim->nm", mass, linear, linear
     )
+
+
+def project_spatial_wrench(
+    angular: Array, linear: Array, moment: Array, force: Array
+) -> Array:
+    """Sum center wrenches in generalized coordinates over a block.
+
+    Args:
+        angular: Angular maps by site, axis and coordinate.
+        linear: Center velocity maps with the same shape.
+        moment: Moment at each center.
+        force: Force applied at each center.
+
+    Returns:
+        Efforts on the boundary and local coordinates.
+    """
+    return jnp.einsum("sin,si->n", angular, moment) + jnp.einsum(
+        "sin,si->n", linear, force
+    )
