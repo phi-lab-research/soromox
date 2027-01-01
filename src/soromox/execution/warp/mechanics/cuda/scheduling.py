@@ -330,6 +330,14 @@ def bind_independent_blocks(
     )
 
 
+_MIXED_TREE_KERNELS = {
+    tree_batches.initialize_trees_cuda_kernel: tree_batches.initialize_mixed_trees_cuda_kernel,
+    tree_batches.compose_trees_cuda_kernel: tree_batches.compose_mixed_trees_cuda_kernel,
+    tree_batches.project_trees_cuda_kernel: tree_batches.project_mixed_trees_cuda_kernel,
+    tree_batches.project_tree_columns_cuda_kernel: tree_batches.project_mixed_tree_columns_cuda_kernel,
+}
+
+
 def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | None:
     """Batch tree work by boundary dimension and dependency depth.
 
@@ -346,6 +354,9 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
     owners = []
     motion_groups = []
     finishes = []
+    # Insertion order within a depth is spatial then planar. A missing
+    # counterpart (e.g. a shorter tree) keeps its native launch.
+    projection: dict[tuple[wp.Kernel, int], list[tuple[int, list]]] = {}
     for planar in (False, True):
         selected = [
             g
@@ -405,6 +416,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             starts: list[int] | list[tuple[int, int]] | None = None,
             *,
             descriptors: wp.array = table,
+            depth: int = 0,
         ) -> None:
             """Reserve only active ranges within one launch.
 
@@ -413,6 +425,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 sizes: Work per layout, zero for inactive groups.
                 starts: First branch and optional count per layout for tree passes.
                 descriptors: Bound workspaces for this boundary dimension.
+                depth: Composition level for matching unlike trees.
 
             Returns:
                 None. Adds a launch when at least one layout has work.
@@ -424,7 +437,10 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             inputs = [descriptors, ends]
             if starts is not None:
                 inputs.append(wp.array(starts, dtype=int, device=device))
-            launches.append((kernel, total, inputs))
+            if kernel in _MIXED_TREE_KERNELS:
+                projection.setdefault((kernel, depth), []).append((total, inputs))
+            else:
+                launches.append((kernel, total, inputs))
 
         append(tree_batches.initialize_trees_cuda_kernel, counts)
         for depth in range(max(len(stage.motion.levels) for stage in stages)):
@@ -439,6 +455,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                     for n, (_, size), row in zip(counts, levels, rows, strict=True)
                 ],
                 levels,
+                depth=depth,
             )
         append(
             tree_batches.project_trees_cuda_kernel,
@@ -495,6 +512,21 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 ],
             )
         )
+    projection_launches = []
+    for kernel, mixed in _MIXED_TREE_KERNELS.items():
+        for (operation, _), stages_at_depth in projection.items():
+            if operation is not kernel:
+                continue
+            if len(stages_at_depth) == 1:
+                total, inputs = stages_at_depth[0]
+                projection_launches.append((kernel, total, inputs))
+            else:
+                (count, spatial), (size, planar_inputs) = stages_at_depth
+                start = aligned_thread_count(count, 1)
+                projection_launches.append(
+                    (mixed, start + size, [count, start, *spatial, *planar_inputs])
+                )
+    launches[:0] = projection_launches
     direct = [
         bind_independent_blocks(g)
         for g in groups

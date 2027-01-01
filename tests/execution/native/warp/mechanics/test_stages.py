@@ -637,7 +637,13 @@ def test_packed_bending_components(device: str, query: str) -> None:
     ):
         assert launches.count(name) == 1
     if query == "forward_dynamics":
-        assert launches.count("project_tree_columns_cuda_kernel") == 2
+        for name in (
+            "initialize_mixed_trees",
+            "compose_mixed_trees",
+            "project_mixed_trees",
+            "project_mixed_tree_columns",
+        ):
+            assert launches.count(f"{name}_cuda_kernel") == 1
     row = next(
         group for group in work._cuda_batch.owners if group.operands.shape[0] == 2
     )

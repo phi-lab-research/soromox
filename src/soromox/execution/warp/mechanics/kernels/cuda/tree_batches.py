@@ -96,18 +96,19 @@ SpatialTreeGroup = _tree_group(SpatialRecursiveFactors, SpatialBlockSiteContribu
 PlanarTreeGroup = _tree_group(PlanarRecursiveFactors, PlanarBlockSiteContributions)
 
 
-@wp.kernel(enable_backward=False, module="unique")
-def initialize_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
+@wp.func
+def _initialize_trees(thread: int, rows: wp.array[Any], ends: wp.array[int]) -> None:
     """Initialize root motion and physical properties across layouts.
 
     Args:
+        thread: Local thread within this boundary dimension.
         rows: Recursive descriptors for the same boundary dimension.
         ends: Inclusive final thread index per group.
 
     Returns:
         None. Write to the selected layout's buffers.
     """
-    index, local = locate_work(ends, wp.tid())
+    index, local = locate_work(ends, thread)
     row = rows[index]
     initialize_tree_cuda(
         local,
@@ -123,12 +124,56 @@ def initialize_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> No
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def compose_trees_cuda_kernel(
-    rows: wp.array[Any], ends: wp.array[int], starts: wp.array2d[int]
+def initialize_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
+    """Initialize root motion and physical properties across layouts.
+
+    Args:
+        rows: Recursive descriptors for the same boundary dimension.
+        ends: Inclusive final thread index per group.
+
+    Returns:
+        None. Write to the selected layout's buffers.
+    """
+    _initialize_trees(wp.tid(), rows, ends)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def initialize_mixed_trees_cuda_kernel(
+    spatial_count: int,
+    planar_start: int,
+    spatial_rows: wp.array[SpatialTreeGroup],
+    spatial_ends: wp.array[int],
+    planar_rows: wp.array[PlanarTreeGroup],
+    planar_ends: wp.array[int],
+) -> None:
+    """Initialize root motion and physical properties across layouts.
+
+    Args:
+        spatial_count: Active spatial threads.
+        planar_start: First warp aligned planar thread.
+        spatial_rows: Spatial tree buffers.
+        spatial_ends: Inclusive spatial layout bounds.
+        planar_rows: Planar tree buffers.
+        planar_ends: Inclusive planar layout bounds.
+
+    Returns:
+        None. Update the selected tree in its native representation.
+    """
+    thread = wp.tid()
+    if thread < spatial_count:
+        _initialize_trees(thread, spatial_rows, spatial_ends)
+    elif thread >= planar_start:
+        _initialize_trees(thread - planar_start, planar_rows, planar_ends)
+
+
+@wp.func
+def _compose_trees(
+    thread: int, rows: wp.array[Any], ends: wp.array[int], starts: wp.array2d[int]
 ) -> None:
     """Compose independent branches at one motion depth across layouts.
 
     Args:
+        thread: Local thread within this boundary dimension.
         rows: Recursive descriptors for the same boundary dimension.
         ends: Inclusive final thread index per group.
         starts: First branch and branch count per layout at this depth.
@@ -136,7 +181,7 @@ def compose_trees_cuda_kernel(
     Returns:
         None. Write to the selected layout's buffers.
     """
-    index, local = locate_work(ends, wp.tid())
+    index, local = locate_work(ends, thread)
     row = rows[index]
     count = row.operands.shape[0]
     width = row.motion_width
@@ -160,17 +205,68 @@ def compose_trees_cuda_kernel(
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def project_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
+def compose_trees_cuda_kernel(
+    rows: wp.array[Any], ends: wp.array[int], starts: wp.array2d[int]
+) -> None:
+    """Compose independent branches at one motion depth across layouts.
+
+    Args:
+        rows: Recursive descriptors for the same boundary dimension.
+        ends: Inclusive final thread index per group.
+        starts: First branch and branch count per layout at this depth.
+
+    Returns:
+        None. Write to the selected layout's buffers.
+    """
+    _compose_trees(wp.tid(), rows, ends, starts)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def compose_mixed_trees_cuda_kernel(
+    spatial_count: int,
+    planar_start: int,
+    spatial_rows: wp.array[SpatialTreeGroup],
+    spatial_ends: wp.array[int],
+    spatial_starts: wp.array2d[int],
+    planar_rows: wp.array[PlanarTreeGroup],
+    planar_ends: wp.array[int],
+    planar_starts: wp.array2d[int],
+) -> None:
+    """Compose independent branches at one motion depth across layouts.
+
+    Args:
+        spatial_count: Active spatial threads.
+        planar_start: First warp aligned planar thread.
+        spatial_rows: Spatial tree buffers.
+        spatial_ends: Inclusive spatial layout bounds.
+        spatial_starts: Spatial branch ranges at this depth.
+        planar_rows: Planar tree buffers.
+        planar_ends: Inclusive planar layout bounds.
+        planar_starts: Planar branch ranges at this depth.
+
+    Returns:
+        None. Update the selected tree in its native representation.
+    """
+    thread = wp.tid()
+    if thread < spatial_count:
+        _compose_trees(thread, spatial_rows, spatial_ends, spatial_starts)
+    elif thread >= planar_start:
+        _compose_trees(thread - planar_start, planar_rows, planar_ends, planar_starts)
+
+
+@wp.func
+def _project_trees(thread: int, rows: wp.array[Any], ends: wp.array[int]) -> None:
     """Project site masses and loads across layouts.
 
     Args:
+        thread: Local thread within this boundary dimension.
         rows: Recursive descriptors for the same boundary dimension.
         ends: Inclusive final thread index per group.
 
     Returns:
         None. Write to the selected layout's buffers.
     """
-    index, local = locate_work(ends, wp.tid())
+    index, local = locate_work(ends, thread)
     row = rows[index]
     count = row.operands.shape[0]
     row.motion.strain_basis.component_slots = row.component_slots
@@ -188,17 +284,63 @@ def project_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def project_tree_columns_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
+def project_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
+    """Project site masses and loads across layouts.
+
+    Args:
+        rows: Recursive descriptors for the same boundary dimension.
+        ends: Inclusive final thread index per group.
+
+    Returns:
+        None. Write to the selected layout's buffers.
+    """
+    _project_trees(wp.tid(), rows, ends)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def project_mixed_trees_cuda_kernel(
+    spatial_count: int,
+    planar_start: int,
+    spatial_rows: wp.array[SpatialTreeGroup],
+    spatial_ends: wp.array[int],
+    planar_rows: wp.array[PlanarTreeGroup],
+    planar_ends: wp.array[int],
+) -> None:
+    """Project site masses and loads across layouts.
+
+    Args:
+        spatial_count: Active spatial threads.
+        planar_start: First warp aligned planar thread.
+        spatial_rows: Spatial tree buffers.
+        spatial_ends: Inclusive spatial layout bounds.
+        planar_rows: Planar tree buffers.
+        planar_ends: Inclusive planar layout bounds.
+
+    Returns:
+        None. Update the selected tree in its native representation.
+    """
+    thread = wp.tid()
+    if thread < spatial_count:
+        _project_trees(thread, spatial_rows, spatial_ends)
+    elif thread >= planar_start:
+        _project_trees(thread - planar_start, planar_rows, planar_ends)
+
+
+@wp.func
+def _project_tree_columns(
+    thread: int, rows: wp.array[Any], ends: wp.array[int]
+) -> None:
     """Project independent motion columns across compatible tree layouts.
 
     Args:
+        thread: Local thread within this boundary dimension.
         rows: Device views in layout order.
         ends: Inclusive last worker index per layout.
 
     Returns:
         None. Write loads, momenta and inertia triangles for each layout.
     """
-    index, local = locate_work(ends, wp.tid())
+    index, local = locate_work(ends, thread)
     group = rows[index]
     count = group.operands.shape[0]
     project_block_column_cuda(
@@ -209,6 +351,49 @@ def project_tree_columns_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -
         group.dynamics,
         group.sites,
     )
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def project_tree_columns_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
+    """Project independent motion columns across compatible tree layouts.
+
+    Args:
+        rows: Device views in layout order.
+        ends: Inclusive last worker index per layout.
+
+    Returns:
+        None. Write loads, momenta and inertia triangles for each layout.
+    """
+    _project_tree_columns(wp.tid(), rows, ends)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def project_mixed_tree_columns_cuda_kernel(
+    spatial_count: int,
+    planar_start: int,
+    spatial_rows: wp.array[SpatialTreeGroup],
+    spatial_ends: wp.array[int],
+    planar_rows: wp.array[PlanarTreeGroup],
+    planar_ends: wp.array[int],
+) -> None:
+    """Project independent motion columns across compatible tree layouts.
+
+    Args:
+        spatial_count: Active spatial threads.
+        planar_start: First warp aligned planar thread.
+        spatial_rows: Spatial tree buffers.
+        spatial_ends: Inclusive spatial layout bounds.
+        planar_rows: Planar tree buffers.
+        planar_ends: Inclusive planar layout bounds.
+
+    Returns:
+        None. Update the selected tree in its native representation.
+    """
+    thread = wp.tid()
+    if thread < spatial_count:
+        _project_tree_columns(thread, spatial_rows, spatial_ends)
+    elif thread >= planar_start:
+        _project_tree_columns(thread - planar_start, planar_rows, planar_ends)
 
 
 @wp.kernel(enable_backward=False, module="unique")
