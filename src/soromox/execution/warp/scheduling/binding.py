@@ -20,6 +20,7 @@ from ..scheduling.cuda.streams import current_stream
 from ..status import WarpStatus
 from . import commands
 from .cuda.graph import CudaGraph
+from .queries import retain_for_capture
 
 
 @wp.kernel
@@ -166,6 +167,8 @@ class BoundOperation:
             The bound destination on the current stream.
         """
         self._validate()
+        if self.runtime.device.is_capturing:
+            retain_for_capture(self.runtime.device, self)
         for call in self._calls:
             call()
         return self.out
@@ -177,6 +180,8 @@ class BoundOperation:
             The destination after one real evaluation.
         """
         self._validate()
+        if self.runtime.device.is_capturing:
+            raise RuntimeError("Warm up before capture")
         if self._integrator is not None:
             self.status.clear()
         for call in self._calls:

@@ -512,7 +512,7 @@ def _storage(array: wp.array) -> tuple[int, int]:
     """Locate a contiguous numeric buffer.
 
     Args:
-        array: Validated single or double precision array.
+        array: Validated integer or floating point array.
 
     Returns:
         First device address and exclusive upper bound in bytes.
@@ -544,14 +544,14 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     # the latest target, so varying frame grids cannot grow an unbounded cache.
     scratch = local()
 
-    def replay(
+    def try_replay_terms(
         params: Parameters,
         state: State,
         workspace: Workspace | None,
         out: Any,
         status: WarpStatus,
     ) -> bool:
-        """Replay only when all owners and native storage still match.
+        """Try to submit cached dynamics terms commands for the same buffers and stream.
 
         Args:
             params: Physical fields.
@@ -561,7 +561,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             status: Accumulated diagnostics.
 
         Returns:
-            True after submitting a validated command sequence.
+            True after submission, or False to validate and evaluate the query normally.
         """
         previous = getattr(scratch, "terms", None)
         if (
@@ -751,6 +751,20 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                     )
                 if end > start:
                     destinations.append((start, end))
+        if status is not None:
+            if not isinstance(status, WarpStatus):
+                raise ValueError("Incompatible status buffer")
+            for key in ("world_id", "code", "operation", "field", "step", "time"):
+                array = getattr(status, key)
+                if (
+                    not isinstance(array, wp.array)
+                    or array.dtype != (wp.float64 if key == "time" else wp.int32)
+                    or array.device != runtime.device
+                    or array.shape != (runtime.num_worlds,)
+                    or not array.is_contiguous
+                ):
+                    raise ValueError(f"Incompatible status buffer for {key}")
+                destinations.append(_storage(array))
         # A running maximum handles overlapping read-only views as well.
         last_input = last_output = 0
         for start, end, writes in sorted(
@@ -765,12 +779,6 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 last_input = max(last_input, end)
         if status is None:
             status = runtime.status()
-        if (
-            not isinstance(status, WarpStatus)
-            or status.code.device != runtime.device
-            or status.code.size != runtime.num_worlds
-        ):
-            raise ValueError("Incompatible status buffer")
         if reuse:
             buffers = (
                 *state._leaves.values(),
@@ -911,5 +919,8 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         status.record(workspace.status_codes, operation_id)
 
     return mech.bind(
-        runtime, name, evaluate, replay=replay if name == "dynamics_terms" else None
+        runtime,
+        name,
+        evaluate,
+        try_replay_terms=try_replay_terms if name == "dynamics_terms" else None,
     )

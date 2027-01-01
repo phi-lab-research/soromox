@@ -185,7 +185,7 @@ def test_mechanics_launches(device: str, name: str) -> None:
             if kernel not in auxiliary:
                 assert call.kwargs["block_dim"] == 32
                 evaluations.append((kernel, call.kwargs["dim"]))
-        if run.device.is_cpu and name != "forward_dynamics" and invocation:
+        if name != "forward_dynamics" and invocation:
             # The actuated forward solve receives a new projected force buffer.
             assert not evaluations
             continue

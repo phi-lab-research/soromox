@@ -1,6 +1,7 @@
 """Verify Warp query command reuse, tape recording and graph ownership."""
 
 import gc
+from dataclasses import replace
 from unittest.mock import patch
 from weakref import ref
 
@@ -14,7 +15,7 @@ from soromox.execution.mechanics import TERM_NAMES
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics.workspace import observe_solve
 from soromox.execution.warp.scheduling import commands
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import bending_rod, compliant_arm, filtered_flexor
 
 
 @pytest.mark.parametrize(
@@ -272,3 +273,64 @@ def test_bound_mixed_terms(device: str) -> None:
     out[arm] = expected[arm]
     with pytest.raises(RuntimeError, match="storage changed"):
         replay.launch()
+
+
+def test_bound_diagnostic_storage() -> None:
+    """Protect first failure diagnostics from aliased and mistyped destinations."""
+    run = bending_rod(rolling=False).prepare(
+        backend="warp", device="cpu", dtype="float64", num_worlds=3
+    )
+    params = run.parameters()
+    state = run.state(params)
+    query = run.query("dynamics_terms")
+    out, status = query(params, state, errors="return")
+    status.code.fill_(1)
+    status.time.fill_(31.0)
+    alias = replace(out, gravity_force=status.time.reshape((3, 1)))
+    with pytest.raises(ValueError, match="independent"):
+        query.bind(params, state, out=alias, status=status)
+    with pytest.raises(ValueError, match="independent"):
+        query.bind(params, state, out=out, status=replace(status, field=status.step))
+    for invalid in (
+        replace(status, step=status.time),
+        replace(status, time=status.time[:2]),
+    ):
+        with pytest.raises(ValueError, match="status"):
+            query.bind(params, state, out=out, status=invalid)
+    query.bind(params, state, out=out, status=status).launch()
+    np.testing.assert_array_equal(status.time.numpy(), 31.0)
+
+
+def test_external_capture_owns_binding(device: str) -> None:
+    """Keep indirect pointers valid through replay of an externally captured query.
+
+    Args:
+        device: CPU or CUDA device recording the query.
+    """
+    first = bending_rod(rolling=False)
+    second = compliant_arm().build()
+    run = ModelRuntime.from_models(
+        [first, second, first], backend="warp", device=device
+    )
+    params = run.parameters()
+    state = run.state(params)
+    out = api.allocate_output(run, "dynamics_terms")
+    status = run.status()
+    binding = run.query("dynamics_terms").bind(params, state, out=out, status=status)
+    binding.warmup()
+    expected = out[first].inertia_matrix.numpy().copy()
+    owner = ref(binding)
+    with wp.ScopedCapture(
+        device=device, apic=device == "cpu", force_module_load=False
+    ) as capture:
+        binding.launch()
+    del binding
+    gc.collect()
+    assert owner() is not None
+    out[first].inertia_matrix.zero_()
+    wp.capture_launch(capture.graph)
+    status.raise_if_failed()
+    np.testing.assert_array_equal(out[first].inertia_matrix.numpy(), expected)
+    del capture
+    gc.collect()
+    assert owner() is None

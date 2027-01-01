@@ -349,7 +349,7 @@ class _JacobianQuery(_MechanicalQuery):
 class _TermsQuery(_MechanicalQuery):
     """Evaluate a matrix, force, energy or the four terms of the dynamics equation."""
 
-    replay: Callable | None = None
+    try_replay_terms: Callable | None = None
     """Try a previously validated binding before walking the operands."""
 
     def bind(
@@ -407,9 +407,9 @@ class _TermsQuery(_MechanicalQuery):
         """
 
         if (
-            self.replay is not None
+            self.try_replay_terms is not None
             and errors in ("raise", "return")
-            and self.replay(params, state, workspace, out, status)
+            and self.try_replay_terms(params, state, workspace, out, status)
         ):
             if errors == "return":
                 return out, status
@@ -548,7 +548,7 @@ def bind(
     name: str,
     evaluate: Callable,
     *,
-    replay: Callable | None = None,
+    try_replay_terms: Callable | None = None,
 ) -> Query:
     """Bind the public signature for a validated mechanical operation.
 
@@ -556,7 +556,7 @@ def bind(
         runtime: Owner of the query.
         name: Supported operation name.
         evaluate: Native evaluator consuming normalized inputs.
-        replay: Optional backend check for a reusable terms query.
+        try_replay_terms: Submit cached dynamics terms commands when the binding still matches.
 
     Returns:
         A callable with only the primary operands of the selected family.
@@ -569,7 +569,7 @@ def bind(
     if name == "jacobian":
         return _JacobianQuery(runtime, name, evaluate)
     if name in TERM_QUERIES or name == "static_residual":
-        return _TermsQuery(runtime, name, evaluate, replay)
+        return _TermsQuery(runtime, name, evaluate, try_replay_terms)
     if name in EFFORT_QUERIES:
         return _GeneralizedEffortQuery(runtime, name, evaluate)
     if name == "forward_dynamics":
