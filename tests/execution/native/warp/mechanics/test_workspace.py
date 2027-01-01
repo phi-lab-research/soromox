@@ -16,6 +16,9 @@ from soromox.execution.warp.mechanics import workspace as mechanics_workspace
 from soromox.execution.warp.mechanics.kernels.cuda.assembly import (
     export_terms_cuda_kernel,
 )
+from soromox.execution.warp.mechanics.kernels.operands import (
+    validate_float32_output_kernel,
+)
 from soromox.execution.warp.status import _record_kernel
 from tests.cases.mechanisms import compliant_arm, filtered_flexor, uniform_rod
 from tests.cases.references import pinned_rod_inertia
@@ -168,6 +171,7 @@ def test_mechanics_launches(device: str, name: str) -> None:
             actuation.evaluate_actuation_kernel,
             actuation.project_actuation_kernel,
             kernels.pack_operands_kernel,
+            validate_float32_output_kernel,
             kernels.cast_output_kernel,
             kernels.scatter_status_codes_kernel,
             _record_kernel,

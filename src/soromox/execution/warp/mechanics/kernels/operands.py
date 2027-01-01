@@ -5,11 +5,17 @@ from typing import Any
 
 import warp as wp
 
+from ....status import StatusCode
+
+_INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
+
 wp.set_module_options({"enable_backward": False})
 
 
-@wp.kernel
-def pack_operands_kernel(
+@wp.func
+def pack_operand_block(
+    local_world_id: int,
+    block: int,
     world_ids: wp.array[int],
     fields: wp.array[Any],
     q: wp.array2d[Any],
@@ -22,9 +28,11 @@ def pack_operands_kernel(
     num_active_dofs: int,
     target: wp.array2d[wp.float64],
 ) -> None:
-    """Gather all fields and state blocks in one launch per model group.
+    """Gather a physical field, state block or generalized load.
 
     Args:
+        local_world_id: Row in the model layout.
+        block: Field index followed by configuration, velocity and load.
         world_ids: Caller row indices for this group.
         fields: Physical leaf descriptors in traversal order.
         q: Configuration in local world order.
@@ -40,7 +48,6 @@ def pack_operands_kernel(
     Returns:
         None. Writes the packed operands into the workspace.
     """
-    local_world_id, block = wp.tid()
     num_fields = fields.shape[0]
     if block < num_fields:
         field = fields[block]
@@ -94,6 +101,56 @@ def pack_operands_kernel(
 
 
 @wp.kernel
+def pack_operands_kernel(
+    world_ids: wp.array[int],
+    fields: wp.array[Any],
+    q: wp.array2d[Any],
+    v: wp.array2d[Any],
+    generalized_input: wp.array2d[Any],
+    has_input: bool,
+    use_global_ids: bool,
+    config_start: int,
+    dof_indices: wp.array[int],
+    num_active_dofs: int,
+    target: wp.array2d[wp.float64],
+) -> None:
+    """Gather all fields and state blocks in one launch per model group.
+
+    Args:
+        world_ids: Caller row indices for this group.
+        fields: Physical leaf descriptors in traversal order.
+        q: Configuration in local world order.
+        v: Velocity in local world order.
+        generalized_input: Applied forces or prescribed accelerations.
+        has_input: Read the supplied input or fill its columns with zeros.
+        use_global_ids: Select global rows for a dense input.
+        config_start: First column after the physical parameters.
+        dof_indices: Model columns for a compact frame query.
+        num_active_dofs: Number of velocity columns packed for this query.
+        target: Packed double precision workspace.
+
+    Returns:
+        None. Writes the packed operands into the workspace.
+    """
+    local_world_id, block = wp.tid()
+    pack_operand_block(
+        local_world_id,
+        block,
+        world_ids,
+        fields,
+        q,
+        v,
+        generalized_input,
+        has_input,
+        use_global_ids,
+        config_start,
+        dof_indices,
+        num_active_dofs,
+        target,
+    )
+
+
+@wp.kernel
 def scatter_status_codes_kernel(
     world_ids: wp.array[int], status_codes: wp.array[int], output: wp.array[int]
 ) -> None:
@@ -126,3 +183,27 @@ def cast_output_kernel(
     """
     local_world_id, j = wp.tid()
     target[local_world_id, j] = wp.float32(source[local_world_id, j])
+
+
+@wp.kernel
+def validate_float32_output_kernel(
+    result: wp.array2d[wp.float64], status_codes: wp.array[int]
+) -> None:
+    """Check all mechanical fields together before narrowing any of them.
+
+    Args:
+        result: Double precision workspace in local world order.
+        status_codes: Existing mechanical diagnostics by world.
+
+    Returns:
+        None. Mask every component of a world if one would overflow.
+    """
+    world = wp.tid()
+    if status_codes[world] != 0:
+        return
+    for column in range(result.shape[1]):
+        if not wp.isfinite(wp.float32(result[world, column])):
+            status_codes[world] = _INVALID_INPUT
+            for j in range(result.shape[1]):
+                result[world, j] = wp.float64(wp.nan)
+            return

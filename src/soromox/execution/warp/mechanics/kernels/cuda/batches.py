@@ -5,7 +5,7 @@ import warp as wp
 from ....scheduling.cuda.ranges import locate_work
 from ...assembly import DynamicsWorkspace
 from ...motion import MotionWorkspace
-from .assembly import assemble_tile_or_force, export_terms_cuda
+from .assembly import assemble_tile_or_force
 from .dense import factor_dense_cuda
 from .motion import (
     compose_motion_column_cuda,
@@ -204,26 +204,6 @@ def solve_dense_groups_cuda_kernel(
             group.result,
             group.status,
         )
-
-
-@wp.kernel
-def export_terms_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
-) -> None:
-    """Validate and export terms in parallel across models.
-
-    Args:
-        groups: Device workspaces in layout order.
-        ends: Inclusive final thread index per layout.
-
-    Returns:
-        None. Write results in local world order.
-    """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
-    export_terms_cuda(
-        local, group.dynamics.terms, group.sites.loads, group.result, group.status
-    )
 
 
 @wp.kernel(enable_backward=False, module="unique")

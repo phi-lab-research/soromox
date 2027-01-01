@@ -500,7 +500,11 @@ def accumulate_point_inertia(
         dynamics_workspace, motion_workspace, world, node, body, compute_coriolis
     )
     coriolis_offset = num_dofs * num_dofs
-    for a in range(num_dofs):
+    active = motion_workspace.active_dof_ranges[node]
+    for row in range(active[0]):
+        a = row
+        if active[1] >= 0:
+            a = motion_workspace.active_velocity_dofs[active[1] + row]
         first = point_column(load_column(motion_workspace, world, node, a), position)
         linear = linear_part(first)
         angular = angular_part(first)
@@ -513,7 +517,10 @@ def accumulate_point_inertia(
                 linear, acceleration
             ) + wp.dot(angular, moment)
         if compute_inertia:
-            for b in range(a + 1):
+            for column in range(row + 1):
+                b = column
+                if active[1] >= 0:
+                    b = motion_workspace.active_velocity_dofs[active[1] + column]
                 second = point_column(
                     load_column(motion_workspace, world, node, b), position
                 )

@@ -558,6 +558,42 @@ def _closure_frames(
     return result
 
 
+def _find_active_velocity_dofs_by_node(
+    motion: traversal.Traversal,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find the velocity columns that can move each mass site.
+
+    Args:
+        motion: Parent ordered increments with local velocity ranges.
+
+    Returns:
+        Count and lookup offset for each node, plus packed indices for paths
+        with gaps. A negative offset identifies the contiguous prefix, so
+        serial mechanisms need no column index storage.
+    """
+    ranges = np.zeros((len(motion.steps), 2), dtype=np.int32)
+    ranges[:, 1] = -1
+    indices: list[int] = []
+    paths: dict[tuple[int, ...], int] = {}
+    for node, (start, stop) in enumerate(motion.velocity_ranges()):
+        if not node:
+            continue
+        parent = int(motion.steps[node, traversal.PARENT])
+        count, offset = ranges[parent]
+        if start == stop:
+            ranges[node] = count, offset
+        elif offset < 0 and start <= count:
+            ranges[node, 0] = max(stop, count)
+        else:
+            inherited = range(count) if offset < 0 else indices[offset : offset + count]
+            path = tuple(sorted(set(inherited).union(range(start, stop))))
+            if path not in paths:
+                paths[path] = len(indices)
+                indices.extend(path)
+            ranges[node] = len(path), paths[path]
+    return ranges, np.asarray(indices, dtype=np.int32)
+
+
 def _allocate_site_cache(
     num_entries: int, num_worlds: int, dtype: Any, device: Any, *, zero: bool = False
 ) -> wp.array:
@@ -826,6 +862,20 @@ def _allocate_workspace(
             and not description.closure_nodes,
             restore_origin=recursive_forward and bool(description.closure_nodes),
         )
+        if (
+            isinstance(description, offsets.DynamicsLayout)
+            and not recursive
+            and cuda_dense_stages is None
+        ):
+            active_dof_ranges, active_velocity_dofs = (
+                _find_active_velocity_dofs_by_node(motion_traversal)
+            )
+            motion_workspace.active_dof_ranges = wp.array(
+                active_dof_ranges, dtype=wp.vec2i, device=device
+            )
+            motion_workspace.active_velocity_dofs = wp.array(
+                active_velocity_dofs, dtype=int, device=device
+            )
         size = motion_traversal.width
         num_active_dofs = len(motion_traversal.strain_basis.components)
         width = (
@@ -936,6 +986,8 @@ def _allocate_workspace(
             ),
             None
             if direct
+            else dynamics_workspace.terms
+            if name != "forward_dynamics" and cuda_dense_stages is not None
             else wp.empty((num_worlds, width), dtype=wp.float64, device=device),
             status_codes,
             factors,

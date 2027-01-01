@@ -2,11 +2,17 @@
 
 import warp as wp
 
+from ....arrays import Parameters, State
 from ...scheduling import commands as submit
+from ...scheduling.cuda.layout_batches import (
+    bind_layout_descriptors,
+    can_batch_layouts,
+    launch_layout_batch,
+)
 from ...scheduling.cuda.ranges import lanes_per_world
 from .. import kernels
 from ..kernels.cuda import recursive as tree_kernels
-from ..kernels.cuda.assembly import export_terms_cuda_kernel
+from ..kernels.cuda import transfers
 from ..kernels.cuda.dense import dense_threads_per_world
 from ..kernels.cuda.motion import evaluate_strain_columns_cuda_kernel
 from ..workspace import _MechanicsBuffers
@@ -150,17 +156,6 @@ def launch_cuda_dense_dynamics(
         block_dim=32,
     )
     if not solve:
-        submit.launch(
-            export_terms_cuda_kernel,
-            dim=num_worlds * 32,
-            inputs=[
-                dynamics_workspace.terms,
-                dense_stages.sites.loads,
-            ],
-            outputs=[group.result, group.status_codes],
-            device=device,
-            block_dim=32,
-        )
         return
     threads_per_world = dense_threads_per_world(num_dofs)
     submit.launch(
@@ -332,3 +327,75 @@ def launch_cuda_tree_dynamics(
         device=device,
         block_dim=32,
     )
+
+
+def try_launch_batched_forward_dynamics(
+    buffers_by_model: dict,
+    params: Parameters,
+    state: State,
+    loads: dict | wp.array | None,
+    outputs: dict,
+    codes: wp.array,
+    launches: tuple,
+) -> bool:
+    """Bind heterogeneous stage transfers around a shared CUDA solve.
+
+    Args:
+        buffers_by_model: Mechanical buffers in model order.
+        params: Physical fields for the current step.
+        state: Trial or accepted working fields.
+        loads: Generalized forces by model.
+        outputs: Validated stage accelerations.
+        codes: Scratch diagnostics in caller order.
+        launches: Prebound stages for the entire mechanical batch.
+
+    Returns:
+        Whether all layouts, including their transfers, ran in the batch.
+        Layouts needing an extra impedance correction use the usual sequence.
+    """
+    if not can_batch_layouts(state) or not isinstance(loads, dict):
+        return False
+    if any(
+        (buffers.cuda_dense_stages is None and buffers.cuda_recursive_stages is None)
+        or buffers.impedance_workspace is not None
+        or loads[model].dtype != wp.float64
+        or outputs[model].dtype != wp.float64
+        for model, buffers in buffers_by_model.items()
+    ):
+        return False
+
+    device = state.runtime.device
+    descriptor = (
+        transfers.DynamicsTransferBuffers32
+        if state.runtime.dtype == "float32"
+        else transfers.DynamicsTransferBuffers64
+    )
+    descriptors = []
+    sizes = []
+    counts = []
+    for model, buffers in buffers_by_model.items():
+        transfer = descriptor()
+        transfer.fields = submit.fields(buffers.bind_params, params)
+        transfer.q = state[model].q
+        transfer.v = state[model].v
+        transfer.load = loads[model]
+        transfer.config_start = buffers.config_start
+        transfer.operands = buffers.packed_params
+        transfer.result = buffers.result
+        transfer.acceleration = outputs[model]
+        transfer.world_ids = buffers.world_ids
+        transfer.status = buffers.status_codes
+        descriptors.append(transfer)
+        sizes.append((transfer.fields.size + 3) * transfer.world_ids.size)
+        counts.append(transfer.world_ids.size)
+
+    table = bind_layout_descriptors(descriptor, descriptors, device)
+    launch_layout_batch(
+        transfers.gather_dynamics_inputs_cuda_kernel, table, sizes, device
+    )
+    for kernel, size, inputs in launches:
+        submit.launch(kernel, dim=size, inputs=inputs, device=device, block_dim=32)
+    launch_layout_batch(
+        transfers.scatter_accelerations_cuda_kernel, table, counts, device, codes
+    )
+    return True
