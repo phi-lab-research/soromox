@@ -955,6 +955,9 @@ def _allocate_workspace(
                 motion_workspace.strain_increments = wp.empty(
                     (len(nodes), num_worlds), dtype=StrainIncrement, device=device
                 )
+        # Compact frames pack only q and v. The full layout also writes a
+        # generalized input for every velocity, even when that input is zero.
+        input_width = num_dofs if num_active_dofs == num_dofs else 0
         groups[model] = _MechanicsBuffers(
             layout,
             bind_fields(runtime, layout.fields),
@@ -966,7 +969,8 @@ def _allocate_workspace(
                 (
                     num_worlds,
                     size
-                    + 3 * num_active_dofs
+                    + 2 * num_active_dofs
+                    + input_width
                     + model.num_generalized_coordinates
                     - num_dofs,
                 ),
