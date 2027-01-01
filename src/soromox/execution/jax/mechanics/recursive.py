@@ -216,7 +216,7 @@ def eval_recursive_dynamics(
     # map never reads the last block through a negative parent index.
     parent_anchors = anchors[np.where(parents < 0, np.arange(count), parents)]
     if not boundary_width:
-        transport = jnp.zeros((count, 0, columns.shape[-1]), dtype=q.dtype)
+        transport = jnp.zeros((count, 0, max_block_dofs), dtype=q.dtype)
     elif planar:
         transport = planar_attachment_map(positions, columns, parent_anchors, anchors)
     else:

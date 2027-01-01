@@ -11,6 +11,7 @@ from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
 from ..math.lie_algebra.so3 import skew
 from ..math.linear_algebra import motion_matrix_product, small_matrix_product
+from .inertia import SpatialMotionColumns
 from .kinematics import (
     compose_block_motion,
     compose_node_motion,
@@ -30,9 +31,9 @@ def eval_motion(
     com: Array,
     *,
     compute_bias: bool = True,
-    retained_columns: Array | None = None,
+    retained_columns: Array | SpatialMotionColumns | None = None,
     block_schedule: BlockSchedule | None = None,
-) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
+) -> tuple[Array, Array, Array | SpatialMotionColumns, Array, Array, Array, Array]:
     """Evaluate center motion and compressed motion columns together.
 
     Args:
@@ -111,7 +112,8 @@ def eval_motion(
     )
     positions = world[:, 3]
     if retained_columns is None:
-        columns = world[:, 4 : 4 + 2 * width].reshape(len(world), width, 6).mT
+        directions = world[:, 4 : 4 + 2 * width].reshape(len(world), width, 2, 3)
+        columns = SpatialMotionColumns(directions[:, :, 0].mT, directions[:, :, 1].mT)
     else:
         columns = retained_columns
     samples = world[motion_traversal.targets]
@@ -142,8 +144,8 @@ def eval_mass_motion(
     com: Array,
     *,
     compute_bias: bool,
-    retained_columns: Array | None,
-) -> tuple[Array, Array, Array | None, Array]:
+    retained_columns: Array | SpatialMotionColumns | None,
+) -> tuple[Array, Array | SpatialMotionColumns, Array | None, Array]:
     """Expand compressed columns only at the mass centers used by dense assembly.
 
     Args:
@@ -158,7 +160,7 @@ def eval_mass_motion(
 
     Returns:
         Planar centers (sites, 2) or spatial transforms (sites, 4, 4), point
-        Jacobians (sites, components, dofs), optional bias accelerations
+        velocity maps, optional bias accelerations
         (sites, components) and increment validity. Planar motion uses three
         components and spatial motion uses six.
     """
@@ -194,18 +196,17 @@ def eval_mass_motion(
     elif retained_columns is None:
         if schedule.width == v.size:
             nodes = motion_traversal.targets
-            angular = columns[nodes, :3]
+            angular = columns.angular[nodes]
             shift = frames[:, :3, 3] - positions[nodes]
-            linear_columns = columns[nodes, 3:] - small_matrix_product(
+            linear_columns = columns.linear[nodes] - small_matrix_product(
                 jax.vmap(skew)(shift), angular
             )
         elif np.all(schedule.blocks[:, 1] - schedule.blocks[:, 0] == schedule.width):
             # Translate all columns of each block from the same origin once.
             nodes = schedule.block_targets(len(com))
-            relative = columns[nodes]
             shift = frames[:, None, :3, 3] - positions[nodes]
-            spin = relative[:, :, :3]
-            shifted = relative[:, :, 3:] - small_matrix_product(
+            spin = columns.angular[nodes]
+            shifted = columns.linear[nodes] - small_matrix_product(
                 jax.vmap(jax.vmap(skew))(shift), spin
             )
             angular = spin.swapaxes(1, 2).reshape(len(com), 3, v.size)
@@ -213,13 +214,13 @@ def eval_mass_motion(
         else:
             widths = schedule.blocks[:, 1] - schedule.blocks[:, 0]
             nodes = np.repeat(schedule.block_targets(len(com)), widths, axis=1)
-            relative = columns.mT[nodes, local]
+            spin = columns.angular.mT[nodes, local]
             shift = frames[:, None, :3, 3] - positions[nodes]
-            angular = relative[:, :, :3].mT
+            angular = spin.mT
             linear_columns = (
-                relative[:, :, 3:] + jnp.cross(relative[:, :, :3], shift)
+                columns.linear.mT[nodes, local] + jnp.cross(spin, shift)
             ).mT
-        columns = jnp.concatenate((angular, linear_columns), axis=1)
+        columns = SpatialMotionColumns(angular, linear_columns)
     acceleration = jnp.concatenate((alpha, linear), axis=1) if compute_bias else None
     return frames, columns, acceleration, valid
 
@@ -277,7 +278,7 @@ def planar_attachment_map(
 
 def attachment_motion_maps(
     positions: Array,
-    columns: Array,
+    columns: SpatialMotionColumns,
     anchors: np.ndarray,
     targets: np.ndarray,
     *,
@@ -299,8 +300,8 @@ def attachment_motion_maps(
         The remaining columns act on the block's generalized velocities.
     """
     displacement = positions[targets] - positions[anchors]
-    angular = columns[targets, :3]
-    linear = columns[targets, 3:]
+    angular = columns.angular[targets]
+    linear = columns.linear[targets]
     if centers is not None:
         # Include fixed spacers and off-axis centers of mass after the last
         # moving node. Only relative distances enter the inertia projection.
@@ -308,7 +309,7 @@ def attachment_motion_maps(
             jax.vmap(skew)(centers - positions[targets]), angular
         )
         displacement = centers - positions[anchors]
-    identity = jnp.broadcast_to(jnp.eye(3, dtype=columns.dtype), (len(targets), 3, 3))
+    identity = jnp.broadcast_to(jnp.eye(3, dtype=angular.dtype), (len(targets), 3, 3))
     return (
         jnp.concatenate((identity, jnp.zeros_like(identity), angular), axis=-1),
         jnp.concatenate((-jax.vmap(skew)(displacement), identity, linear), axis=-1),

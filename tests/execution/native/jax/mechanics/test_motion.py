@@ -10,6 +10,7 @@ import pytest
 
 from soromox import model as sm
 from soromox.execution.jax.mechanics import strain_basis
+from soromox.execution.jax.mechanics.inertia import SpatialMotionColumns
 from soromox.execution.jax.mechanics.kinematics import (
     eval_node_motion,
     eval_relative_motion,
@@ -154,11 +155,24 @@ def test_shared_motion() -> None:
             )
 
         full = point_jacobians(centers_at(q), jax.jacfwd(centers_at)(q))
-        np.testing.assert_allclose(dense, full, atol=1e-11)
+        np.testing.assert_allclose(dense.angular, full[:, :3], atol=1e-11)
+        np.testing.assert_allclose(dense.linear, full[:, 3:], atol=1e-11)
+        _, retained, _, _ = eval_mass_motion(
+            motion_traversal,
+            packed_params,
+            q,
+            -v,
+            reference_abscissas,
+            com,
+            compute_bias=True,
+            retained_columns=dense,
+        )
+        assert retained is dense
         np.testing.assert_allclose(
             bias, jnp.concatenate((angular, acceleration), axis=1), atol=1e-11
         )
-        np.testing.assert_allclose(columns, expected, atol=1e-11)
+        np.testing.assert_allclose(columns.angular, expected[:, :3], atol=1e-11)
+        np.testing.assert_allclose(columns.linear, expected[:, 3:], atol=1e-11)
         np.testing.assert_allclose(omega, spin, atol=1e-11)
         np.testing.assert_allclose(angular_bias_acceleration, angular, atol=1e-11)
         np.testing.assert_allclose(linear_bias_acceleration, acceleration, atol=1e-11)
@@ -174,7 +188,7 @@ def test_attachment_motion_maps() -> None:
         for centers, expected in ((None, [0, 0, 3]), (center, [1, 0, 3])):
             angular, linear = attachment_motion_maps(
                 positions,
-                columns[..., None],
+                SpatialMotionColumns(columns[:, :3, None], columns[:, 3:, None]),
                 np.array([0]),
                 np.array([1]),
                 centers=centers,

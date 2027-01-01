@@ -7,13 +7,22 @@ import jax.numpy as jnp
 from jax import Array
 
 
+class SpatialMotionColumns(NamedTuple):
+    """Spatial velocity maps kept separate through transport and projection."""
+
+    angular: Array
+    """Angular velocities with shape (points, 3, columns)."""
+    linear: Array
+    """Linear velocities at the same points, in the same axes and column order."""
+
+
 class DenseInertia(NamedTuple):
     """Physical matrix and center motion maps evaluated during projection."""
 
     matrix: Array
     """Generalized inertia including armature."""
-    columns: Array
-    """Center motion maps (sites, 3, dofs) in the plane or (sites, 6, dofs) in space."""
+    columns: Array | SpatialMotionColumns
+    """Planar or spatial center maps with one column per system velocity."""
 
 
 class RecursiveInertia(NamedTuple):
@@ -21,8 +30,8 @@ class RecursiveInertia(NamedTuple):
 
     blocks: Array
     """One physical inertia block per branch, including armature."""
-    columns: Array
-    """Node motion maps with three planar or six spatial rows and local columns."""
+    columns: Array | SpatialMotionColumns
+    """Planar or spatial node maps with local velocity columns."""
 
 
 def project_planar_inertia(
