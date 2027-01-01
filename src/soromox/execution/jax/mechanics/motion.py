@@ -12,12 +12,12 @@ from ...mechanics.blocks import BlockSchedule, elimination_schedule
 from ..math.lie_algebra import se3
 from ..math.lie_algebra.so3 import skew
 from ..math.linear_algebra import small_matrix_product
-from .configuration import configuration_rate_matrix
-from .cpu.motion import compose_motion_cpu, compose_planar_motion_cpu
-from .gpu.motion import compose_motion_gpu, compose_planar_motion_gpu
 from .kinematics import (
+    compose_block_motion,
+    compose_node_motion,
     eval_planar_increments,
     eval_relative_motion,
+    motion_matrix_product,
 )
 
 
@@ -68,101 +68,52 @@ def eval_motion(
             block_schedule,
         )
 
-    def rate(x: Array, velocity: Array) -> Array:
-        """Map free root velocities to quaternion rates.
-
-        Args:
-            x: Configuration in storage order.
-            velocity: One velocity vector or a matrix of velocity directions.
-
-        Returns:
-            Configuration rates with the same trailing axes.
-        """
-        if x.size == v.size:
-            return velocity
-        return jnp.concatenate(
-            (configuration_rate_matrix(x[:7]) @ velocity[:6], velocity[6:])
-        )
-
-    def local_velocity(x: Array) -> tuple[Array, tuple[Array, Array, Array]]:
-        """Differentiate only the independent joint and Magnus increments.
-
-        Args:
-            x: Trial configuration.
-
-        Returns:
-            Time derivative, with local poses, compressed variations and
-            the validity flag as auxiliary data.
-        """
-        pose, push, valid = jax.linearize(
-            lambda y: eval_relative_motion(
-                motion_traversal, packed_params, y, reference_abscissas
-            ),
-            x,
-            has_aux=True,
-        )
-        # Projection changes velocity. Only the configuration variations survive.
-        variations = (
-            jax.vmap(push, in_axes=1, out_axes=1)(rate(x, velocity_directions))
-            if retained_columns is None
-            else pose[:, None, ...][:, :0]
-        )
-        return push(rate(x, v)) if compute_bias else jnp.zeros_like(pose), (
-            pose,
-            variations,
-            valid,
-        )
-
-    if compute_bias:
-        velocity, pose_ddot, (poses, variations, valid) = jax.jvp(
-            local_velocity, (q,), (rate(q, v),), has_aux=True
-        )
-    else:
-        _, (poses, variations, valid) = local_velocity(q)
-        velocity = pose_ddot = jnp.zeros_like(poses)
-    # Omit common translations before composing the small link displacements.
-    # Strip only the pose values after differentiation so moving roots retain
-    # their velocity columns and their contributions to bias acceleration.
-    for node in motion_traversal.root_translations:
-        poses = poses.at[node, :3, 3].set(0)
-    # Only variable spatial rods with fixed mounts have a pure strain map.
-    # XLA eliminates the unused transform variations on this CPU path.
-    groups = motion_traversal.motion_groups
-    strain_inputs = None
-    if (
-        q.dtype == jnp.float64
-        and any(group.variable for group in groups.strain)
-        and all(not group.planar for group in groups.strain)
-        and np.isin(
-            motion_traversal.steps[:, traversal.KIND],
-            (traversal.FIXED, traversal.BACKBONE),
-        ).all()
-    ):
-        strain_inputs = (packed_params, q, reference_abscissas, velocity_directions)
-    composed = jax.lax.platform_dependent(
-        poses,
-        variations,
-        velocity,
-        pose_ddot,
-        com,
-        retained_columns,
-        cpu=partial(
-            compose_motion_cpu,
-            motion_traversal,
-            strain_inputs=strain_inputs,
-            compute_bias=compute_bias,
-            block_schedule=block_schedule,
-        ),
-        default=partial(
-            compose_motion_gpu,
-            motion_traversal,
-            compute_bias=compute_bias,
-            block_schedule=block_schedule,
-        ),
+    directions = (
+        velocity_directions if retained_columns is None else velocity_directions[:, :0]
     )
-    if retained_columns is not None:
-        return (*composed[:2], retained_columns, *composed[3:], valid)
-    return (*composed, valid)
+    width = directions.shape[1]
+    if compute_bias:
+        directions = jnp.column_stack((directions, v))
+    local, valid = eval_relative_motion(
+        motion_traversal,
+        packed_params,
+        q,
+        reference_abscissas,
+        directions=directions,
+        compute_bias=compute_bias,
+    )
+    for node in motion_traversal.root_translations:
+        local = local.at[node, 3].set(0)
+    world = compose_block_motion(
+        motion_traversal,
+        local,
+        partial(compose_node_motion, compute_bias=compute_bias),
+        block_schedule,
+        4,
+        2 * width,
+    )
+    positions = world[:, 3]
+    if retained_columns is None:
+        columns = world[:, 4 : 4 + 2 * width].reshape(len(world), width, 6).mT
+    else:
+        columns = retained_columns
+    samples = world[motion_traversal.targets]
+    rotation = samples[:, :3]
+    offset = motion_matrix_product(rotation, com[..., None])[..., 0]
+    centers = jnp.broadcast_to(jnp.eye(4, dtype=q.dtype), (len(samples), 4, 4))
+    centers = (
+        centers.at[:, :3, :3].set(rotation).at[:, :3, 3].set(samples[:, 3] + offset)
+    )
+    if not compute_bias:
+        zero = jnp.zeros_like(com)
+        return centers, positions, columns, zero, zero, zero, valid
+    omega, alpha = samples[:, -4], samples[:, -2]
+    acceleration = (
+        samples[:, -1]
+        + jnp.cross(alpha, offset)
+        + jnp.cross(omega, jnp.cross(omega, offset))
+    )
+    return centers, positions, columns, omega, alpha, acceleration, valid
 
 
 def eval_mass_motion(
@@ -292,7 +243,7 @@ def _planar_motion(
     retained_columns: Array | None,
     block_schedule: BlockSchedule | None,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
-    """Differentiate three-component poses before lifting at the mass sites.
+    """Propagate planar motion analytically before lifting at the mass sites.
 
     Args:
         motion_traversal: Planar increments and mass site targets.
@@ -310,53 +261,36 @@ def _planar_motion(
         Center poses, node origins, angular and linear columns, angular rates,
         angular and center bias accelerations and validity.
     """
-    evaluate = partial(
-        eval_planar_increments,
+    directions = (
+        velocity_directions if retained_columns is None else velocity_directions[:, :0]
+    )
+    width = directions.shape[1]
+    if compute_bias:
+        directions = jnp.column_stack((directions, v))
+    increments, valid = eval_planar_increments(
         motion_traversal,
         packed_params,
-        reference_abscissas=reference_abscissas,
+        q,
+        reference_abscissas,
+        directions,
+        compute_bias,
     )
-
-    def rates(x: Array) -> tuple[Array, tuple[Array, Array, Array]]:
-        """Apply the planar differential at one configuration.
-
-        Args:
-            x: Planar trial configuration.
-
-        Returns:
-            Node rates with poses, columns and validity.
-        """
-
-        increments, push, ok = jax.linearize(evaluate, x, has_aux=True)
-        velocity, poses, columns = jax.lax.platform_dependent(
-            increments,
-            v,
-            velocity_directions,
-            retained_columns,
-            cpu=partial(
-                compose_planar_motion_cpu,
-                motion_traversal,
-                push=push,
-                block_schedule=block_schedule,
-                compute_bias=compute_bias,
-            ),
-            default=partial(
-                compose_planar_motion_gpu,
-                motion_traversal,
-                push=push,
-                block_schedule=block_schedule,
-                compute_bias=compute_bias,
-            ),
-        )
-        return velocity, (poses, columns, ok)
-
-    if compute_bias:
-        velocity, bias, (poses, columns, valid) = jax.jvp(
-            rates, (q,), (v,), has_aux=True
-        )
-    else:
-        velocity, (poses, columns, valid) = rates(q)
-        bias = velocity
+    world = compose_block_motion(
+        motion_traversal,
+        increments,
+        partial(_compose_planar_motion, compute_bias=compute_bias),
+        block_schedule,
+        1,
+        width,
+    )
+    poses = world[:, 0]
+    columns = (
+        retained_columns
+        if retained_columns is not None
+        else jnp.pad(world[:, 1 : 1 + width].mT, ((0, 0), (2, 1), (0, 0)))
+    )
+    velocity = world[:, -2] if compute_bias else jnp.zeros_like(poses)
+    bias = world[:, -1] if compute_bias else jnp.zeros_like(poses)
     sites = motion_traversal.targets
     origins = jnp.pad(poses[:, 1:], ((0, 0), (0, 1)))
     centers = jax.vmap(se3.from_planar_pose)(poses[sites])
@@ -370,3 +304,31 @@ def _planar_motion(
         + jnp.cross(omega, jnp.cross(omega, offset))
     )
     return centers, origins, columns, omega, alpha, acceleration, valid
+
+
+def _compose_planar_motion(parent: Array, local: Array, *, compute_bias: bool) -> Array:
+    """Propagate planar position, velocity columns and bias through one mount.
+
+    Args:
+        parent: Parent pose and motion rows in world axes.
+        local: Child pose and motion rows in parent axes.
+        compute_bias: Include centripetal and Coriolis terms in the last row.
+
+    Returns:
+        Child pose and motion rows in world axes.
+    """
+    angle = parent[0, 0]
+    c, s = jnp.cos(angle), jnp.sin(angle)
+    x, y = local[:, 1], local[:, 2]
+    dx, dy = c * x - s * y, s * x + c * y
+    spin = jnp.concatenate((jnp.zeros_like(parent[:1, 0]), parent[1:, 0]))
+    x_rate, y_rate = dx - spin * dy[0], dy + spin * dx[0]
+    if compute_bias:
+        rate = spin[-2]
+        x_rate = jnp.concatenate(
+            (x_rate[:-1], (x_rate[-1] - rate * (rate * dx[0] + 2 * dy[-2]))[None])
+        )
+        y_rate = jnp.concatenate(
+            (y_rate[:-1], (y_rate[-1] + rate * (2 * dx[-2] - rate * dy[0]))[None])
+        )
+    return parent + jnp.stack((local[:, 0], x_rate, y_rate), axis=1)

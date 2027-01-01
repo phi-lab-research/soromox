@@ -1,6 +1,7 @@
 """Evaluate attached frames and their velocity maps with shared Lie group operations."""
 
 from collections.abc import Callable
+from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -11,8 +12,8 @@ from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule
 from ...mechanics.scheduling import LevelSchedule
 from ..math.lie_algebra import se2, se3
+from ..math.linear_algebra import small_matrix_product
 from ..math.rotations import quaternion_to_rotation_matrix
-from .configuration import configuration_rate_matrix
 from .joints import eval_joint_motion, eval_screw_motion
 from .links import eval_link_motion
 
@@ -36,6 +37,9 @@ def eval_relative_motion(
     q: Array,
     reference_abscissas: Array,
     metric_intervals: tuple[np.ndarray, Array] | None = None,
+    *,
+    directions: Array | None = None,
+    compute_bias: bool = False,
 ) -> tuple[Array, Array]:
     """Evaluate independent local increments before traversing the tree.
 
@@ -44,56 +48,158 @@ def eval_relative_motion(
         packed_params: Physical fields in one world.
         q: One configuration.
         reference_abscissas: Endpoints for the world.
+        directions: Velocity columns, with physical velocity last for bias.
+        compute_bias: Include angular and origin acceleration.
         metric_intervals: Sample rows and the selected lower bounds in this world.
 
     Returns:
-        Parent relative poses in traversal order and a scalar validity flag.
+        Parent relative poses or compact motion records in traversal order and a scalar validity flag.
     """
     steps = jnp.asarray(motion_traversal.steps, dtype=q.dtype)
     fixed = steps[:, traversal.POSE : traversal.COEFFICIENT_START].reshape(-1, 4, 4)
     uses_quaternion_base = q.shape[0] != len(motion_traversal.strain_basis.components)
+    # Align internal coordinates with velocity indices. Only the free root
+    # reads the quaternion, using q[:4] and geometric directions directly.
+    # All scalar joints and strain modes start after the six root entries.
     values = q[1:] if uses_quaternion_base else q
-    links, _, valid = eval_link_motion(
+    links, rates, biases, valid = eval_link_motion(
         motion_traversal,
         steps,
         packed_params,
         values,
         reference_abscissas,
         metric_intervals=metric_intervals,
+        directions=directions,
+        compute_bias=compute_bias,
     )
     groups = motion_traversal.motion_groups
-    # Keep the local exponentials compact through differentiation. Only
-    # the final poses need to be in parent order for tree propagation.
-    parts = [fixed[groups.fixed]]
+    motions = []
+    joint_rates = []
+    for indices, evaluate in (
+        (groups.joints, eval_joint_motion),
+        (groups.screws, eval_screw_motion),
+    ):
+        if len(indices):
+            motions.append(evaluate(steps[indices], packed_params, values))
+            if directions is not None:
+                joint_rates.append(
+                    jax.vmap(evaluate, in_axes=(None, None, 1), out_axes=-1)(
+                        steps[indices], packed_params, directions
+                    )
+                )
     for group, xi in zip(groups.strain, links, strict=True):
         if group.planar:
-            poses, planar_valid = _planar_increments(xi)
-            valid &= planar_valid
-            parts.append(poses)
-        else:
-            parts.append(jax.vmap(se3.exp)(xi))
-    # Only screws read pitch. Apply the exponential once across all scalar motions.
-    motions = []
-    if len(groups.joints):
-        motions.append(eval_joint_motion(steps[groups.joints], packed_params, values))
-    if len(groups.screws):
-        motions.append(eval_screw_motion(steps[groups.screws], packed_params, values))
-    if motions:
-        parts.append(jax.vmap(se3.exp)(jnp.concatenate(motions)))
-    increments = jnp.concatenate(parts)[groups.order]
+            valid &= jnp.all(xi[:, jnp.array([0, 1, 5])] == 0)
+    if directions is None:
+        parts = [fixed[groups.fixed]]
+        for group, xi in zip(groups.strain, links, strict=True):
+            parts.append(
+                _planar_increments(xi)[0] if group.planar else jax.vmap(se3.exp)(xi)
+            )
+        if motions:
+            parts.append(jax.vmap(se3.exp)(jnp.concatenate(motions)))
+        increments = jnp.concatenate(parts)[groups.order]
+    else:
+        poses = fixed[groups.fixed]
+        vectors = jnp.zeros(
+            (len(poses), 6, directions.shape[1] + int(compute_bias)), dtype=q.dtype
+        )
+        if links or motions:
+            xi = jnp.concatenate((*links, *motions))
+            rates = jnp.concatenate((*rates, *joint_rates))
+            acceleration = (
+                jnp.concatenate((*biases, *(jnp.zeros_like(m) for m in motions)))
+                if compute_bias
+                else None
+            )
+            moving, columns, bias = jax.vmap(se3.exp_motion)(xi, rates, acceleration)
+            if compute_bias:
+                columns = jnp.concatenate((columns, bias[..., None]), axis=2)
+            poses = jnp.concatenate((poses, moving))
+            vectors = jnp.concatenate((vectors, columns))
+        increments = jnp.concatenate(
+            (
+                poses[:, :3, :3],
+                poses[:, None, :3, 3],
+                vectors.mT.reshape(len(poses), -1, 3),
+            ),
+            axis=1,
+        )[groups.order]
     for i in range(1, min(len(motion_traversal.steps), 3)):
         kind = motion_traversal.steps[i, traversal.KIND]
+        if kind not in (traversal.FREE, traversal.PLANAR):
+            continue
         if kind == traversal.FREE:
             valid &= jnp.linalg.norm(q[:4]) > 0
-            increments = (
-                increments.at[i, :3, :3]
-                .set(quaternion_to_rotation_matrix(q[:4]))
-                .at[i, :3, 3]
-                .set(q[4:7])
+            rotation, position = quaternion_to_rotation_matrix(q[:4]), q[4:7]
+        else:
+            pose = se3.from_planar_pose(q[:3])
+            rotation, position = pose[:3, :3], pose[:3, 3]
+        increments = increments.at[i, :3, :3].set(rotation)
+        if directions is None:
+            increments = increments.at[i, :3, 3].set(position)
+        else:
+            columns = (
+                directions[:6]
+                if kind == traversal.FREE
+                else jnp.pad(directions[:3], ((2, 1), (0, 0)))
             )
-        if kind == traversal.PLANAR:
-            increments = increments.at[i].set(se3.from_planar_pose(q[:3]))
+            increments = (
+                increments.at[i, 3]
+                .set(position)
+                .at[i, 4 : 4 + 2 * directions.shape[1]]
+                .set(columns.T.reshape(-1, 3))
+            )
     return increments, valid
+
+
+def motion_matrix_product(left: Array, right: Array) -> Array:
+    """Multiply matrices for pose and motion propagation.
+
+    Preserve the explicit FP32 reduction order because rotation errors
+    accumulate along a chain. Use native matrix multiplication for FP64.
+
+    Args:
+        left: Matrix with shape (..., m, k).
+        right: Matrix with shape (..., k, n) and broadcastable batch axes.
+
+    Returns:
+        Matrix product with shape (..., m, n).
+    """
+    if left.dtype == jnp.float32:
+        return small_matrix_product(left, right)
+    return jax.lax.platform_dependent(
+        left, right, cpu=jnp.matmul, default=small_matrix_product
+    )
+
+
+def compose_node_motion(parent: Array, local: Array, *, compute_bias: bool) -> Array:
+    """Propagate angular and linear columns through a moving attachment.
+
+    Args:
+        parent: Rows for rotation, position, then pairs of angular and linear vectors.
+        local: Child increment with the same ordering in parent axes.
+        compute_bias: Treat the final two vector pairs as velocity and acceleration.
+
+    Returns:
+        Child pose and motion in world axes at the child origin.
+    """
+    rotated = motion_matrix_product(
+        jnp.concatenate((local[:3].T, local[3:])), parent[:3].T
+    )
+    angular = parent[4::2]
+    shift = jnp.cross(angular, rotated[3])
+    spin = angular + rotated[4::2]
+    linear = parent[5::2] + rotated[5::2] + shift
+    if compute_bias:
+        # The moving axes contribute angular transport, centripetal and
+        # twice the relative translational velocity to the acceleration.
+        alpha = spin[-1] + jnp.cross(angular[-2], rotated[-4])
+        acceleration = linear[-1] + jnp.cross(angular[-2], shift[-2] + 2 * rotated[-3])
+        spin = jnp.concatenate((spin[:-1], alpha[None]))
+        linear = jnp.concatenate((linear[:-1], acceleration[None]))
+    motion = jnp.stack((spin, linear), axis=1).reshape(-1, 3)
+    return jnp.concatenate((rotated[:3].T, (parent[3] + rotated[3])[None], motion))
 
 
 def eval_node_motion(
@@ -339,6 +445,9 @@ def eval_frame_motion(
     packed_params: Array,
     q: Array,
     reference_abscissas: Array,
+    *,
+    directions: Array | None = None,
+    compute_bias: bool = False,
 ) -> tuple[Array, Array]:
     """Select the requested frames from the tree traversal.
 
@@ -347,10 +456,17 @@ def eval_frame_motion(
         packed_params: Physical fields in one world.
         q: One configuration.
         reference_abscissas: Reference abscissas in this world.
+        directions: Optional velocity columns, including the time direction last for bias.
+        compute_bias: Propagate convective acceleration along the time direction.
 
     Returns:
-        Homogeneous poses in site order and a scalar validity flag.
+        Homogeneous poses or motion records in site order and a scalar validity flag.
     """
+    compose = (
+        jnp.matmul
+        if directions is None
+        else partial(compose_node_motion, compute_bias=compute_bias)
+    )
     first = motion_traversal.metric_grid_start
     if first:
         rows = motion_traversal.steps
@@ -373,20 +489,78 @@ def eval_frame_motion(
             q,
             reference_abscissas,
             (unique, lower[indices]),
+            directions=directions,
+            compute_bias=compute_bias,
         )
         prefix = np.r_[int(rows[first, traversal.PARENT]), np.arange(first, last + 1)]
-        poses = compose_tree(motion_traversal, increments, jnp.matmul, prefix)
-        result = poses[interval] @ increments[samples]
+        poses = compose_tree(motion_traversal, increments, compose, prefix)
+        result = jax.vmap(compose)(poses[interval], increments[samples])
         if offsets.any():
-            result = result @ increments[targets]
+            result = jax.vmap(compose)(result, increments[targets])
         return result, valid
 
-    return eval_node_motion(
+    increments, valid = eval_relative_motion(
         motion_traversal,
         packed_params,
         q,
         reference_abscissas,
+        directions=directions,
+        compute_bias=compute_bias,
+    )
+    return compose_tree(
+        motion_traversal,
+        increments,
+        compose,
         np.asarray(motion_traversal.targets, dtype=np.int32),
+    ), valid
+
+
+def frame_motion_columns(
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
+    q: Array,
+    reference_abscissas: Array,
+    velocity: Array | None = None,
+) -> tuple[Array, Array, Array | None, Array]:
+    """Evaluate frame poses and analytical velocity maps at the same samples.
+
+    Args:
+        motion_traversal: Attachment tree and ordered frame targets.
+        packed_params: Physical fields for one world.
+        q: Configuration including the optional quaternion.
+        reference_abscissas: Frame coordinates.
+        velocity: Optional tangent for angular and point bias acceleration.
+
+    Returns:
+        Poses, geometric Jacobians, optional convective acceleration and validity.
+    """
+    num_dofs = len(motion_traversal.strain_basis.components)
+    directions = jnp.eye(num_dofs, dtype=q.dtype)
+    if velocity is not None:
+        directions = jnp.column_stack((directions, velocity))
+    records, valid = eval_frame_motion(
+        motion_traversal,
+        packed_params,
+        q,
+        reference_abscissas,
+        directions=directions,
+        compute_bias=velocity is not None,
+    )
+    poses = (
+        jnp.broadcast_to(jnp.eye(4, dtype=q.dtype), (len(records), 4, 4))
+        .at[:, :3, :3]
+        .set(records[:, :3])
+        .at[:, :3, 3]
+        .set(records[:, 3])
+    )
+    vectors = records[:, 4:].reshape(
+        len(records), num_dofs + 2 * int(velocity is not None), 6
+    )
+    return (
+        poses,
+        vectors[:, :num_dofs].mT,
+        vectors[:, -1] if velocity is not None else None,
+        valid,
     )
 
 
@@ -428,25 +602,10 @@ def sample_frames(
         Poses, optional Jacobians with the original sample axes and a domain flag.
     """
 
-    def poses(configuration: Array) -> tuple[Array, tuple[Array, Array]]:
-        """Retain the primal pose for the velocity map.
-
-        Args:
-            configuration: Differentiable coordinates.
-
-        Returns:
-            Pose values with auxiliary transforms and validity.
-        """
-        result = eval_frame_motion(
-            motion_traversal, packed_params, configuration, reference_abscissas
-        )
-        return result[0], result
-
     if jacobian:
-        derivatives, (values, valid) = jax.jacfwd(poses, has_aux=True)(q)
-        columns = point_jacobians(values, derivatives)
-        if q.shape[0] != len(motion_traversal.strain_basis.components):
-            columns = columns @ configuration_rate_matrix(q)
+        values, columns, _, valid = frame_motion_columns(
+            motion_traversal, packed_params, q, reference_abscissas
+        )
         columns = columns.reshape((*motion_traversal.sample_shape, *columns.shape[1:]))
     else:
         columns = None
@@ -465,6 +624,8 @@ def eval_planar_increments(
     packed_params: Array,
     q: Array,
     reference_abscissas: Array,
+    directions: Array,
+    compute_bias: bool,
 ) -> tuple[Array, Array]:
     """Evaluate fixed and deforming planar increments in three coordinates.
 
@@ -472,10 +633,12 @@ def eval_planar_increments(
         motion_traversal: Fixed mounts and planar strain increments.
         packed_params: One row of physical values.
         q: Generalized positions.
+        directions: Velocity columns and optional time direction.
+        compute_bias: Include the quadratic acceleration.
         reference_abscissas: Interval endpoints for this world.
 
     Returns:
-        Relative angle and xy translation at each node, plus validity of the sample.
+        Pose, rates and optional acceleration at each node, plus validity of the sample.
     """
     groups = motion_traversal.motion_groups
     steps = motion_traversal.steps
@@ -487,15 +650,24 @@ def eval_planar_increments(
     )
     for node in motion_traversal.root_translations:
         fixed[groups.fixed == node, 1:] = 0.0
-    increments, _, valid = eval_link_motion(
+    increments, rates, biases, valid = eval_link_motion(
         motion_traversal,
         jnp.asarray(steps, dtype=q.dtype),
         packed_params,
         q,
         reference_abscissas,
+        directions=directions,
+        compute_bias=compute_bias,
     )
     xi = jnp.concatenate(increments)
     valid &= jnp.all(xi[:, jnp.array([0, 1, 5])] == 0)
-    local = jax.vmap(se2.exp_pose)(xi[:, 2:5])
-    ordered = jnp.concatenate((jnp.asarray(fixed, dtype=q.dtype), local))[groups.order]
-    return ordered, valid
+    local = jax.vmap(se2.exp_motion)(
+        xi[:, 2:5],
+        jnp.concatenate(rates)[:, 2:5],
+        jnp.concatenate(biases)[:, 2:5] if compute_bias else None,
+    )
+    mounts = jnp.pad(
+        jnp.asarray(fixed, dtype=q.dtype)[:, None],
+        ((0, 0), (0, local.shape[1] - 1), (0, 0)),
+    )
+    return jnp.concatenate((mounts, local))[groups.order], valid

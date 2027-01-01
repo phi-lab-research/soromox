@@ -56,9 +56,9 @@ def test_inward_pass() -> None:
     )
     params = run.parameters()
     state = run.state(params)
-    solve_block = recursive.solve_block
+    solve_block_stages = recursive.solve_block_stages
 
-    def checked_solve(factor: jax.Array, rhs: jax.Array) -> jax.Array:
+    def checked_solve(factor: jax.Array, rhs: jax.Array) -> tuple[jax.Array, jax.Array]:
         """Check the precision policy during tracing, including on CPU.
 
         Args:
@@ -66,17 +66,17 @@ def test_inward_pass() -> None:
             rhs: Combined coupling and load columns.
 
         Returns:
-            Solution of the local equations.
+            Forward substitution and solution of the local equations.
         """
         assert jax.config.jax_default_matmul_precision == "highest"
-        return solve_block(factor, rhs)
+        return solve_block_stages(factor, rhs)
 
     with (
         jax.default_matmul_precision("tensorfloat32"),
         patch.object(
             motion, "eval_relative_motion", wraps=motion.eval_relative_motion
         ) as traversal,
-        patch.object(recursive, "solve_block", wraps=checked_solve) as solve,
+        patch.object(recursive, "solve_block_stages", wraps=checked_solve) as solve,
         patch.object(jnp.linalg, "cholesky", side_effect=AssertionError),
     ):
         jax.eval_shape(

@@ -1,6 +1,5 @@
 """Rigid transformations from angular and linear exponential coordinates."""
 
-import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -8,7 +7,28 @@ from . import so2, so3
 from .jacobian_coefficients import (
     angle_minus_sine_over_angle_cubed,
     one_minus_cosine_over_angle_squared,
+    translation_coefficients,
 )
+
+
+def bracket(left: Array, right: Array) -> Array:
+    """Evaluate the se(3) bracket over arbitrary trailing column axes.
+
+    Args:
+        left: Left angular and linear components on axis one.
+        right: Right components, broadcastable against left.
+
+    Returns:
+        Angular and linear commutator components on axis one.
+    """
+    a, b = left[:, :3], right[:, :3]
+    return jnp.concatenate(
+        (
+            jnp.cross(a, b, axis=1),
+            jnp.cross(a, right[:, 3:], axis=1) + jnp.cross(left[:, 3:], b, axis=1),
+        ),
+        axis=1,
+    )
 
 
 def exp(xi: Array, eps: float | Array = 1e-10) -> Array:
@@ -72,6 +92,64 @@ def exp_origin_jacobian(xi: Array) -> Array:
         Six by six map to angular velocity and translation rate, both in
         parent axes. The linear rows differentiate the position directly.
     """
-    rotation = so3.left_jacobian(xi[:3])
-    translation = jax.jacfwd(lambda omega: so3.left_jacobian(omega) @ xi[3:])(xi[:3])
-    return jnp.block([[rotation, jnp.zeros_like(rotation)], [translation, rotation]])
+    return exp_motion(xi, jnp.eye(6, dtype=xi.dtype), None)[1]
+
+
+def exp_motion(
+    xi: Array, directions: Array, acceleration: Array | None
+) -> tuple[Array, Array, Array]:
+    """Evaluate a spatial increment and its differential at the displaced origin.
+
+    Args:
+        xi: Angular and linear exponential coordinates.
+        directions: Rates by column. The last column is the time direction
+            when acceleration is supplied.
+        acceleration: Second time derivative of xi or None for columns only.
+
+    Returns:
+        Pose, angular and origin velocity columns, and angular and origin
+        bias acceleration in parent axes.
+    """
+    w, u = xi[:3], xi[3:]
+    dw, du = directions[:3], directions[3:]
+    b, c, db, dc, ddb, ddc = translation_coefficients(w @ w)
+    spin = so3.skew(w)
+    square = spin @ spin
+    identity = jnp.eye(3, dtype=xi.dtype)
+    rotation_map = identity + b * spin + c * square
+    first = spin @ u
+    second = spin @ first
+    # Differentiate J(w) u with respect to w at fixed u.
+    translation_map = (
+        -b * so3.skew(u)
+        - c * (so3.skew(first) + spin @ so3.skew(u))
+        + 2 * jnp.outer(db * first + dc * second, w)
+    )
+    jacobian = jnp.block(
+        [[rotation_map, jnp.zeros_like(rotation_map)], [translation_map, rotation_map]]
+    )
+    bias = jnp.zeros_like(xi)
+    if acceleration is not None:
+        rate = dw[:, -1]
+        rate_spin = so3.skew(rate)
+        rate_square = rate_spin @ spin + spin @ rate_spin
+        speed = 2 * (w @ rate)
+        curvature = 2 * (rate @ rate)
+        # Separate the quadratic term from the linear action on xi''.
+        change = b * rate_spin + c * rate_square + speed * (db * spin + dc * square)
+        second_change = (
+            (ddb * speed**2 + db * curvature) * first
+            + (ddc * speed**2 + dc * curvature) * second
+            + 2 * speed * ((db * rate_spin + dc * rate_square) @ u)
+            + 2 * c * (rate_spin @ (rate_spin @ u))
+        )
+        bias = jnp.concatenate(
+            (
+                rotation_map @ acceleration[:3] + change @ rate,
+                translation_map @ acceleration[:3]
+                + rotation_map @ acceleration[3:]
+                + 2 * (change @ du[:, -1])
+                + second_change,
+            )
+        )
+    return exp(xi), jacobian @ directions, bias

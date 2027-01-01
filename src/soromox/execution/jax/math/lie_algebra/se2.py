@@ -4,7 +4,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from . import so2
-from .jacobian_coefficients import sine_over_angle
+from .jacobian_coefficients import planar_coefficients, sine_over_angle
 
 
 def exp(xi: Array) -> Array:
@@ -50,3 +50,44 @@ def compose_pose(parent: Array, local: Array) -> Array:
     delta, u, v = local
     c, s = jnp.cos(angle), jnp.sin(angle)
     return jnp.stack((angle + delta, x + c * u - s * v, y + s * u + c * v))
+
+
+def exp_motion(xi: Array, directions: Array, acceleration: Array | None) -> Array:
+    """Evaluate a planar increment and its motion at the displaced origin.
+
+    Args:
+        xi: Rotation and two linear exponential coordinates.
+        directions: Coordinate rates by column, with physical velocity last
+            when computing acceleration.
+        acceleration: Second time derivative of xi, or None for columns only.
+
+    Returns:
+        Pose, one row per direction and optional bias acceleration.
+    """
+    angle, x, y = xi
+    a, b, da, db, dda, ddb = planar_coefficients(angle)
+    u, v, w = directions
+    dx, dy = da * x - db * y, db * x + da * y
+    rates = jnp.stack((u, a * v - b * w + dx * u, b * v + a * w + dy * u), axis=1)
+    rows = [jnp.stack((angle, a * x - b * y, b * x + a * y))[None], rates]
+    if acceleration is not None:
+        alpha, ax, ay = acceleration
+        speed = u[-1]
+        rows.append(
+            jnp.stack(
+                (
+                    alpha,
+                    a * ax
+                    - b * ay
+                    + alpha * dx
+                    + 2 * speed * (da * v[-1] - db * w[-1])
+                    + speed**2 * (dda * x - ddb * y),
+                    b * ax
+                    + a * ay
+                    + alpha * dy
+                    + 2 * speed * (db * v[-1] + da * w[-1])
+                    + speed**2 * (ddb * x + dda * y),
+                )
+            )[None]
+        )
+    return jnp.concatenate(rows)

@@ -16,6 +16,7 @@ from ..math.linear_algebra import (
     factor_block,
     small_matrix_product,
     solve_block,
+    solve_block_stages,
     solve_with_factors,
 )
 from .coordinate_impedance import solve_with_coordinate_impedance
@@ -572,10 +573,12 @@ def _condense(
     boundary_width = attachment_map.shape[0]
     inertia_coupling_columns = matrix[boundary_width:, :boundary_width]
     lower = factor_block(matrix[boundary_width:, boundary_width:])
-    solved = solve_block(
+    forward, solved = solve_block_stages(
         lower, jnp.column_stack((inertia_coupling_columns, load[boundary_width:]))
     )
-    update = small_matrix_product(inertia_coupling_columns.T, solved)
+    # Form the Schur update as a Gram matrix. Sharing the forward substitution
+    # keeps both sides symmetric despite roundoff in the backward solve.
+    update = small_matrix_product(forward[:, :boundary_width].T, forward)
     condensed = matrix[:boundary_width, :boundary_width] - update[:, :boundary_width]
     net = load[:boundary_width] - update[:, boundary_width]
     return (

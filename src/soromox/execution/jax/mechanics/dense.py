@@ -1,5 +1,6 @@
 """Solve the unconstrained manipulator equation in one JAX world."""
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -41,7 +42,26 @@ def solve_inertia(
     Returns:
         Solution and the singularity flag for this world.
     """
+    # Equilibrate across physical units. Set the theoretical diagonal
+    # directly to avoid magnifying scale roundoff at small pivots. The
+    # factorization rejects pivots indistinguishable from rounding error.
+    scale = None
+    if matrix.dtype == jnp.float32:
+        diagonal = jnp.diag(matrix)
+        scale = jax.lax.rsqrt(diagonal)
+        matrix = matrix * (scale[:, None] * scale[None, :])
+        valid = (diagonal > 0) & jnp.isfinite(diagonal)
+        matrix = matrix.at[jnp.diag_indices(matrix.shape[0])].set(
+            jnp.where(valid, 1.0, jnp.nan)
+        )
+        if rhs.ndim == 2:
+            scale = scale[:, None]
+        rhs = rhs * scale
     if solve_policy.get() == "mixed":
         result = implicit_solve(matrix, rhs, solve_additional_loads)
-        return result, ~jnp.isfinite(result).all()
-    return cholesky_solve(matrix, rhs, solve_additional_loads)
+        singular = ~jnp.isfinite(result).all()
+    else:
+        result, singular = cholesky_solve(matrix, rhs, solve_additional_loads)
+    if scale is not None:
+        result = scale * result
+    return result, singular
