@@ -1,5 +1,6 @@
 """Lower tree connectivity and material frames to shared SE(3) increments."""
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -206,6 +207,54 @@ class Traversal:
         return ranges
 
 
+@dataclass
+class _BackboneIntegrationPath:
+    """Track the common path from one link base through its resolved grid.
+
+    Attributes:
+        boundaries: Normalized endpoints of the motion increments.
+        cell_indices: Strain cell owning each increment.
+        boundary_nodes: Traversal indices of the boundaries reached so far,
+            starting at the base. Partial frame increments stay independent.
+    """
+
+    boundaries: tuple[float, ...]
+    cell_indices: tuple[int, ...]
+    boundary_nodes: list[int]
+
+    @classmethod
+    def from_link(cls, link: sm.LinkLayout, base: int) -> "_BackboneIntegrationPath":
+        """Resolve the path once for all sites on a link.
+
+        Args:
+            link: Link with a resolved spatial discretization.
+            base: Traversal index of its entrance pose.
+
+        Returns:
+            One exact increment per constant strain cell, or Magnus
+            increments between Gauss sites and quadrature boundaries.
+        """
+        gvs, grid = link.spatial_discretization, link.quadrature
+        assert gvs is not None and grid is not None
+        if gvs.is_constant:
+            cell_indices = tuple(range(gvs.cells))
+            return cls(
+                tuple(i / gvs.cells for i in range(gvs.cells + 1)), cell_indices, [base]
+            )
+
+        # Each span ends with a zero-weight boundary. Reuse the exact node
+        # fractions so a mass site never introduces a second, clipped step.
+        points = gvs.quadrature.points
+        boundaries = [0.0]
+        cell_indices = []
+        for i, right in enumerate(grid.boundaries[1:]):
+            start = i * points
+            boundaries.extend(grid.fractions[start : start + points])
+            boundaries.append(right)
+            cell_indices.extend([grid.cell_indices[start]] * (points + 1))
+        return cls(tuple(boundaries), tuple(cell_indices), [base])
+
+
 class Builder:
     """Share common ancestors across sampled frames and inertias."""
 
@@ -244,6 +293,7 @@ class Builder:
         self.add_field(None, "gravity", 3)
         edges = {edge.child: edge for edge in model.spec.connections}
         self.bases: dict[int, int] = {}
+        self.backbone_paths: dict[int, _BackboneIntegrationPath] = {}
         self.anchors: dict[int, tuple[int, int]] = {}
         indices: Iterable[int] = range(len(model.link_layouts))
         target_index = None
@@ -296,6 +346,9 @@ class Builder:
                 break
             choice = link_layout.spatial_discretization
             if choice is not None:
+                self.backbone_paths[index] = _BackboneIntegrationPath.from_link(
+                    link_layout, self.bases[index]
+                )
                 self.offsets[link] = self.width
                 self.add_field(link, "length")
                 self.add_field(link, "reference_strain", 6)
@@ -463,7 +516,6 @@ class Builder:
                     ):
                         endpoint = np.asarray(endpoint)[list(self.frame_rows)]
                     node = self.backbone(
-                        node,
                         handle.index,
                         1.0 if endpoint is None else endpoint,
                         binding == sm.FrameBinding.ABSCISSA,
@@ -495,64 +547,54 @@ class Builder:
                 nodes[frame] = self.frame(frame)
         return nodes
 
-    def backbone(
-        self, parent: int, index: int, endpoint: Any, is_absolute_abscissa: bool
-    ) -> int:
-        """Split an integration path at cell and quadrature boundaries.
+    def backbone(self, index: int, endpoint: Any, is_absolute_abscissa: bool) -> int:
+        """Reuse complete increments and clip only the path to the requested frame.
 
         Args:
-            parent: Link entrance.
             index: Link traversal index.
-            endpoint: Requested coordinate.
+            endpoint: One shared coordinate or one per world.
             is_absolute_abscissa: Use meters for the endpoint.
 
         Returns:
-            Pose node after the last clipped interval.
+            Pose node of the requested frame.
         """
         link = self.model.link_layouts[index]
         gvs = link.spatial_discretization
-        assert gvs is not None and link.quadrature is not None
-        is_variable_strain = not gvs.is_constant
+        assert gvs is not None
+        path = self.backbone_paths[index]
+        bounds = path.boundaries
+        if is_absolute_abscissa:
+            # Length edits can move a sample across any interval. Shared
+            # queries select the incoming pose for the last step at runtime.
+            stop = len(path.cell_indices)
+            complete = stop - 1 if self.metric_grid_start else 0
+        else:
+            complete = bisect_right(bounds, np.min(endpoint)) - 1
+            stop = bisect_left(bounds, np.max(endpoint))
+
+        first = min(complete, len(path.boundary_nodes) - 1)
+        parent = path.boundary_nodes[first]
         width = gvs.num_coordinates // gvs.cells
-        boundaries = (
-            link.quadrature.boundaries
-            if is_variable_strain
-            else np.linspace(0, 1, gvs.cells + 1)
-        )
-        for left, right in zip(boundaries[:-1], boundaries[1:], strict=True):
-            cell = int((left + right) * 0.5 * gvs.cells)
+        for i in range(first, stop):
+            cell = path.cell_indices[i]
             start = link.v.start + cell * width
-            # Refine variable strain transport independently of mass weights.
-            points = np.linspace(
-                left, right, (gvs.quadrature.points if is_variable_strain else 1) + 1
+            parent = self.add(
+                parent,
+                BACKBONE,
+                self.offsets[link.link],
+                start,
+                start + width,
+                is_variable_strain=not gvs.is_constant,
+                cells=gvs.cells,
+                cell=cell,
+                lower=bounds[i],
+                upper=bounds[i + 1],
+                is_absolute_abscissa=is_absolute_abscissa and i >= complete,
+                is_planar=link.link.strain_plane == "xy",
+                coordinate=1.0 if i < complete else endpoint,
             )
-            for lo, hi in zip(points[:-1], points[1:], strict=True):
-                if not is_absolute_abscissa and np.max(endpoint) <= lo:
-                    return parent
-                # For metric queries the containing interval depends on the
-                # current length. Keep complete intervals once and let each
-                # sample select its own incoming pose and final partial step.
-                shared = self.metric_grid_start > 0 and hi < 1.0
-                end = (
-                    1.0
-                    if shared or (not is_absolute_abscissa and np.min(endpoint) >= hi)
-                    else endpoint
-                )
-                parent = self.add(
-                    parent,
-                    BACKBONE,
-                    self.offsets[link.link],
-                    start,
-                    start + width,
-                    is_variable_strain=is_variable_strain,
-                    cells=gvs.cells,
-                    cell=cell,
-                    lower=lo,
-                    upper=hi,
-                    is_absolute_abscissa=is_absolute_abscissa and not shared,
-                    is_planar=link.link.strain_plane == "xy",
-                    coordinate=end,
-                )
+            if i < complete:
+                path.boundary_nodes.append(parent)
         return parent
 
     def finish(
@@ -721,7 +763,6 @@ def kinematics(
         if (
             gvs is not None
             and not gvs.is_constant
-            and gvs.quadrature.points > 1
             and link.quadrature is not None
             and len(link.quadrature.boundaries) == 2
             and np.any(columns != columns[:1])

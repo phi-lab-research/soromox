@@ -60,8 +60,8 @@ def compose_motion_gpu(
         velocity: Directional transform rates, unused for inertia alone.
         bias: Second transform derivatives at zero generalized acceleration.
         com: Center offsets in the local frames.
-        block_schedule: Block entrances for local derivatives, if requested.
         retained_columns: Compatible velocity columns from projection, if available.
+        block_schedule: Block entrances for local derivatives, if requested.
         compute_bias: Propagate velocities and bias accelerations.
 
     Returns:

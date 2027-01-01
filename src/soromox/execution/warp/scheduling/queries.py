@@ -77,6 +77,9 @@ class QueryCommands:
             params: Physical inputs referenced by the field descriptors.
             signature: Storage signature of the remaining operands.
             launch: Function submitting the complete query.
+
+        Returns:
+            None. Stores the recorded calls for replay.
         """
         self.workspace = workspace
         self.params = params

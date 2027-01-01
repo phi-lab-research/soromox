@@ -656,6 +656,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             generalized_input: Requested acceleration or force.
             outputs: Validated destinations in model order.
             status: Sticky diagnostics in caller order.
+
+        Returns:
+            None. The launches update the selected outputs and diagnostics.
         """
         batch = workspace._cuda_batch
         if batch is not None:

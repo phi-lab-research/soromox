@@ -185,6 +185,9 @@ def store_motion(
         world: Local world index.
         node: Traversal index.
         value: Composed or relative motion.
+
+    Returns:
+        None. Writes the motion to the selected node.
     """
     if workspace.planar_poses.shape[0] == 0:
         workspace.poses[world, node] = value
@@ -255,6 +258,9 @@ def store_column(
         node: Traversal index.
         column: Active coordinate index.
         value: Motion about the reference origin.
+
+    Returns:
+        None. Writes the column to the selected node.
     """
     if workspace.planar_columns.shape[0] > 0:
         workspace.planar_columns[world, node, column] = planar_components(value)
