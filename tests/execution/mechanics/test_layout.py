@@ -1,5 +1,6 @@
 """Check mechanical field offsets and query dimensions without a backend."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -407,6 +408,10 @@ def test_inertia_site_ranges() -> None:
         bending_rod(rolling=False, order=2),
     ):
         motion = layout.build_dynamics_layout(model, 1).mass_traversal
+        # Interleave sites to exercise indexed ranges even on serial chains.
+        motion = replace(
+            motion, targets=np.random.default_rng(42).permutation(motion.targets)
+        )
         count = model.num_generalized_velocities
         paths = []
         dofs = motion.velocity_ranges()
@@ -422,9 +427,14 @@ def test_inertia_site_ranges() -> None:
                 set(range(start, min(count, start + width)))
                 for start in range(0, count, width)
             ]
+            nested = all(path == set(range(len(path))) for path in paths)
+            side = len(tiles)
+            assert len(ranges) == (side if nested else side * (side + 1) // 2)
             for row, left in enumerate(tiles):
                 for column, right in enumerate(tiles[: row + 1]):
-                    first, size, offset = ranges[row * (row + 1) // 2 + column]
+                    first, size, offset = ranges[
+                        row if nested else row * (row + 1) // 2 + column
+                    ]
                     expected = [
                         site
                         for site, path in enumerate(paths)

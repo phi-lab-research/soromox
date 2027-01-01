@@ -254,23 +254,34 @@ def inertia_site_ranges(
         tile_width: Number of velocity coordinates along each tile axis.
 
     Returns:
-        First site, count and optional lookup offset in triangular order,
+        First site, count and optional lookup offset per tile row when all
+        active columns are prefixes, otherwise per lower triangular tile,
         followed by packed site IDs for noncontiguous sets. A negative offset
         selects a contiguous interval. Identical sets share one lookup.
     """
     ranges, indices = active_velocity_dofs_by_node(motion)
     side = (num_dofs + tile_width - 1) // tile_width
     masks = [0] * side
-    for site, node in enumerate(motion.targets):
-        count, offset = map(int, ranges[node])
-        active = range(count) if offset < 0 else indices[offset : offset + count]
-        for tile in {int(index) // tile_width for index in active}:
-            masks[tile] |= 1 << site
+    targets = ranges[motion.targets]
+    nested = np.all(targets[:, 1] < 0)
+    if nested:
+        # A site contributing to row r also contributes to all earlier columns.
+        # Record its last active row, then accumulate the suffix unions once.
+        for site, count in enumerate(targets[:, 0].tolist()):
+            if count:
+                masks[(count - 1) // tile_width] |= 1 << site
+        for row in range(side - 2, -1, -1):
+            masks[row] |= masks[row + 1]
+    else:
+        for site, (count, offset) in enumerate(targets):
+            active = range(count) if offset < 0 else indices[offset : offset + count]
+            for tile in {int(index) // tile_width for index in active}:
+                masks[tile] |= 1 << site
     shared: dict[int, tuple[int, int, int]] = {0: (0, 0, -1)}
     packed: list[int] = []
     bounds = []
     for row, mask in enumerate(masks):
-        for other in masks[: row + 1]:
+        for other in (mask,) if nested else masks[: row + 1]:
             common = mask & other
             if common not in shared:
                 first = (common & -common).bit_length() - 1

@@ -89,7 +89,7 @@ class CudaSiteContributions:
         planar_columns: Angular z and linear xy point velocities for planar sites.
         planar_inertia: Moment of inertia about each center around z.
         moments: Inertia times each angular column, omitted for force queries.
-        site_ranges: First site, count and optional index offset per inertia tile.
+        site_ranges: First site, count and lookup offset per tile row or lower triangle tile.
         site_indices: Ordered common descendants for tiles with gaps.
         loads: Per-site effort contributions and mass in kilograms.
     """

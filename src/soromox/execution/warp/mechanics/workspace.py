@@ -745,11 +745,17 @@ def _allocate_workspace(
                 and isinstance(description, offsets.DynamicsLayout)
                 and use_cuda_projection(num_dofs, motion_traversal)
             ):
+                cache = runtime._workspaces
+                stream = current_stream(device)
+                if getattr(cache, "site_stream", None) != stream:
+                    cache.site_tables = {}
+                    cache.site_stream = stream
                 cuda_dense_stages = allocate_cuda_dense_stages(
                     num_worlds,
                     num_dofs,
                     description.mass_traversal,
                     device,
+                    cache.site_tables,
                     name,
                     use_planar_storage=use_planar_storage,
                 )

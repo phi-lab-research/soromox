@@ -186,7 +186,10 @@ def assemble_tile_or_force(
         # Duplicate the last read on odd edges. Only valid entries are stored.
         next_row = wp.min(row + 1, num_dofs - 1)
         next_column = wp.min(column + 1, num_dofs - 1)
-        bounds = sites.site_ranges[tile_row * (tile_row + 1) // 2 + tile_column]
+        range_index = tile_row
+        if sites.site_ranges.shape[0] != side:
+            range_index = tile_row * (tile_row + 1) // 2 + tile_column
+        bounds = sites.site_ranges[range_index]
         for local in range(bounds[1]):
             site = bounds[0] + local
             if bounds[2] >= 0:

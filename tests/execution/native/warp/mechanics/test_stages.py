@@ -64,6 +64,11 @@ def test_staged_solve(device: str, intervals: int, dtype: str) -> None:
         assert stages is None
         return
     assert stages is not None
+    inertia = (
+        api.allocate_workspace(run, "inertia_matrix").groups[model].cuda_dense_stages
+    )
+    assert inertia.sites.site_ranges.ptr == stages.sites.site_ranges.ptr
+    assert inertia.sites.loads.ptr != stages.sites.loads.ptr
     fused = api.allocate_workspace(run, _FORWARD, fused=True)
     params = run.parameters()
     rng = np.random.default_rng(51)
