@@ -48,7 +48,14 @@ from .cuda.workspace import (
     allocate_cuda_tree_stages,
     use_cuda_projection,
 )
-from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
+from .mechanical_properties import (
+    ATTACHED_BODY,
+    MATERIAL_SECTION,
+    RIGID_AGGREGATE,
+    DynamicsWorkspace,
+    MassProperties,
+    SectionProperties,
+)
 from .motion import MotionWorkspace, PlanarMotion, SpatialMotion, StrainIncrement
 from .recursive import (
     PlanarRecursiveFactors,
@@ -581,6 +588,88 @@ def _allocate_site_cache(
     return allocate((num_entries, num_worlds), dtype=dtype, device=device)
 
 
+def _property_ranges(description: offsets.DynamicsLayout) -> np.ndarray:
+    """Identify the physical fields read by each kind of cached property.
+
+    Args:
+        description: Packed site and traversal layout in physical field order.
+
+    Returns:
+        Start, exclusive end and property kind for contiguous dependent fields.
+        Only rigid aggregates depend on the reference strain.
+    """
+    sites = description.mass_sites
+    width = description.motion_traversal.width
+    dependencies = np.zeros(width, dtype=np.int32)
+    rigid = np.zeros(len(sites), dtype=bool)
+    for start, end in description.site_layout.rigid_site_ranges:
+        rigid[start:end] = True
+    starts, first = np.unique(sites[:, offsets.FIELD].astype(int), return_index=True)
+    for site, start, end in zip(first, starts, [*starts[1:], width], strict=True):
+        if sites[site, offsets.SHAPE] == offsets.BODY:
+            dependencies[start:end] = ATTACHED_BODY
+            continue
+        kind = RIGID_AGGREGATE if rigid[site] else MATERIAL_SECTION
+        dependencies[start:end] = kind
+        length = int(sites[site, offsets.LENGTH])
+        # Length precedes the six reference strain components.
+        dependencies[length : length + (7 if rigid[site] else 1)] = kind
+    boundaries = np.r_[0, np.flatnonzero(np.diff(dependencies)) + 1, width]
+    return np.asarray(
+        [
+            (a, b, dependencies[a])
+            for a, b in zip(boundaries[:-1], boundaries[1:], strict=True)
+            if dependencies[a]
+        ],
+        dtype=np.int32,
+    ).reshape(-1, 3)
+
+
+def _allocate_material_corrections(
+    dynamics: DynamicsWorkspace,
+    ranges: np.ndarray,
+    num_dofs: int,
+    num_worlds: int,
+    device: Any,
+) -> None:
+    """Pack the active lower triangles of a fixed step's material correction.
+
+    Args:
+        dynamics: CUDA workspace belonging to one implicit integrator.
+        ranges: Coordinate bounds and source offset of each mass site.
+        num_dofs: Generalized velocity width.
+        num_worlds: Number of worlds in this layout.
+        device: CUDA device used for projection.
+
+    Returns:
+        None. Joint rows and cross-block pairs require no cache entries.
+    """
+    first_columns = np.arange(1, num_dofs + 1, dtype=np.int32)
+    sources: list[list[int]] = [[] for _ in range(num_dofs)]
+    for site, (first, stop, _) in enumerate(ranges):
+        for row in range(first, stop):
+            sources[row].append(site)
+        if stop > first:
+            first_columns[first:stop] = np.minimum(first_columns[first:stop], first)
+    widths = np.arange(1, num_dofs + 1) - first_columns
+    offsets = np.cumsum(widths) - widths
+    ends = np.cumsum([len(row) for row in sources])
+    dynamics.correction_sources = wp.array(
+        [site for row in sources for site in row], dtype=int, device=device
+    )
+    dynamics.correction_rows = wp.array(
+        np.column_stack(
+            (first_columns, offsets, np.r_[0, ends[:-1]][:num_dofs], ends)
+        ).astype(np.int32),
+        dtype=wp.vec4i,
+        device=device,
+    )
+    dynamics.material_corrections = wp.empty(
+        (int(widths.sum()), num_worlds), dtype=wp.float64, device=device
+    )
+    dynamics.refresh_corrections = wp.empty(num_worlds, dtype=int, device=device)
+
+
 def _allocate_workspace(
     runtime: ModelRuntime,
     name: str,
@@ -715,6 +804,9 @@ def _allocate_workspace(
                     num_sites, num_worlds, int, device, zero=True
                 )
             if description.site_layout.rigid_site_ranges or len(material_sites):
+                dynamics_workspace.property_ranges = wp.array(
+                    _property_ranges(description), dtype=wp.vec3i, device=device
+                )
                 dynamics_workspace.cached_physical_params = wp.empty(
                     (num_worlds, motion_traversal.width),
                     dtype=wp.float64,
@@ -890,6 +982,10 @@ def _allocate_workspace(
                     ranges, dtype=wp.vec3i, device=device
                 )
             if implicit_integrator is not None:
+                if entry_count and (project_sites or cuda_dense_stages is not None):
+                    _allocate_material_corrections(
+                        dynamics_workspace, ranges, num_dofs, num_worlds, device
+                    )
                 dynamics_workspace.stiffness_offsets = wp.array(
                     ranges[:, 2].copy(), dtype=int, device=device
                 )

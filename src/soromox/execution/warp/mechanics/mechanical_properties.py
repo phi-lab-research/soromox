@@ -7,6 +7,8 @@ from ...mechanics import layout
 from ..math.lie_algebra import so3
 from ..math.spatial import Vec6d
 
+MATERIAL_SECTION, RIGID_AGGREGATE, ATTACHED_BODY = 1, 2, 3
+
 
 @wp.struct
 class MassProperties:
@@ -64,6 +66,7 @@ class DynamicsWorkspace:
         impedance_coefficients: Stiffness and damping for each nonzero pair.
         impedance_preload: Spring preload in generalized velocity order.
         elastic_energy_offset: Constant elastic energy contribution in joules.
+        property_ranges: Packed field bounds and the property affected by edits.
         cached_physical_params: Packed physical inputs used to compute each
             world's material and rigid properties. Excludes state and control.
         has_cached_params: Whether each world has initialized its parameter row.
@@ -73,6 +76,10 @@ class DynamicsWorkspace:
         site_stiffness_ranges: First coordinate, exclusive end and storage offset per
             CUDA site for material force and implicit stiffness projection.
         site_inertia_corrections: Packed lower triangles of the site corrections by world.
+        correction_rows: First column, storage offset and bounds in correction_sources.
+        correction_sources: Contributing mass sites in quadrature order per row.
+        material_corrections: Summed implicit inertia corrections per active pair and world.
+        refresh_corrections: Whether to recompute sums after this world's physical edits.
         projected_configuration: Configuration saved by velocity projection, empty outside a bilateral rollout.
         projected_matrix: Physical dense inertia including armature, before factorization.
         reuse_inertia: Whether each world has a matching projected configuration.
@@ -100,6 +107,7 @@ class DynamicsWorkspace:
     impedance_coefficients: wp.array[wp.vec2d]
     impedance_preload: wp.array[wp.float64]
     elastic_energy_offset: wp.float64
+    property_ranges: wp.array[wp.vec3i]
     cached_physical_params: wp.array2d[wp.float64]
     has_cached_params: wp.array[int]
     sections: wp.array2d[SectionProperties]
@@ -107,6 +115,10 @@ class DynamicsWorkspace:
     stiffness_offsets: wp.array[int]
     site_stiffness_ranges: wp.array[wp.vec3i]
     site_inertia_corrections: wp.array2d[wp.float64]
+    correction_rows: wp.array[wp.vec4i]
+    correction_sources: wp.array[int]
+    material_corrections: wp.array2d[wp.float64]
+    refresh_corrections: wp.array[int]
     projected_configuration: wp.array2d[wp.float64]
     projected_matrix: wp.array2d[wp.float64]
     reuse_inertia: wp.array[int]
@@ -304,25 +316,45 @@ def update_cached_params(
         local_world_id: World row within this model group.
 
     Returns:
-        True on first use or after a physical parameter edit, including an
-        in-place device edit. False if this model has no cached fields.
+        True when the rigid aggregate must be evaluated again.
     """
     if dynamics_workspace.has_cached_params.shape[0] == 0:
         return False
-    refresh = dynamics_workspace.has_cached_params[local_world_id] == 0
-    for field_index in range(dynamics_workspace.cached_physical_params.shape[1]):
-        value = packed_params[local_world_id, field_index]
-        if (
-            refresh
-            or dynamics_workspace.cached_physical_params[local_world_id, field_index]
-            != value
-        ):
-            refresh = True
-            dynamics_workspace.cached_physical_params[local_world_id, field_index] = (
-                value
-            )
+    initial = dynamics_workspace.has_cached_params[local_world_id] == 0
+    refresh_rigid = initial
+    refresh_material = initial
+    refresh_body = initial
+    for index in range(dynamics_workspace.property_ranges.shape[0]):
+        bounds = dynamics_workspace.property_ranges[index]
+        changed = bool(False)
+        for field_index in range(bounds[0], bounds[1]):
+            value = packed_params[local_world_id, field_index]
+            if (
+                initial
+                or dynamics_workspace.cached_physical_params[
+                    local_world_id, field_index
+                ]
+                != value
+            ):
+                changed = True
+                dynamics_workspace.cached_physical_params[
+                    local_world_id, field_index
+                ] = value
+        if changed:
+            if bounds[2] == RIGID_AGGREGATE:
+                refresh_rigid = True
+            elif bounds[2] == MATERIAL_SECTION:
+                refresh_material = True
+            else:
+                refresh_body = True
     dynamics_workspace.has_cached_params[local_world_id] = 1
-    if refresh:
+    if dynamics_workspace.refresh_corrections.shape[0] > 0:
+        dynamics_workspace.refresh_corrections[local_world_id] = wp.where(
+            refresh_material, 1, 0
+        )
+    if refresh_material or refresh_body:
         for site in range(dynamics_workspace.section_ready.shape[0]):
-            dynamics_workspace.section_ready[site, local_world_id] = 0
-    return refresh
+            body = int(dynamics_workspace.mass_sites[site, layout.SHAPE]) == layout.BODY
+            if (body and refresh_body) or (not body and refresh_material):
+                dynamics_workspace.section_ready[site, local_world_id] = 0
+    return refresh_rigid

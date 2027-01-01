@@ -35,6 +35,48 @@ def validate_term(sites: CudaSiteContributions, world: int, value: wp.float64) -
 
 
 @wp.func
+def material_inertia_entry(
+    dynamics_workspace: DynamicsWorkspace, world: int, row: int, column: int
+) -> wp.float64:
+    """Reuse the material contribution to one effective inertia entry.
+
+    The unique owner of the lower triangle entry refreshes it after site
+    projection. Physical inertia queries have no correction rows.
+
+    Args:
+        dynamics_workspace: Projection and integrator specific cache.
+        world: Local world row.
+        row: Generalized velocity row.
+        column: Generalized velocity column at or below the diagonal.
+
+    Returns:
+        Time step squared times the summed projected material stiffness.
+    """
+    if (
+        dynamics_workspace.inertia_only
+        or dynamics_workspace.dt <= wp.float64(0.0)
+        or dynamics_workspace.correction_rows.shape[0] == 0
+    ):
+        return wp.float64(0.0)
+    bounds = dynamics_workspace.correction_rows[row]
+    if column < bounds[0]:
+        return wp.float64(0.0)
+    index = bounds[1] + column - bounds[0]
+    if dynamics_workspace.refresh_corrections[world] == 0:
+        return dynamics_workspace.material_corrections[index, world]
+    value = wp.float64(0.0)
+    for source in range(bounds[2], bounds[3]):
+        site = dynamics_workspace.correction_sources[source]
+        strain = dynamics_workspace.site_stiffness_ranges[site]
+        if column >= strain[0]:
+            local_row = row - strain[0]
+            slot = strain[2] + local_row * (local_row + 1) // 2 + column - strain[0]
+            value += dynamics_workspace.site_inertia_corrections[slot, world]
+    dynamics_workspace.material_corrections[index, world] = value
+    return value
+
+
+@wp.func
 def _initial_inertia_entry(
     dynamics_workspace: DynamicsWorkspace,
     world: int,
@@ -62,12 +104,7 @@ def _initial_inertia_entry(
     value = wp.float64(0.0)
     if has_coordinate_terms(dynamics_workspace):
         value = dynamics_workspace.terms[world, index]
-    for site in range(dynamics_workspace.site_stiffness_ranges.shape[0]):
-        bounds = dynamics_workspace.site_stiffness_ranges[site]
-        if column >= bounds[0] and row < bounds[1]:
-            local_row = row - bounds[0]
-            slot = bounds[2] + local_row * (local_row + 1) // 2 + column - bounds[0]
-            value += dynamics_workspace.site_inertia_corrections[slot, world]
+    value += material_inertia_entry(dynamics_workspace, world, row, column)
     if has_cached_projection:
         value += dynamics_workspace.projected_matrix[world, index]
     return value
