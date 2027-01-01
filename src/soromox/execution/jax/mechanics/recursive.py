@@ -82,9 +82,11 @@ def eval_recursive_dynamics(
     local = np.arange(max_block_dofs, dtype=np.int32)
     active = local[None, :] < (stop - first)[:, None]
     indices = np.where(active, first[:, None] + local[None, :], v.size)
-    velocity_directions = jnp.eye(max_block_dofs, dtype=q.dtype)[
-        block_schedule.local_columns
-    ]
+    velocity_directions = (
+        jnp.eye(max_block_dofs, dtype=q.dtype)[block_schedule.local_columns]
+        if dt
+        else None
+    )
     (
         mass,
         com,
@@ -110,8 +112,8 @@ def eval_recursive_dynamics(
         q,
         v,
         reference_abscissas,
-        velocity_directions,
-        com,
+        velocity_directions=None,
+        com=com,
         compute_bias=compute_bias,
         block_schedule=block_schedule,
         retained_columns=None if physical_inertia is None else physical_inertia.columns,

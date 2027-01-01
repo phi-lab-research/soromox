@@ -39,6 +39,7 @@ def eval_relative_motion(
     metric_intervals: tuple[np.ndarray, Array] | None = None,
     *,
     directions: Array | None = None,
+    local_columns: np.ndarray | None = None,
     compute_bias: bool = False,
     compute_mixed_bias: bool = False,
 ) -> tuple[Array, Array]:
@@ -49,10 +50,12 @@ def eval_relative_motion(
         packed_params: Physical fields in one world.
         q: One configuration.
         reference_abscissas: Endpoints for the world.
+        metric_intervals: Sample rows and the selected lower bounds in this world.
         directions: Velocity columns, with physical velocity last for bias.
+        local_columns: Index of each velocity in the repeated local identity.
+            Omit for arbitrary directions. The physical velocity is separate.
         compute_bias: Include angular and origin acceleration.
         compute_mixed_bias: Pair every velocity column with the final physical velocity.
-        metric_intervals: Sample rows and the selected lower bounds in this world.
 
     Returns:
         Parent relative poses or compact motion records in traversal order and a scalar validity flag.
@@ -72,6 +75,7 @@ def eval_relative_motion(
         reference_abscissas,
         metric_intervals=metric_intervals,
         directions=directions,
+        local_columns=local_columns,
         compute_bias=compute_bias,
         compute_mixed_bias=compute_mixed_bias,
     )
@@ -642,6 +646,8 @@ def eval_planar_increments(
     reference_abscissas: Array,
     directions: Array,
     compute_bias: bool,
+    *,
+    local_columns: np.ndarray | None = None,
 ) -> tuple[Array, Array]:
     """Evaluate fixed and deforming planar increments in three coordinates.
 
@@ -649,9 +655,11 @@ def eval_planar_increments(
         motion_traversal: Fixed mounts and planar strain increments.
         packed_params: One row of physical values.
         q: Generalized positions.
+        reference_abscissas: Interval endpoints for this world.
         directions: Velocity columns and optional time direction.
         compute_bias: Include the quadratic acceleration.
-        reference_abscissas: Interval endpoints for this world.
+        local_columns: Index of each velocity in the repeated local identity.
+            Omit for arbitrary directions. The physical velocity is separate.
 
     Returns:
         Pose, rates and optional acceleration at each node, plus validity of the sample.
@@ -673,6 +681,7 @@ def eval_planar_increments(
         q,
         reference_abscissas,
         directions=directions,
+        local_columns=local_columns,
         compute_bias=compute_bias,
     )
     xi = jnp.concatenate(increments)

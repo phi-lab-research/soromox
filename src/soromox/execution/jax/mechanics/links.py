@@ -20,6 +20,7 @@ def eval_link_motion(
     reference_abscissas: Array,
     *,
     directions: Array | None = None,
+    local_columns: np.ndarray | None = None,
     compute_bias: bool = False,
     compute_mixed_bias: bool = False,
     metric_intervals: tuple[np.ndarray, Array] | None = None,
@@ -33,6 +34,8 @@ def eval_link_motion(
         q: Configuration.
         reference_abscissas: Endpoints in meters or link fractions.
         directions: Optional compressed velocity columns in coordinate order.
+        local_columns: Index of each velocity in the repeated local identity.
+            Omit for arbitrary directions. The physical velocity is separate.
         compute_bias: Compute the convective acceleration for the final velocity column.
         compute_mixed_bias: Return mixed acceleration columns for the Coriolis matrix.
         metric_intervals: Sample rows and their lower bounds after length normalization.
@@ -84,7 +87,11 @@ def eval_link_motion(
             rows = rows[:1]
             start = start[:1]
         strain = partial(
-            eval_strain_delta, motion_traversal, rows, packed_params=packed_params
+            eval_strain_delta,
+            motion_traversal,
+            rows,
+            packed_params=packed_params,
+            local_columns=local_columns,
         )
 
         if not group.variable:

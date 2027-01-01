@@ -27,7 +27,7 @@ def eval_motion(
     q: Array,
     v: Array,
     reference_abscissas: Array,
-    velocity_directions: Array,
+    velocity_directions: Array | None,
     com: Array,
     *,
     compute_bias: bool = True,
@@ -42,7 +42,8 @@ def eval_motion(
         q: Configuration in storage order.
         v: Generalized velocities.
         reference_abscissas: Reference abscissas in traversal order.
-        velocity_directions: One simultaneous velocity direction per local block column.
+        velocity_directions: Arbitrary direction columns, or None to evaluate
+            the canonical local columns of block_schedule.
         com: Center of mass offsets in local coordinates.
         compute_bias: Evaluate velocity and bias acceleration for force assembly.
         retained_columns: Compressed columns from projection at the same configuration.
@@ -52,7 +53,21 @@ def eval_motion(
         Center poses, node positions, motion columns at each node origin,
         angular velocities, angular and linear bias accelerations, and validity.
         Positions are relative to the root translation. All vectors use world axes.
+
+    Raises:
+        ValueError: If both velocity_directions and block_schedule are omitted.
     """
+
+    # A schedule also describes where to reset incoming derivatives. Its
+    # presence alone does not imply that caller-supplied directions are local.
+    local_columns = None
+    if velocity_directions is None:
+        if block_schedule is None:
+            raise ValueError("Local velocity directions require a block schedule")
+        local_columns = block_schedule.local_columns
+        velocity_directions = jnp.eye(block_schedule.width, dtype=q.dtype)[
+            local_columns
+        ]
 
     if motion_traversal.is_planar:
         return _planar_motion(
@@ -66,6 +81,7 @@ def eval_motion(
             compute_bias,
             retained_columns,
             block_schedule,
+            local_columns,
         )
 
     directions = (
@@ -80,6 +96,7 @@ def eval_motion(
         q,
         reference_abscissas,
         directions=directions,
+        local_columns=local_columns,
         compute_bias=compute_bias,
     )
     for node in motion_traversal.root_translations:
@@ -145,15 +162,14 @@ def eval_mass_motion(
     """
     schedule = elimination_schedule(motion_traversal)
     local = schedule.local_columns
-    directions = jnp.eye(schedule.width, dtype=q.dtype)[local]
     frames, positions, columns, _, alpha, linear, valid = eval_motion(
         motion_traversal,
         packed_params,
         q,
         v,
         reference_abscissas,
-        directions,
-        com,
+        velocity_directions=None,
+        com=com,
         compute_bias=compute_bias,
         retained_columns=retained_columns,
         block_schedule=schedule,
@@ -242,6 +258,7 @@ def _planar_motion(
     compute_bias: bool,
     retained_columns: Array | None,
     block_schedule: BlockSchedule | None,
+    local_columns: np.ndarray | None,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
     """Propagate planar motion analytically before lifting at the mass sites.
 
@@ -256,6 +273,7 @@ def _planar_motion(
         compute_bias: Request velocities and convective accelerations.
         retained_columns: Compatible columns at the current configuration.
         block_schedule: Block entrances for local derivatives, if requested.
+        local_columns: Local column per velocity index for canonical directions.
 
     Returns:
         Center poses, node origins, angular and linear columns, angular rates,
@@ -274,6 +292,7 @@ def _planar_motion(
         reference_abscissas,
         directions,
         compute_bias,
+        local_columns=local_columns,
     )
     compose = partial(_compose_planar_motion, compute_bias=compute_bias)
     if (

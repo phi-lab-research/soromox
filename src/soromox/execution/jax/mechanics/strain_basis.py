@@ -45,6 +45,8 @@ def eval_strain_delta(
     packed_params: Array,
     q: Array,
     slot: int,
+    *,
+    local_columns: np.ndarray | None = None,
 ) -> Array:
     """Apply active strain modes to one configuration or a batch of directions.
 
@@ -55,6 +57,8 @@ def eval_strain_delta(
         packed_params: Physical parameters of this world.
         q: Coordinates (nv,) or compressed directions (nv, columns).
         slot: Sampling location within the integration interval.
+        local_columns: Static index of the unit direction in each row of a
+            canonical direction matrix. Omit for general direction matrices.
 
     Returns:
         Six strain variations per interval, retaining any trailing direction axis.
@@ -81,6 +85,15 @@ def eval_strain_delta(
         # with one column for every coordinate in the entire mechanism.
         axes = np.arange(6)[:, None] == components[:, None, :]
         basis = jnp.where(axes, weights[:, None, :], 0.0)
+        # With full blocks in local order the gathered direction matrix
+        # is the identity at every sample. Check only static layout data.
+        if (
+            local_columns is not None
+            and width == q.shape[1]
+            and np.all(active)
+            and np.all(local_columns[columns] == np.arange(width))
+        ):
+            return basis
         return basis @ q[columns]
     values = weights * q[columns]
     if np.all(components == components[:1]):
