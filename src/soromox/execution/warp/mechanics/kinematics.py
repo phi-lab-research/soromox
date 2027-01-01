@@ -458,8 +458,8 @@ def eval_increment(
                 )
         store_motion(motion_workspace, local_world_id, node, root_motion)
         return valid
-    compact = motion_workspace.planar_poses.shape[0] > 0
-    if kind == traversal.FIXED and not compact:
+    use_planar_storage = motion_workspace.planar_poses.shape[0] > 0
+    if kind == traversal.FIXED and not use_planar_storage:
         for a in range(4):
             for b in range(4):
                 transform[a, b] = steps[node, traversal.POSE + 4 * a + b]
@@ -484,7 +484,7 @@ def eval_increment(
             )
             if not ok:
                 valid = False
-            if compact:
+            if use_planar_storage:
                 return (
                     eval_planar_increment(
                         motion_workspace,
@@ -525,7 +525,7 @@ def eval_increment(
                 transform = se3.from_planar_pose(se2.exp_pose(planar_components(xi)))
             else:
                 transform = se3.exp(xi)
-    if compact:
+    if use_planar_storage:
         return eval_planar_increment(
             motion_workspace,
             packed_params,

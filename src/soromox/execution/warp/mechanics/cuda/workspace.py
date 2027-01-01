@@ -71,7 +71,7 @@ def allocate_cuda_dense_stages(
     motion_traversal: traversal.Traversal,
     device: Any,
     name: str = "forward_dynamics",
-    compact: bool = False,
+    use_planar_storage: bool = False,
 ) -> CudaDenseStages:
     """Allocate dense projection scratch for active sites only.
 
@@ -80,8 +80,8 @@ def allocate_cuda_dense_stages(
         num_dofs: Generalized velocity width.
         motion_traversal: Motion traversal and mass samples.
         device: CUDA device of the runtime.
-        compact: Use three planar components for each point velocity.
         name: Mechanical query selecting the required columns.
+        use_planar_storage: Store angular z and linear xy components at each mass site.
 
     Returns:
         Private buffers reused by direct queries and prepared launches.
@@ -91,7 +91,7 @@ def allocate_cuda_dense_stages(
     force_only = name in ("coriolis_force", "gravity_force")
     # Adjacent threads handle adjacent worlds at the same site and column.
     # Expose the same (site, world, column) indexing to every consumer.
-    if compact and not force_only:
+    if use_planar_storage and not force_only:
         sites.planar_columns = wp.empty(
             (num_sites, num_dofs, num_worlds), dtype=wp.vec3d, device=device
         ).transpose((0, 2, 1))
@@ -273,18 +273,18 @@ def allocate_cuda_tree_stages(
     num_worlds: int,
     device: Any,
     *,
-    compact: bool,
+    use_planar_storage: bool,
 ) -> CudaRecursiveStages:
     """Prepare independent motion and factor schedules once per layout.
 
     Args:
         motion_traversal: Motion increments and quadrature targets.
         block_schedule: Recursive block partition.
-        compact: Use planar storage for motion and recursive factors.
         rigid_sizes: Rigid group lengths, negative for aggregated members.
         active_sites: Physical rows in projection order or None for serial site assembly.
         num_worlds: Local batch size.
         device: CUDA device selected by the runtime for branch tables and scratch.
+        use_planar_storage: Store three motion components per recursive boundary instead of six.
 
     Returns:
         Reusable branch descriptors and per-world scratch.
@@ -312,7 +312,7 @@ def allocate_cuda_tree_stages(
             ),
             COOPERATIVE[-1],
         )
-    if compact:
+    if use_planar_storage:
         elimination_config = replace(elimination_config, is_planar=True)
     return CudaRecursiveStages(
         motion,
@@ -328,7 +328,7 @@ def allocate_cuda_tree_stages(
         if active_sites is not None
         else (
             PlanarBlockSiteContributions()
-            if compact
+            if use_planar_storage
             else SpatialBlockSiteContributions()
         ),
     )

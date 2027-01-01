@@ -62,7 +62,7 @@ def allocate_impedance_workspace(
     num_blocks: int,
     device: Any,
     *,
-    is_planar: bool = False,
+    use_planar_storage: bool = False,
 ) -> CoordinateImpedanceWorkspace:
     """Prepare only the active impedance directions.
 
@@ -71,7 +71,7 @@ def allocate_impedance_workspace(
         num_worlds: Number of rows sharing this layout.
         num_blocks: Number of eliminated blocks per load.
         device: Warp device for this group.
-        is_planar: Store three components per boundary.
+        use_planar_storage: Store three components per boundary.
 
     Returns:
         Private coupled step storage.
@@ -101,7 +101,7 @@ def allocate_impedance_workspace(
     )
     if device.is_cuda and impedance_rank > 1:
         shape = (impedance_rank, num_worlds, num_blocks)
-        if is_planar:
+        if use_planar_storage:
             impedance_workspace.planar_direction_boundary_vectors = wp.empty(
                 shape, dtype=wp.vec3d, device=device
             )

@@ -335,7 +335,7 @@ def allocate_recursive_factors(
     num_dofs: int,
     device: Any,
     *,
-    is_planar: bool = False,
+    use_planar_storage: bool = False,
 ) -> Any:
     """Allocate local elimination storage once for a model group.
 
@@ -344,13 +344,15 @@ def allocate_recursive_factors(
         num_worlds: Number of local worlds.
         num_dofs: Velocity width per world.
         device: Selected Warp device.
-        is_planar: Use three incoming directions in the world xy plane.
+        use_planar_storage: Use three incoming directions in the world xy plane.
 
     Returns:
         Per-world buffers and immutable traversal tables.
     """
-    result = PlanarRecursiveFactors() if is_planar else SpatialRecursiveFactors()
-    vector = wp.vec3d if is_planar else Vec6d
+    result = (
+        PlanarRecursiveFactors() if use_planar_storage else SpatialRecursiveFactors()
+    )
+    vector = wp.vec3d if use_planar_storage else Vec6d
     result.column_prefixes = wp.array(block_schedule.prefixes, dtype=int, device=device)
     result.elimination_blocks = wp.array(
         block_schedule.blocks, dtype=int, device=device
@@ -358,7 +360,7 @@ def allocate_recursive_factors(
     result.block_sources = wp.array(block_schedule.sources, dtype=int, device=device)
     shape = (num_worlds, len(block_schedule.blocks))
     result.articulated_inertia = wp.empty(
-        shape, dtype=wp.mat33d if is_planar else Mat6, device=device
+        shape, dtype=wp.mat33d if use_planar_storage else Mat6, device=device
     )
     result.boundary_vectors = wp.empty(shape, dtype=vector, device=device)
     result.inertia_coupling_columns = wp.empty(
