@@ -65,12 +65,15 @@ def eval_link_motion(
     values = strain_basis.contractions
     if values.shape[0] > 0 and steps[node, traversal.SAMPLE_START] >= wp.float64(0.0):
         for component in range(6):
-            samples.left[component] = values[node, component, 0, local_world_id]
-            if variable:
-                samples.right[component] = values[node, component, 1, local_world_id]
-            if compute_rates:
-                left_rate[component] = values[node, component, 2, local_world_id]
-                right_rate[component] = values[node, component, 3, local_world_id]
+            slot = strain_basis.component_slots[node, component]
+            if slot >= 0:
+                samples.left[component] = values[slot, 0, local_world_id]
+                if variable:
+                    samples.right[component] = values[slot, 1, local_world_id]
+                if compute_rates:
+                    left_rate[component] = values[slot, 2, local_world_id]
+                    if variable:
+                        right_rate[component] = values[slot, 3, local_world_id]
     else:
         for k in range(
             int(steps[node, traversal.START]), int(steps[node, traversal.STOP])

@@ -603,3 +603,26 @@ def test_packed_tree_projection(device: str) -> None:
             getattr(expected, field).numpy(),
             atol=1e-12,
         )
+
+
+def test_packed_bending_components(device: str) -> None:
+    """Allocate a single contraction per sampled node on a bending rod.
+
+    Args:
+        device: Warp device for the mixed layout.
+    """
+    if device == "cpu":
+        pytest.skip("CUDA contraction storage")
+    rod = bending_rod(rolling=False, order=3)
+    other = serial_model()
+    run = ModelRuntime.from_models([rod, other, rod], backend="warp", device=device)
+    work = api.allocate_workspace(run, "dynamics_terms")
+    row = next(
+        group for group in work._cuda_batch.owners if group.operands.shape[0] == 2
+    )
+    slots = row.component_slots.numpy()
+    active = slots[slots >= 0]
+    assert len(active) > 0
+    np.testing.assert_array_equal(active, np.arange(len(active)))
+    assert np.all(np.count_nonzero(slots >= 0, axis=1) <= 1)
+    assert row.contractions.shape == (len(active), 5, 2)

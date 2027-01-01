@@ -278,7 +278,9 @@ def eval_mass_site(
         node, traversal.SAMPLE_START
     ] >= wp.float64(0.0):
         for component in range(6):
-            delta_xi[component] = values[node, component, 4, world]
+            slot = motion_workspace.strain_basis.component_slots[node, component]
+            if slot >= 0:
+                delta_xi[component] = values[slot, 4, world]
     else:
         for j in range(first, stop):
             coordinate = packed_params[world, configuration_offset + j]

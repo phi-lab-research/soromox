@@ -164,14 +164,14 @@ def compose_cuda_node_pose(
 
 @wp.func
 def initialize_motion_root(
-    motion_workspace: MotionWorkspace, world: int, clear_columns: bool = True
+    motion_workspace: MotionWorkspace, world: int, clear_root_columns: bool = True
 ) -> None:
     """Set the world pose to identity and clear its velocity columns.
 
     Args:
         motion_workspace: Reusable motion buffers.
         world: Local world index.
-        clear_columns: Clear here unless column workers own the root.
+        clear_root_columns: Clear here unless column workers own the root.
 
     Returns:
         None. Initialize node zero before composing local increments.
@@ -179,7 +179,7 @@ def initialize_motion_root(
     root = SpatialMotion()
     root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
     store_motion(motion_workspace, world, 0, root)
-    if clear_columns:
+    if clear_root_columns:
         for j in range(column_count(motion_workspace)):
             store_column(motion_workspace, world, 0, j, Vec6d())
 
@@ -193,7 +193,7 @@ def initialize_cuda_motion(
     dynamics_workspace: DynamicsWorkspace,
     valid: wp.array2d[int],
     world: int,
-    clear_columns: bool = True,
+    clear_root_columns: bool = True,
 ) -> bool:
     """Initialize a world before composing its motion increments.
 
@@ -205,12 +205,12 @@ def initialize_cuda_motion(
         dynamics_workspace: Joint and effort buffers.
         valid: Validity of each local increment.
         world: Group row.
-        clear_columns: Clear the root here for a recursive sweep.
+        clear_root_columns: Clear the root here for a recursive sweep.
 
     Returns:
         Whether the inputs, joint parameters and increments are valid.
     """
-    initialize_motion_root(motion_workspace, world, clear_columns)
+    initialize_motion_root(motion_workspace, world, clear_root_columns)
     match_projection(
         dynamics_workspace, packed_params, world, configuration_offset, num_dofs
     )

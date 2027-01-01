@@ -41,14 +41,15 @@ class AssemblyGroup:
         valid: Validity per motion increment.
         status: Diagnostic codes per world.
         result: Output terms or accelerations.
+        lanes: Cooperative solve width per world.
         site_columns: Active site and velocity pairs for sparse paths.
         bodies: Mass properties evaluated once per site and world.
         stress: Material stress at each site.
         weights: Physical quadrature weights.
-        column_ranges: Index range for each node and strain component.
-        column_indices: Ordered nonzero basis column indices.
+        strain_column_ranges: Node, component and half-open range of active columns.
+        strain_column_indices: Ordered nonzero basis column indices.
+        component_slots: Packed slot per node and component, or -1 when inactive.
         contractions: Two strains, two rates and one endpoint deviation.
-        lanes: Cooperative solve width per world.
     """
 
     operands: wp.array2d[wp.float64]
@@ -65,30 +66,32 @@ class AssemblyGroup:
     bodies: wp.array2d[MassProperties]
     stress: wp.array2d[Vec6d]
     weights: wp.array2d[wp.float64]
-    column_ranges: wp.array2d[wp.vec2i]
-    column_indices: wp.array[int]
-    contractions: wp.array4d[wp.float64]
+    strain_column_ranges: wp.array[wp.vec4i]
+    strain_column_indices: wp.array[int]
+    component_slots: wp.array2d[int]
+    contractions: wp.array3d[wp.float64]
 
 
 @wp.kernel
 def project_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
     """Project one mass sample per thread across all selected models.
 
     Args:
-        groups: Device descriptors in model order.
-        ends: Inclusive last projection index per model.
+        assembly_groups: Device descriptors in model order.
+        work_ends: Inclusive last projection index per model.
 
     Returns:
         None. Write each contribution in its owning model's workspace.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     count = group.operands.shape[0]
     site = local // count
     world = local % count
     physical = resolve_cuda_site_index(group.dynamics, site)
+    group.motion.strain_basis.component_slots = group.component_slots
     group.motion.strain_basis.contractions = group.contractions
     body, stress, weight = eval_cuda_projection_site(
         group.dynamics,
@@ -111,19 +114,19 @@ def project_groups_cuda_kernel(
 
 @wp.kernel
 def project_columns_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
     """Project each site across independent motion columns.
 
     Args:
-        groups: Dense assembly descriptors.
-        ends: Inclusive column work limits.
+        assembly_groups: Dense assembly descriptors.
+        work_ends: Inclusive column work limits.
 
     Returns:
         None. One thread owns each site, column and world.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     count = group.operands.shape[0]
     site = local // count // group.num_dofs
     column = (local // count) % group.num_dofs
@@ -151,29 +154,28 @@ def project_columns_groups_cuda_kernel(
 
 @wp.kernel
 def contract_strain_components_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
     """Contract tabulated modes in their original order within each component.
 
     Args:
-        groups: Packed layouts with sampled strain.
-        ends: Inclusive end of component work for each layout.
+        assembly_groups: Packed layouts with sampled strain.
+        work_ends: Inclusive end of component work for each layout.
 
     Returns:
         None. Store Magnus samples, rates and the implicit endpoint deviation.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     count = group.operands.shape[0]
     world = local % count
-    component = local // count % 6
-    node = 1 + local // count // 6
+    slot = local // count
+    span = group.strain_column_ranges[slot]
+    node = span[0]
+    component = span[1]
     steps = group.motion.steps
     start = int(steps[node, traversal.SAMPLE_START])
-    if start < 0:
-        return
     basis = group.motion.strain_basis
-    span = group.column_ranges[node, component]
     field = int(steps[node, traversal.FIELD])
     length = group.operands[world, field]
     shift = start - int(steps[node, traversal.START])
@@ -183,8 +185,8 @@ def contract_strain_components_cuda_kernel(
     left_rate = wp.float64(0.0)
     right_rate = wp.float64(0.0)
     deviation = wp.float64(0.0)
-    for i in range(span[0], span[1]):
-        column = group.column_indices[i]
+    for i in range(span[2], span[3]):
+        column = group.strain_column_indices[i]
         a = basis.samples[row, column + shift, traversal.LEFT]
         b = basis.samples[row, column + shift, traversal.RIGHT]
         endpoint = basis.samples[row, column + shift, traversal.END]
@@ -201,28 +203,28 @@ def contract_strain_components_cuda_kernel(
         if group.dynamics.dt > wp.float64(0.0):
             q += group.dynamics.dt * v
         deviation += endpoint * q
-    group.contractions[node, component, 0, world] = left
-    group.contractions[node, component, 1, world] = right
-    group.contractions[node, component, 2, world] = left_rate
-    group.contractions[node, component, 3, world] = right_rate
-    group.contractions[node, component, 4, world] = deviation
+    group.contractions[slot, 0, world] = left
+    group.contractions[slot, 1, world] = right
+    group.contractions[slot, 2, world] = left_rate
+    group.contractions[slot, 3, world] = right_rate
+    group.contractions[slot, 4, world] = deviation
 
 
 @wp.kernel
 def assemble_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
     """Reduce independent entries in each model's original site order.
 
     Args:
-        groups: Device descriptors in model order.
-        ends: Inclusive last reduction index per model.
+        assembly_groups: Device descriptors in model order.
+        work_ends: Inclusive last reduction index per model.
 
     Returns:
         None. Write the requested columns in each model's term buffer.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     count = group.operands.shape[0]
     assemble_tile_or_force(
         local // count,
@@ -235,20 +237,21 @@ def assemble_groups_cuda_kernel(
 
 @wp.kernel
 def evaluate_increments_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
     """Evaluate local poses and rates across layouts.
 
     Args:
-        groups: Device workspaces in layout order.
-        ends: Inclusive final thread index per layout.
+        assembly_groups: Device workspaces in layout order.
+        work_ends: Inclusive final thread index per layout.
 
     Returns:
         None. Write results in local world order.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     count = group.operands.shape[0]
+    group.motion.strain_basis.component_slots = group.component_slots
     group.motion.strain_basis.contractions = group.contractions
     evaluate_increment_cuda(
         local // count,
@@ -264,19 +267,19 @@ def evaluate_increments_groups_cuda_kernel(
 
 @wp.kernel
 def compose_poses_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
     """Compose one world per thread across layouts.
 
     Args:
-        groups: Device workspaces in layout order.
-        ends: Inclusive final thread index per layout.
+        assembly_groups: Device workspaces in layout order.
+        work_ends: Inclusive final thread index per layout.
 
     Returns:
         None. Write results in local world order.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     compose_motion_cuda(
         local,
         group.operands,
@@ -291,19 +294,19 @@ def compose_poses_groups_cuda_kernel(
 
 @wp.kernel
 def compose_columns_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
     """Transport one velocity column per thread across layouts.
 
     Args:
-        groups: Device workspaces in layout order.
-        ends: Inclusive final thread index per layout.
+        assembly_groups: Device workspaces in layout order.
+        work_ends: Inclusive final thread index per layout.
 
     Returns:
         None. Write results in local world order.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     compose_motion_column_cuda(
         local // group.num_dofs, local % group.num_dofs, group.motion
     )
@@ -311,19 +314,19 @@ def compose_columns_groups_cuda_kernel(
 
 @wp.kernel
 def compose_terminal_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
     """Compose independent terminal motion across dense layouts.
 
     Args:
-        groups: Device descriptors in layout order.
-        ends: Inclusive final work item per layout.
+        assembly_groups: Device descriptors in layout order.
+        work_ends: Inclusive final work item per layout.
 
     Returns:
         None. Finish every childless motion before projection.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     count = group.valid.shape[1]
     component = local // count
     compose_terminal_motion_cuda(
@@ -337,19 +340,19 @@ def compose_terminal_groups_cuda_kernel(
 
 @wp.kernel
 def solve_dense_groups_cuda_kernel(
-    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
-    """Factor local systems within aligned cooperative groups.
+    """Factor local systems within aligned cooperative assembly_groups.
 
     Args:
-        groups: Device workspaces in layout order.
-        ends: Inclusive final thread index per layout.
+        assembly_groups: Device workspaces in layout order.
+        work_ends: Inclusive final thread index per layout.
 
     Returns:
         None. Write results in local world order.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = assembly_groups[index]
     world = local // group.lanes
     if world < group.operands.shape[0]:
         factor_dense_cuda(
@@ -368,18 +371,18 @@ def solve_dense_groups_cuda_kernel(
 
 @wp.kernel(enable_backward=False, module="unique")
 def evaluate_groups_columns_cuda_kernel(
-    rows: wp.array[AssemblyGroup], ends: wp.array[int]
+    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
 ) -> None:
-    """Evaluate variable strain directions across packed groups.
+    """Evaluate variable strain directions across packed assembly_groups.
 
     Args:
-        rows: Packed layouts.
-        ends: Inclusive final worker per layout.
+        assembly_groups: Packed layouts.
+        work_ends: Inclusive final worker per layout.
 
     Returns:
         None. Write one local column per worker.
     """
-    index, local = locate_work(ends, wp.tid())
-    row = rows[index]
+    index, local = locate_work(work_ends, wp.tid())
+    row = assembly_groups[index]
     count = row.operands.shape[0]
     evaluate_strain_column_cuda(row.motion, row.operands, local // count, local % count)

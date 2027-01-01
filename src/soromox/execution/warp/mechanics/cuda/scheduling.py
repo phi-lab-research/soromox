@@ -74,6 +74,50 @@ def _bind_site_columns(
     return len(pairs)
 
 
+def _bind_strain_components(
+    row: batches.AssemblyGroup,
+    motion: traversal.Traversal,
+    count: int,
+    device: wp.Device,
+) -> int:
+    """Share sampled strain evaluation across worlds.
+
+    Args:
+        row: Dense layout descriptor.
+        motion: Traversal in the same order as the device samples.
+        count: Local world count.
+        device: Device owning all coefficient tables.
+
+    Returns:
+        Number of component work items in this layout.
+    """
+    sampled = np.flatnonzero(motion.steps[:, traversal.SAMPLE_START] >= 0)
+    if not sampled.size:
+        return 0
+    components = np.asarray(motion.strain_basis.components)
+    slots = np.full((len(motion.steps), 6), -1, dtype=np.int32)
+    ranges = []
+    columns = []
+    for node in sampled:
+        first, stop = motion.steps[node, [traversal.START, traversal.STOP]].astype(int)
+        for component in range(6):
+            indices = np.flatnonzero(components[first:stop] == component)
+            if indices.size:
+                slots[node, component] = len(ranges)
+                begin = len(columns)
+                columns.extend(first + indices)
+                ranges.append((node, component, begin, len(columns)))
+    if not ranges:
+        return 0
+    row.component_slots = wp.array(slots, dtype=int, device=device)
+    row.strain_column_indices = wp.array(columns, dtype=int, device=device)
+    row.strain_column_ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
+    row.contractions = wp.empty(
+        (len(ranges), 5, count), dtype=wp.float64, device=device
+    )
+    return len(ranges) * count
+
+
 def bind_cuda_assembly(
     groups: list[_MechanicsBuffers], solve: bool, terms_dtype: str | None = None
 ) -> CudaMechanicsBatch | None:
@@ -127,30 +171,11 @@ def bind_cuda_assembly(
         row.weights = wp.empty(shape, dtype=wp.float64, device=device)
         motion = stages.traversal
         site_columns = _bind_site_columns(row, motion, device)
-        sampled = np.flatnonzero(motion.steps[:, traversal.SAMPLE_START] >= 0)
-        if sampled.size:
-            components = np.asarray(motion.strain_basis.components)
-            ranges = np.zeros((len(motion.steps), 6, 2), dtype=np.int32)
-            columns = []
-            for node in sampled:
-                first, stop = motion.steps[
-                    node, [traversal.START, traversal.STOP]
-                ].astype(int)
-                for component in range(6):
-                    begin = len(columns)
-                    columns.extend(
-                        first + np.flatnonzero(components[first:stop] == component)
-                    )
-                    ranges[node, component] = begin, len(columns)
-            row.column_indices = wp.array(columns, dtype=int, device=device)
-            row.column_ranges = wp.array(ranges, dtype=wp.vec2i, device=device)
-            row.contractions = wp.empty(
-                (len(motion.steps), 6, 5, count), dtype=wp.float64, device=device
-            )
+        component_count = _bind_strain_components(row, motion, count, device)
         descriptors.append(row)
         sizes.append(
             (
-                stages.valid.size * 6 if sampled.size else 0,
+                component_count,
                 stages.valid.size,
                 row.motion.strain_columns.size * count
                 if row.motion.strain_columns is not None
