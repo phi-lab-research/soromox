@@ -21,6 +21,7 @@ from soromox.execution.jax.mechanics.motion import (
     eval_motion,
 )
 from soromox.execution.mechanics import layout, traversal
+from soromox.execution.mechanics.blocks import elimination_schedule
 from tests.cases.mechanisms import (
     CosineBasis,
     bending_rod,
@@ -230,6 +231,77 @@ def test_local_strain_columns() -> None:
             motion_traversal, rows, fraction, packed_params, directions, traversal.LEFT
         )
         np.testing.assert_allclose(columns, dense @ directions, atol=1e-13)
+        schedule = elimination_schedule(motion_traversal)
+        selectors = jnp.eye(schedule.width)[schedule.local_columns]
+        padded = strain_basis.eval_strain_delta(
+            motion_traversal,
+            rows,
+            fraction,
+            packed_params,
+            selectors,
+            traversal.LEFT,
+            local_columns=schedule.local_columns,
+        )
+        np.testing.assert_allclose(padded, dense @ selectors, atol=1e-13)
+
+
+def test_canonical_strain_columns() -> None:
+    """Skip the identity product only for complete local columns in basis order."""
+    proximal, distal = (uniform_rod(name, 0.12) for name in ("proximal", "distal"))
+    model = (
+        sm.ModelSpec(proximal)
+        .attach(distal, parent=proximal.tip)
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=3, strain_components=("kappa_y", "kappa_z")
+            )
+        )
+    )
+    with jax.enable_x64(True):
+        motion_traversal = layout.build_dynamics_layout(model, 1).motion_traversal
+        schedule = elimination_schedule(motion_traversal)
+        params = model.prepare(backend="jax", dtype="float64").parameters()
+        packed_params = jnp.concatenate(
+            [params._leaves[key][0].ravel() for key in motion_traversal.fields]
+        )
+        rows = motion_traversal.steps[
+            motion_traversal.steps[:, traversal.KIND] == traversal.BACKBONE
+        ]
+        fraction = jnp.asarray(rows[:, traversal.LOWER])
+        local = schedule.local_columns
+        identity = jnp.eye(schedule.width)
+        evaluate = partial(
+            strain_basis.eval_strain_delta,
+            motion_traversal,
+            rows,
+            packed_params=packed_params,
+            slot=traversal.LEFT,
+        )
+        direct = partial(evaluate, q=identity[local], local_columns=local)
+        dense = partial(
+            strain_basis.eval_strain_basis,
+            motion_traversal,
+            jnp.asarray(rows),
+            packed_params=packed_params,
+            slot=traversal.LEFT,
+        )
+        expected = dense(fraction)
+        np.testing.assert_allclose(
+            jax.jit(direct)(fraction), expected @ identity[local], atol=1e-13
+        )
+        equations = jax.make_jaxpr(direct)(fraction).jaxpr.eqns
+        assert all(eqn.primitive.name != "dot_general" for eqn in equations)
+        reordered = (local + 1) % schedule.width
+        columns = evaluate(fraction, q=identity[reordered], local_columns=reordered)
+        np.testing.assert_allclose(columns, expected @ identity[reordered], atol=1e-13)
+        arbitrary = jnp.cos(identity[local])
+        np.testing.assert_allclose(
+            evaluate(fraction, q=arbitrary), expected @ arbitrary, atol=1e-13
+        )
+        tangent = jnp.ones_like(fraction)
+        _, derivative = jax.jvp(direct, (fraction,), (tangent,))
+        _, reference = jax.jvp(dense, (fraction,), (tangent,))
+        np.testing.assert_allclose(derivative, reference @ identity[local], atol=1e-13)
 
 
 @pytest.mark.parametrize("case", ["mixed", "serial", "floating", "rigid"])

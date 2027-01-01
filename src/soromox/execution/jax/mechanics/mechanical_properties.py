@@ -20,7 +20,7 @@ def _elastic_force(
         basis: Strain columns at the material sites.
         rotation: Principal axes in the section frame.
         moduli: Principal stiffness components including quadrature weights.
-        q: Internal coordinates in velocity order.
+        q: Internal coordinates or displacement columns in velocity order.
 
     Returns:
         Elastic compensation in generalized coordinates. Only the final
@@ -43,7 +43,7 @@ def _elastic_force(
         modes = jnp.concatenate((bending, local[:, :, 3:]), axis=2)
         weighted = moduli[sites, ..., None] * modes
         stiffness = jnp.einsum("bsij,bsik->bjk", modes, weighted)
-        effort = jnp.einsum("bij,bj->bi", stiffness, q[columns])
+        effort = jnp.einsum("bij,bj...->bi...", stiffness, q[columns])
         force = force.at[columns].add(effort)
     return force
 
@@ -56,7 +56,7 @@ def _mass_properties(
     Args:
         dynamics_layout: Mass sites in quadrature order followed by discrete bodies.
         packed_params: One packed physical row.
-        q: Configuration.
+        q: Configuration or displacement columns in velocity order.
 
     Returns:
         Mass, local center, central inertia, elastic force and domain check.
@@ -254,23 +254,98 @@ def eval_armature_and_passive_terms(
     indices, axes, fields = dynamics_layout.scalar_joint_offsets.T
     axis = packed_params[axes[:, None] + np.arange(3)]
     valid = jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
-    impedance = dynamics_layout.coordinate_impedance
-    if len(impedance.pairs):
-        rows, columns = impedance.pairs.T
-        stiffness, damping = jnp.asarray(impedance.coefficients, dtype=q.dtype).T
-        loads = stiffness * q[columns] + damping * v[columns]
-        passive_force = passive_force.at[rows].add(loads, indices_are_sorted=True)
-        passive_force -= jnp.asarray(impedance.preload, dtype=q.dtype)
-    passive_force = passive_force.at[indices].add(
-        packed_params[fields + layout.STIFFNESS]
-        * (q[indices] - packed_params[fields + layout.REST])
-        + packed_params[fields + layout.DAMPING] * v[indices]
+    passive_force = apply_coordinate_impedance(
+        dynamics_layout, packed_params, q, v, passive_force, include_preload=True
     )
-
     joint_armature = (
         jnp.zeros_like(v).at[indices].set(packed_params[fields + layout.ARMATURE])
     )
     return joint_armature, passive_force, valid
+
+
+def apply_coordinate_impedance(
+    dynamics_layout: layout.DynamicsLayout,
+    packed_params: Array,
+    q: Array,
+    v: Array,
+    force: Array,
+    *,
+    include_preload: bool,
+) -> Array:
+    """Accumulate joint and coupled spring and damper loads.
+
+    Args:
+        dynamics_layout: Joint fields and sparse coordinate impedance.
+        packed_params: Physical fields.
+        q: Displacement vector or columns.
+        v: Velocity vector or columns.
+        force: Distributed elastic contribution.
+        include_preload: Include offsets when evaluating physical loads.
+
+    Returns:
+        Generalized passive force or linear response columns.
+    """
+    indices, _, fields = dynamics_layout.scalar_joint_offsets.T
+    impedance = dynamics_layout.coordinate_impedance
+    if len(impedance.pairs):
+        rows, columns = impedance.pairs.T
+        stiffness, damping = jnp.asarray(impedance.coefficients, dtype=q.dtype).T
+        loads = (stiffness * q[columns].T + damping * v[columns].T).T
+        force = force.at[rows].add(loads, indices_are_sorted=True)
+        if include_preload:
+            force -= jnp.asarray(impedance.preload, dtype=q.dtype)
+    displacement = q[indices].T
+    if include_preload:
+        displacement -= packed_params[fields + layout.REST]
+    loads = (
+        packed_params[fields + layout.STIFFNESS] * displacement
+        + packed_params[fields + layout.DAMPING] * v[indices].T
+    )
+    return force.at[indices].add(loads.T)
+
+
+def passive_matrix(
+    dynamics_layout: layout.DynamicsLayout,
+    packed_params: Array,
+    q: Array,
+    v: Array,
+    *,
+    damping: bool,
+) -> tuple[Array, Array]:
+    """Evaluate the linear passive response to unit coordinate or velocity inputs.
+
+    Args:
+        dynamics_layout: Material and impedance data.
+        packed_params: Physical fields in one world.
+        q: Stored configuration.
+        v: Generalized velocity.
+        damping: Select damping instead of stiffness.
+
+    Returns:
+        Generalized matrix and validity.
+    """
+    identity = jnp.eye(v.size, dtype=v.dtype)
+    zeros = jnp.zeros_like(identity)
+    displacements, speeds = (zeros, identity) if damping else (identity, zeros)
+    _, _, _, elastic, valid = _mass_properties(
+        dynamics_layout, packed_params, displacements
+    )
+    _, axes, _ = dynamics_layout.scalar_joint_offsets.T
+    axis = packed_params[axes[:, None] + np.arange(3)]
+    valid &= jnp.all(jnp.abs(jnp.linalg.norm(axis, axis=1) - 1) < 1e-5)
+    valid &= (
+        jnp.isfinite(packed_params).all()
+        & jnp.isfinite(q).all()
+        & jnp.isfinite(v).all()
+    )
+    return apply_coordinate_impedance(
+        dynamics_layout,
+        packed_params,
+        displacements,
+        speeds,
+        elastic,
+        include_preload=False,
+    ), valid
 
 
 def mechanical_properties(
@@ -297,39 +372,30 @@ def mechanical_properties(
         validity and optional columns of h² K + h D in velocity order.
     """
 
-    def loads(position: Array, velocity: Array) -> tuple[Array, tuple[Array, ...]]:
-        """Evaluate passive loads with mass properties as auxiliary outputs.
-
-        Args:
-            position: Internal configuration in velocity order.
-            velocity: Generalized velocity.
-
-        Returns:
-            Passive loads and the mechanical data independent of the perturbation.
-        """
-        mass, com, inertia, passive_force, valid = _mass_properties(
-            dynamics_layout, packed_params, position
-        )
-        joint_armature, passive_force, joints_valid = eval_armature_and_passive_terms(
-            dynamics_layout, packed_params, position, velocity, passive_force
-        )
-        return passive_force, (mass, com, inertia, joint_armature, valid & joints_valid)
-
-    effective_inertia_correction = None
+    position = q + dt * v if dt else q
+    displacements = position
     if dt:
-        # Only internal coordinates enter the passive law, including at a free root.
-        h = dt
-        passive_force, passive_force_jvp, properties = jax.linearize(
-            loads, q + h * v, v, has_aux=True
-        )
         if velocity_directions is None:
             velocity_directions = jnp.eye(v.size, dtype=v.dtype)
-        effective_inertia_correction = jax.vmap(
-            passive_force_jvp, in_axes=1, out_axes=1
-        )((h * h) * velocity_directions, h * velocity_directions)
-    else:
-        passive_force, properties = loads(q, v)
-    mass, com, inertia, joint_armature, valid = properties
+        displacements = jnp.column_stack((position, velocity_directions))
+    mass, com, inertia, elastic, valid = _mass_properties(
+        dynamics_layout, packed_params, displacements
+    )
+    effective_inertia_correction = None
+    if dt:
+        effective_inertia_correction = apply_coordinate_impedance(
+            dynamics_layout,
+            packed_params,
+            dt**2 * velocity_directions,
+            dt * velocity_directions,
+            dt**2 * elastic[:, 1:],
+            include_preload=False,
+        )
+        elastic = elastic[:, 0]
+    joint_armature, passive_force, joints_valid = eval_armature_and_passive_terms(
+        dynamics_layout, packed_params, position, v, elastic
+    )
+    valid &= joints_valid
     return (
         mass,
         com,

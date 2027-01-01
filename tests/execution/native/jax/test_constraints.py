@@ -23,6 +23,7 @@ from tests.execution.constraint_cases import (
     check_projection_budget,
     check_projection_momentum,
     check_repeated_activations,
+    check_transmission_bias,
     floating_pin,
 )
 from tests.execution.integration_cases import compound_joint, rotor
@@ -702,3 +703,49 @@ def test_projected_compound_motion(
         actual = result.continuation.state
         np.testing.assert_allclose(actual.q, expected.q, atol=1e-11, rtol=1e-10)
         np.testing.assert_allclose(actual.v, expected.v, atol=1e-11, rtol=1e-10)
+
+
+def test_transmission_bias() -> None:
+    """Check moving chord and helical rows with opposite constraint signs."""
+    with jax.enable_x64(True):
+        device = "cuda:0" if jax.default_backend() == "gpu" else "cpu"
+        check_transmission_bias("jax", device, np.asarray)
+
+
+@pytest.mark.parametrize("roll", [0.0, 0.45])
+def test_weld_convective_acceleration(roll: float) -> None:
+    """Check the weld Jacobian and bias against the differentiated position gap.
+
+    Args:
+        roll: Fixed offset breaking alignment with the hinge axis.
+    """
+    with jax.enable_x64(True):
+        tree = compliant_arm()
+        tip = tree.links[1].tip.offset(sm.Transform(rpy=(roll, 0.0, 0.0)))
+        model = tree.constrain("bridge", tree.links[0].tip, tip, kind="weld").build()
+        run = model.prepare(backend="jax", dtype="float64")
+        params = run.parameters()
+        q = jnp.asarray([[0.3, -0.4]])
+        v = jnp.asarray([[0.7, 0.6]])
+
+        def gap(position: jax.Array) -> jax.Array:
+            """Evaluate the six configuration residuals.
+
+            Args:
+                position: Hinge positions.
+
+            Returns:
+                Translation and rotation errors.
+            """
+            state = run.state(params, q=position, v=v)
+            return run.constraint_equations(params, state).values.position_error
+
+        block = run.constraint_equations(params, run.state(params, q=q, v=v)).values
+        jacobian, change = jax.jvp(jax.jacfwd(gap), (q,), (v,))
+        np.testing.assert_allclose(block.jacobian, jacobian[:, :, 0, :], atol=1e-12)
+        expected = change[:, :, 0, :] @ v[0]
+        np.testing.assert_allclose(
+            block.acceleration_bias, expected, rtol=1e-11, atol=1e-12
+        )
+        if roll:
+            assert jnp.linalg.norm(expected[:, 3:]) > 1e-4

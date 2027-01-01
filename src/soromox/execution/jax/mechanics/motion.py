@@ -11,13 +11,13 @@ from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
 from ..math.lie_algebra import se3
 from ..math.lie_algebra.so3 import skew
-from ..math.linear_algebra import small_matrix_product
+from ..math.linear_algebra import motion_matrix_product, small_matrix_product
 from .kinematics import (
     compose_block_motion,
     compose_node_motion,
+    compose_tree,
     eval_planar_increments,
     eval_relative_motion,
-    motion_matrix_product,
 )
 
 
@@ -27,7 +27,7 @@ def eval_motion(
     q: Array,
     v: Array,
     reference_abscissas: Array,
-    velocity_directions: Array,
+    velocity_directions: Array | None,
     com: Array,
     *,
     compute_bias: bool = True,
@@ -42,7 +42,8 @@ def eval_motion(
         q: Configuration in storage order.
         v: Generalized velocities.
         reference_abscissas: Reference abscissas in traversal order.
-        velocity_directions: One simultaneous velocity direction per local block column.
+        velocity_directions: Arbitrary direction columns, or None to evaluate
+            the canonical local columns of block_schedule.
         com: Center of mass offsets in local coordinates.
         compute_bias: Evaluate velocity and bias acceleration for force assembly.
         retained_columns: Compressed columns from projection at the same configuration.
@@ -52,7 +53,21 @@ def eval_motion(
         Center poses, node positions, motion columns at each node origin,
         angular velocities, angular and linear bias accelerations, and validity.
         Positions are relative to the root translation. All vectors use world axes.
+
+    Raises:
+        ValueError: If both velocity_directions and block_schedule are omitted.
     """
+
+    # A schedule also describes where to reset incoming derivatives. Its
+    # presence alone does not imply that caller-supplied directions are local.
+    local_columns = None
+    if velocity_directions is None:
+        if block_schedule is None:
+            raise ValueError("Local velocity directions require a block schedule")
+        local_columns = block_schedule.local_columns
+        velocity_directions = jnp.eye(block_schedule.width, dtype=q.dtype)[
+            local_columns
+        ]
 
     if motion_traversal.is_planar:
         return _planar_motion(
@@ -66,6 +81,7 @@ def eval_motion(
             compute_bias,
             retained_columns,
             block_schedule,
+            local_columns,
         )
 
     directions = (
@@ -80,6 +96,7 @@ def eval_motion(
         q,
         reference_abscissas,
         directions=directions,
+        local_columns=local_columns,
         compute_bias=compute_bias,
     )
     for node in motion_traversal.root_translations:
@@ -145,15 +162,14 @@ def eval_mass_motion(
     """
     schedule = elimination_schedule(motion_traversal)
     local = schedule.local_columns
-    directions = jnp.eye(schedule.width, dtype=q.dtype)[local]
     frames, positions, columns, _, alpha, linear, valid = eval_motion(
         motion_traversal,
         packed_params,
         q,
         v,
         reference_abscissas,
-        directions,
-        com,
+        velocity_directions=None,
+        com=com,
         compute_bias=compute_bias,
         retained_columns=retained_columns,
         block_schedule=schedule,
@@ -242,6 +258,7 @@ def _planar_motion(
     compute_bias: bool,
     retained_columns: Array | None,
     block_schedule: BlockSchedule | None,
+    local_columns: np.ndarray | None,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
     """Propagate planar motion analytically before lifting at the mass sites.
 
@@ -256,6 +273,7 @@ def _planar_motion(
         compute_bias: Request velocities and convective accelerations.
         retained_columns: Compatible columns at the current configuration.
         block_schedule: Block entrances for local derivatives, if requested.
+        local_columns: Local column per velocity index for canonical directions.
 
     Returns:
         Center poses, node origins, angular and linear columns, angular rates,
@@ -274,21 +292,42 @@ def _planar_motion(
         reference_abscissas,
         directions,
         compute_bias,
+        local_columns=local_columns,
     )
-    world = compose_block_motion(
-        motion_traversal,
-        increments,
-        partial(_compose_planar_motion, compute_bias=compute_bias),
-        block_schedule,
-        1,
-        width,
-    )
+    compose = partial(_compose_planar_motion, compute_bias=compute_bias)
+    if (
+        width
+        and block_schedule is not None
+        and not len(block_schedule.prefixes)
+        and np.all(motion_traversal.steps[1:, traversal.KIND] == traversal.BACKBONE)
+        and np.all(
+            motion_traversal.steps[1:, traversal.STOP]
+            > motion_traversal.steps[1:, traversal.START]
+        )
+    ):
+        # Each increment owns its entire local Jacobian. Only transport
+        # poses, velocities and bias through the tree, then rotate all
+        # independent columns together at their parent orientations.
+        records = jnp.concatenate(
+            (increments[:, :1], increments[:, 1 + width :]), axis=1
+        )
+        world = compose_tree(motion_traversal, records, compose)
+        parents = motion_traversal.steps[:, traversal.PARENT].astype(int)
+        angle = world[parents, 0, :1]
+        c, s = jnp.cos(angle), jnp.sin(angle)
+        spin, x, y = jnp.moveaxis(increments[:, 1 : 1 + width], -1, 0)
+        local = jnp.stack((spin, c * x - s * y, s * x + c * y), axis=1)
+        columns = jnp.pad(local, ((0, 0), (2, 1), (0, 0)))
+    else:
+        world = compose_block_motion(
+            motion_traversal, increments, compose, block_schedule, 1, width
+        )
+        columns = (
+            retained_columns
+            if retained_columns is not None
+            else jnp.pad(world[:, 1 : 1 + width].mT, ((0, 0), (2, 1), (0, 0)))
+        )
     poses = world[:, 0]
-    columns = (
-        retained_columns
-        if retained_columns is not None
-        else jnp.pad(world[:, 1 : 1 + width].mT, ((0, 0), (2, 1), (0, 0)))
-    )
     velocity = world[:, -2] if compute_bias else jnp.zeros_like(poses)
     bias = world[:, -1] if compute_bias else jnp.zeros_like(poses)
     sites = motion_traversal.targets
@@ -296,12 +335,14 @@ def _planar_motion(
     centers = jax.vmap(se3.from_planar_pose)(poses[sites])
     offset = small_matrix_product(centers[:, :3, :3], com[..., None])[..., 0]
     centers = centers.at[:, :3, 3].add(offset)
-    omega = jnp.pad(velocity[sites, :1], ((0, 0), (2, 0)))
-    alpha = jnp.pad(bias[sites, :1], ((0, 0), (2, 0)))
-    acceleration = (
-        jnp.pad(bias[sites, 1:], ((0, 0), (0, 1)))
-        + jnp.cross(alpha, offset)
-        + jnp.cross(omega, jnp.cross(omega, offset))
+    spin = velocity[sites, :1]
+    angular_bias = bias[sites, :1]
+    omega = jnp.pad(spin, ((0, 0), (2, 0)))
+    alpha = jnp.pad(angular_bias, ((0, 0), (2, 0)))
+    radial = offset[:, :2]
+    tangent = jnp.stack((-radial[:, 1], radial[:, 0]), axis=1)
+    acceleration = jnp.pad(
+        bias[sites, 1:] + angular_bias * tangent - spin**2 * radial, ((0, 0), (0, 1))
     )
     return centers, origins, columns, omega, alpha, acceleration, valid
 
@@ -332,3 +373,58 @@ def _compose_planar_motion(parent: Array, local: Array, *, compute_bias: bool) -
             (y_rate[:-1], (y_rate[-1] + rate * (2 * dx[-2] - rate * dy[0]))[None])
         )
     return parent + jnp.stack((local[:, 0], x_rate, y_rate), axis=1)
+
+
+def eval_coriolis_columns(
+    motion_traversal: traversal.Traversal,
+    packed_params: Array,
+    q: Array,
+    v: Array,
+    reference_abscissas: Array,
+    com: Array,
+) -> tuple[Array, Array, Array, Array]:
+    """Propagate the velocity Jacobian and mixed bias in a single traversal.
+
+    Args:
+        motion_traversal: Tree and mass targets in assembly order.
+        packed_params: Physical fields for one world.
+        q: Configuration including any root quaternion.
+        v: Generalized velocities.
+        reference_abscissas: Material endpoints for this world.
+        com: Center offsets in local axes.
+
+    Returns:
+        Site rotations, center Jacobians and half the velocity derivative
+        of center bias acceleration, followed by the traversal validity flag.
+    """
+    directions = jnp.column_stack((jnp.eye(v.size, dtype=q.dtype), v))
+    local, valid = eval_relative_motion(
+        motion_traversal,
+        packed_params,
+        q,
+        reference_abscissas,
+        directions=directions,
+        compute_bias=True,
+        compute_mixed_bias=True,
+    )
+    samples = compose_tree(
+        motion_traversal,
+        local,
+        partial(compose_node_motion, compute_bias=True, compute_mixed_bias=True),
+        motion_traversal.targets,
+    )
+    rotation = samples[:, :3]
+    offset = (rotation @ com[..., None]).mT
+    angular = samples[:, 4::2]
+    linear = samples[:, 5::2] + jnp.cross(angular, offset)
+    spin = angular[:, : v.size]
+    omega = angular[:, v.size : v.size + 1]
+    centripetal = 0.5 * (
+        jnp.cross(omega, jnp.cross(spin, offset))
+        + jnp.cross(spin, jnp.cross(omega, offset))
+    )
+    columns = jnp.concatenate((spin, linear[:, : v.size]), axis=2)
+    mixed = jnp.concatenate(
+        (angular[:, v.size + 1 :], linear[:, v.size + 1 :] + centripetal), axis=2
+    )
+    return rotation, columns.mT, mixed.mT, valid

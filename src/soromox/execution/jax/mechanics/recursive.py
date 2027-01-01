@@ -20,6 +20,7 @@ from ..math.linear_algebra import (
     solve_with_factors,
 )
 from .coordinate_impedance import solve_with_coordinate_impedance
+from .dense import solve_composite_inertia
 from .inertia import (
     RecursiveInertia,
     project_planar_inertia,
@@ -41,6 +42,7 @@ def eval_recursive_dynamics(
     v: Array,
     *,
     name: str,
+    assemble_composite_inertia: bool = False,
     generalized_input: Array,
     reference_abscissas: Array,
     solve_additional_loads: Array | None = None,
@@ -49,7 +51,7 @@ def eval_recursive_dynamics(
     dt: float = 0.0,
     impedance_decomposition: CoordinateImpedanceDecomposition | None = None,
 ) -> tuple[Array | tuple[Array, RecursiveInertia], Array]:
-    """Evaluate tree dynamics without materializing station Jacobians or M.
+    """Evaluate tree dynamics from local kinetic blocks and net loads.
 
     Args:
         dynamics_layout: Mass points and traversal.
@@ -58,6 +60,7 @@ def eval_recursive_dynamics(
         q: Configuration in storage coordinates.
         v: Generalized velocities.
         name: Mechanical query to evaluate.
+        assemble_composite_inertia: Assemble the dense matrix of a uniform chain before solving.
         generalized_input: Prescribed acceleration or effort with optional extra load rows.
         reference_abscissas: Reference endpoints in meters or link fractions.
         solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
@@ -79,9 +82,11 @@ def eval_recursive_dynamics(
     local = np.arange(max_block_dofs, dtype=np.int32)
     active = local[None, :] < (stop - first)[:, None]
     indices = np.where(active, first[:, None] + local[None, :], v.size)
-    velocity_directions = jnp.eye(max_block_dofs, dtype=q.dtype)[
-        block_schedule.local_columns
-    ]
+    velocity_directions = (
+        jnp.eye(max_block_dofs, dtype=q.dtype)[block_schedule.local_columns]
+        if dt
+        else None
+    )
     (
         mass,
         com,
@@ -107,8 +112,8 @@ def eval_recursive_dynamics(
         q,
         v,
         reference_abscissas,
-        velocity_directions,
-        com,
+        velocity_directions=None,
+        com=com,
         compute_bias=compute_bias,
         block_schedule=block_schedule,
         retained_columns=None if physical_inertia is None else physical_inertia.columns,
@@ -262,6 +267,18 @@ def eval_recursive_dynamics(
             )[..., 0]
             loads -= _group_sum(projected_loads, owners, count)
         loads -= pack_local_loads(passive_force)
+
+    if assemble_composite_inertia:
+        solution, singular = solve_composite_inertia(
+            blocks, loads, transport, extra_loads, solve_additional_loads
+        )
+        code = jnp.where(singular, int(StatusCode.SINGULAR), 0)
+        code = jnp.where(
+            valid & (singular | jnp.isfinite(solution).all()),
+            code,
+            int(StatusCode.INVALID_INPUT),
+        )
+        return jnp.where(code == 0, solution, jnp.nan), code
 
     def recover_accelerations(
         factors: Array, attachment_maps: Array, solved: Array

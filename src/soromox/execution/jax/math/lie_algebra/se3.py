@@ -1,8 +1,10 @@
 """Rigid transformations from angular and linear exponential coordinates."""
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
+from ..linear_algebra import motion_matrix_product
 from . import so2, so3
 from .jacobian_coefficients import (
     angle_minus_sine_over_angle_cubed,
@@ -104,7 +106,8 @@ def exp_motion(
         xi: Angular and linear exponential coordinates.
         directions: Rates by column. The last column is the time direction
             when acceleration is supplied.
-        acceleration: Second time derivative of xi or None for columns only.
+        acceleration: Second time derivative of xi, or mixed accelerations
+            pairing each preceding column with the final rate. None for rates only.
 
     Returns:
         Pose, angular and origin velocity columns, and angular and origin
@@ -114,42 +117,111 @@ def exp_motion(
     dw, du = directions[:3], directions[3:]
     b, c, db, dc, ddb, ddc = translation_coefficients(w @ w)
     spin = so3.skew(w)
-    square = spin @ spin
+    square = jnp.outer(w, w) - (w @ w) * jnp.eye(3, dtype=w.dtype)
     identity = jnp.eye(3, dtype=xi.dtype)
     rotation_map = identity + b * spin + c * square
-    first = spin @ u
-    second = spin @ first
+    first = jnp.cross(w, u)
+    second = jnp.cross(w, first)
     # Differentiate J(w) u with respect to w at fixed u.
     translation_map = (
         -b * so3.skew(u)
-        - c * (so3.skew(first) + spin @ so3.skew(u))
+        - c * (so3.skew(first) + jnp.outer(u, w) - (w @ u) * identity)
         + 2 * jnp.outer(db * first + dc * second, w)
     )
-    jacobian = jnp.block(
-        [[rotation_map, jnp.zeros_like(rotation_map)], [translation_map, rotation_map]]
+    # Apply the two blocks directly to each velocity column.
+    angular = motion_matrix_product(rotation_map, dw)
+    linear = motion_matrix_product(translation_map, dw) + motion_matrix_product(
+        rotation_map, du
     )
+    if xi.dtype == jnp.float32:
+        # Use the same evaluation order as forward kinematics. A small
+        # pose discrepancy can dominate the solution on coupled branches.
+        pose = exp(xi)
+    else:
+        # Reuse the coefficients and cross products already evaluated above.
+        rotation = identity + (1 - c * (w @ w)) * spin + b * square
+        translation = u + b * first + c * second
+        pose = jnp.block(
+            [
+                [rotation, translation[:, None]],
+                [jnp.array([[0, 0, 0, 1]], dtype=xi.dtype)],
+            ]
+        )
     bias = jnp.zeros_like(xi)
     if acceleration is not None:
-        rate = dw[:, -1]
-        rate_spin = so3.skew(rate)
-        rate_square = rate_spin @ spin + spin @ rate_spin
-        speed = 2 * (w @ rate)
-        curvature = 2 * (rate @ rate)
-        # Separate the quadratic term from the linear action on xi''.
-        change = b * rate_spin + c * rate_square + speed * (db * spin + dc * square)
-        second_change = (
-            (ddb * speed**2 + db * curvature) * first
-            + (ddc * speed**2 + dc * curvature) * second
-            + 2 * speed * ((db * rate_spin + dc * rate_square) @ u)
-            + 2 * c * (rate_spin @ (rate_spin @ u))
-        )
-        bias = jnp.concatenate(
-            (
-                rotation_map @ acceleration[:3] + change @ rate,
-                translation_map @ acceleration[:3]
-                + rotation_map @ acceleration[3:]
-                + 2 * (change @ du[:, -1])
-                + second_change,
+        angular_velocity, linear_velocity = dw[:, -1], du[:, -1]
+
+        def mixed_bias(direction: Array, mixed_acceleration: Array) -> Array:
+            """Apply the symmetric bilinear form of the convective acceleration.
+
+            Args:
+                direction: Angular and linear coordinate rate.
+                mixed_acceleration: Mixed second derivative of the increment.
+
+            Returns:
+                Angular and linear bias paired with the physical rate.
+            """
+            angular_rate, linear_rate = direction[:3], direction[3:]
+            curvature = 2 * (angular_velocity @ angular_rate)
+
+            def change(delta: Array, vector: Array) -> Array:
+                """Apply the change of the rotation Jacobian to a vector.
+
+                Args:
+                    delta: Angular coordinate direction.
+                    vector: Angular or linear rate.
+
+                Returns:
+                    Contribution in parent axes.
+                """
+                a = jnp.cross(w, vector)
+                da = jnp.cross(delta, vector)
+                return (
+                    b * da
+                    + c * (jnp.cross(delta, a) + jnp.cross(w, da))
+                    + 2 * (w @ delta) * (db * a + dc * jnp.cross(w, a))
+                )
+
+            def mixed_translation(left: Array, right: Array) -> Array:
+                """Differentiate the two skew products in the translation.
+
+                Args:
+                    left: Direction of the coefficient derivative.
+                    right: Direction of the skew derivative.
+
+                Returns:
+                    Ordered part of the mixed derivative.
+                """
+                delta = jnp.cross(right, u)
+                return 2 * (w @ left) * (
+                    db * delta + dc * (jnp.cross(right, first) + jnp.cross(w, delta))
+                ) + c * jnp.cross(left, delta)
+
+            product = 4 * (w @ angular_velocity) * (w @ angular_rate)
+            second_change = (
+                (ddb * product + db * curvature) * first
+                + (ddc * product + dc * curvature) * second
+                + mixed_translation(angular_velocity, angular_rate)
+                + mixed_translation(angular_rate, angular_velocity)
             )
-        )
-    return exp(xi), jacobian @ directions, bias
+            return jnp.concatenate(
+                (
+                    rotation_map @ mixed_acceleration[:3]
+                    + 0.5
+                    * (
+                        change(angular_velocity, angular_rate)
+                        + change(angular_rate, angular_velocity)
+                    ),
+                    translation_map @ mixed_acceleration[:3]
+                    + rotation_map @ mixed_acceleration[3:]
+                    + change(angular_velocity, linear_rate)
+                    + change(angular_rate, linear_velocity)
+                    + second_change,
+                )
+            )
+
+        if acceleration.ndim == 1:
+            bias = mixed_bias(directions[:, -1], acceleration)
+        else:
+            bias = jax.vmap(mixed_bias, 1, 1)(directions[:, :-1], acceleration)
+    return pose, jnp.concatenate((angular, linear)), bias

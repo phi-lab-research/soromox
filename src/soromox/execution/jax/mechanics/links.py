@@ -1,5 +1,6 @@
 """Backbone increments at material sites and integration nodes."""
 
+from collections.abc import Callable
 from functools import partial
 
 import jax.numpy as jnp
@@ -19,7 +20,9 @@ def eval_link_motion(
     reference_abscissas: Array,
     *,
     directions: Array | None = None,
+    local_columns: np.ndarray | None = None,
     compute_bias: bool = False,
+    compute_mixed_bias: bool = False,
     metric_intervals: tuple[np.ndarray, Array] | None = None,
 ) -> tuple[tuple[Array, ...], tuple[Array, ...], tuple[Array, ...], Array]:
     """Clip the last interval to each requested reference coordinate.
@@ -31,7 +34,10 @@ def eval_link_motion(
         q: Configuration.
         reference_abscissas: Endpoints in meters or link fractions.
         directions: Optional compressed velocity columns in coordinate order.
+        local_columns: Index of each velocity in the repeated local identity.
+            Omit for arbitrary directions. The physical velocity is separate.
         compute_bias: Compute the convective acceleration for the final velocity column.
+        compute_mixed_bias: Return mixed acceleration columns for the Coriolis matrix.
         metric_intervals: Sample rows and their lower bounds after length normalization.
 
     Returns:
@@ -80,18 +86,32 @@ def eval_link_motion(
         if uniform:
             rows = rows[:1]
             start = start[:1]
+        # Variable strain evaluates two basis samples per Magnus increment.
+        # Keep the shared constant strain contraction intact. Removing its
+        # product slows dense planar rollouts on CPU.
         strain = partial(
-            eval_strain_delta, motion_traversal, rows, packed_params=packed_params
+            eval_strain_delta,
+            motion_traversal,
+            rows,
+            packed_params=packed_params,
+            local_columns=local_columns if group.variable else None,
         )
+
         if not group.variable:
             delta = strain(start, q=q, slot=traversal.END)
             increments.append((initial + delta) * distance[:, None])
             if directions is not None:
                 columns.append(
-                    strain(start, q=directions, slot=traversal.END)
+                    _strain_rates(
+                        strain, directions, compute_bias, start, traversal.END
+                    )
                     * distance[:, None, None]
                 )
-                biases.append(jnp.zeros_like(initial))
+                biases.append(
+                    jnp.zeros_like(
+                        columns[-1][..., :-1] if compute_mixed_bias else initial
+                    )
+                )
             continue
         first = start + width * (0.5 - 3**0.5 / 6)
         second = start + width * (0.5 + 3**0.5 / 6)
@@ -103,10 +123,46 @@ def eval_link_motion(
                 distance,
                 left,
                 right,
-                strain(first, q=directions, slot=traversal.LEFT),
-                strain(second, q=directions, slot=traversal.RIGHT),
+                _strain_rates(strain, directions, compute_bias, first, traversal.LEFT),
+                _strain_rates(
+                    strain, directions, compute_bias, second, traversal.RIGHT
+                ),
                 compute_bias=compute_bias,
+                compute_mixed_bias=compute_mixed_bias,
             )
             columns.append(rates)
             biases.append(bias)
     return tuple(increments), tuple(columns), tuple(biases), valid
+
+
+def _strain_rates(
+    strain: Callable[..., Array],
+    directions: Array,
+    compute_bias: bool,
+    fraction: Array,
+    slot: int,
+) -> Array:
+    """Keep constant direction columns independent of the current speed.
+
+    Args:
+        strain: Bound strain evaluation for this group.
+        directions: Column inputs with optional velocity last.
+        compute_bias: Whether a velocity column is present.
+        fraction: Normalized sample abscissas.
+        slot: Basis sample selector.
+
+    Returns:
+        Strain columns with optional physical rate last.
+    """
+    if not compute_bias:
+        return strain(fraction, q=directions, slot=slot)
+    velocity = strain(fraction, q=directions[:, -1], slot=slot)
+    if directions.shape[1] == 1:
+        return velocity[..., None]
+    return jnp.concatenate(
+        (
+            strain(fraction, q=directions[:, :-1], slot=slot),
+            velocity[..., None],
+        ),
+        axis=2,
+    )

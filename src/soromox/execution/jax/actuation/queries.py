@@ -29,6 +29,22 @@ def _columns(data: Parameters | Control, keys: tuple[tuple, ...]) -> Array:
     return jnp.stack(jnp.broadcast_arrays(*fields), axis=1)
 
 
+def _norm_bias(vector: Array, rate: Array) -> Array:
+    """Evaluate the transverse contribution to a length acceleration.
+
+    Args:
+        vector: Tangent or chord vectors with Cartesian components last.
+        rate: Corresponding time derivatives.
+
+    Returns:
+        Squared transverse speed divided by length.
+    """
+    length = jnp.linalg.norm(vector, axis=-1, keepdims=True)
+    unit = vector / length
+    transverse = rate - unit * jnp.sum(unit * rate, axis=-1, keepdims=True)
+    return jnp.sum(transverse**2, axis=-1) / length[..., 0]
+
+
 def _project_tendons(
     actuation_layout: layout.ActuationLayout,
     params: Parameters,
@@ -36,7 +52,8 @@ def _project_tendons(
     coordinates: Array,
     matrix: Array,
     loads: Array | None,
-) -> tuple[Array, Array, Array]:
+    velocity: Array | None,
+) -> tuple[Array, Array, Array, Array]:
     """Accumulate signed shortening and its virtual work at all routed nodes.
 
     Args:
@@ -45,10 +62,11 @@ def _project_tendons(
         q: Generalized coordinates.
         coordinates: Signed displacements including geared coordinates.
         matrix: Effort projection or one accumulated force column.
+        velocity: Generalized velocity for constraint bias, or None.
         loads: Scaled efforts for direct force projection, otherwise None.
 
     Returns:
-        Updated coordinates, projection and per-world validity.
+        Updated coordinates, projection, per-world validity and transmission bias.
     """
     channels, links, q_start, v_start, num_modes, normalized = (
         actuation_layout.node_indices.T
@@ -105,6 +123,7 @@ def _project_tendons(
     size = jnp.linalg.norm(tangent, axis=-1)
     weight = -length * weight
     coordinates = coordinates.at[:, channels].add(weight * size)
+    bias = jnp.zeros_like(coordinates)
     if width:
         force = (weight * direction / size)[..., None] * tangent
         wrench = jnp.concatenate((jnp.cross(offset, force), force), axis=-1)
@@ -112,6 +131,14 @@ def _project_tendons(
             wrench = wrench.at[..., :3].multiply(scale)
         values = jnp.einsum("wnj,nkj->wnk", wrench, basis)
         v_indices = np.where(active, v_start[:, None] + modes, 0)
+        if velocity is not None:
+            rate = jnp.einsum("wnk,nkj->wnj", velocity[:, v_indices], basis)
+            if np.any(normalized):
+                rate = rate.at[..., :3].multiply(scale)
+            tangent_rate = direction[:, None] * (
+                rate[..., 3:] + jnp.cross(rate[..., :3], offset)
+            )
+            bias = bias.at[:, channels].add(weight * _norm_bias(tangent, tangent_rate))
         if loads is None:
             matrix = matrix.at[:, v_indices, channels[:, None]].add(values)
         else:
@@ -131,9 +158,10 @@ def _project_tendons(
         != np.arange(len(actuation_layout.channels))
     ):
         coordinates = coordinates[:, actuation_layout.projection_channels]
+        bias = bias[:, actuation_layout.projection_channels]
         if loads is None:
             matrix = matrix[:, :, actuation_layout.projection_channels]
-    return coordinates, matrix, jnp.all((length > 0) & (size > 0), axis=1)
+    return coordinates, matrix, jnp.all((length > 0) & (size > 0), axis=1), bias
 
 
 def _span_outlet_matches(
@@ -214,7 +242,10 @@ def resolve(runtime: ModelRuntime) -> Callable:
         external_force: Array | None,
         *,
         compute_efforts: bool,
-    ) -> tuple[dict[Model, ActuationTerms], Status]:
+        include_bias: bool = False,
+    ) -> tuple[
+        dict[Model, ActuationTerms] | tuple[dict[Model, ActuationTerms], Array], Status
+    ]:
         """Evaluate the instantaneous projection and optional command dynamics.
 
         Args:
@@ -222,6 +253,7 @@ def resolve(runtime: ModelRuntime) -> Callable:
             state: Configuration, velocity and actuator state.
             control: Optional command channels.
             external_force: Additional generalized force.
+            include_bias: Return channel convective accelerations with the model results.
             compute_efforts: Apply commands, filters and effort bounds.
 
         Returns:
@@ -284,9 +316,16 @@ def resolve(runtime: ModelRuntime) -> Callable:
             else:
                 matrix = matrix.at[:, velocity_indices, geared_channels].set(gear)
             valid &= jnp.all(gear != 0, axis=1)
+        bias = jnp.zeros_like(coordinates)
         if actuation_layout.length_keys:
-            coordinates, matrix, valid_tendons = _project_tendons(
-                actuation_layout, params, q, coordinates, matrix, loads
+            coordinates, matrix, valid_tendons, bias = _project_tendons(
+                actuation_layout,
+                params,
+                q,
+                coordinates,
+                matrix,
+                loads,
+                v if include_bias else None,
             )
             valid &= valid_tendons
 
@@ -299,17 +338,28 @@ def resolve(runtime: ModelRuntime) -> Callable:
         for channel, offset in actuation_layout.coordinate_offsets:
             coordinates = coordinates.at[:, channel].add(offset)
         for channel, start, end in actuation_layout.chords:
-            first, last = (
-                runtime.forward_kinematics(params, state, f, errors="return")[0]
+            first_response, last_response = (
+                runtime.query("jacobian").evaluate(
+                    params,
+                    state,
+                    target=f,
+                    include_pose=True,
+                    include_bias=include_bias,
+                )[0]
                 for f in (start, end)
             )
-            left, right = (
-                runtime.jacobian(params, state, f, errors="return")[0]
-                for f in (start, end)
-            )
+            first, left = first_response[:2]
+            last, right = last_response[:2]
             delta = last[:, :3, 3] - first[:, :3, 3]
             length = jnp.linalg.norm(delta, axis=1)
             coordinates = coordinates.at[:, channel].add(-length)
+            if include_bias:
+                rate = jnp.einsum("wij,wj->wi", right[:, 3:] - left[:, 3:], v)
+                acceleration = last_response[2][:, 3:] - first_response[2][:, 3:]
+                bias = bias.at[:, channel].add(
+                    -_norm_bias(delta, rate)
+                    - jnp.sum(delta * acceleration, axis=1) / length
+                )
             gradient = jnp.einsum(
                 "wi,wij->wj", delta / length[:, None], left[:, 3:] - right[:, 3:]
             )
@@ -319,6 +369,8 @@ def resolve(runtime: ModelRuntime) -> Callable:
                 matrix = matrix.at[:, :, channel].add(gradient)
         for channel, factor in factors.items():
             coordinates = coordinates.at[:, channel].multiply(factor)
+            if include_bias:
+                bias = bias.at[:, channel].multiply(factor)
             if not compute_efforts:
                 matrix = matrix.at[:, :, channel].multiply(factor[..., None])
         transmission_rates = (
@@ -349,6 +401,10 @@ def resolve(runtime: ModelRuntime) -> Callable:
                 for value in terms
             )
         )
+        if include_bias:
+            return ({model: result}, bias), make_status(
+                ~valid, OPERATION_IDS["actuation"]
+            )
         return {model: result}, make_status(~valid, OPERATION_IDS["actuation"])
 
     return evaluate

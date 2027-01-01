@@ -7,6 +7,7 @@ from .jacobian_coefficients import (
     angle_minus_sine_over_angle_cubed,
     one_minus_cosine_over_angle_squared,
     sine_over_angle,
+    translation_coefficients,
 )
 
 
@@ -161,3 +162,50 @@ def from_planar_rotation(rotation: Array) -> Array:
         3 by 3 rotation that preserves the z axis.
     """
     return jnp.eye(3, dtype=rotation.dtype).at[:2, :2].set(rotation)
+
+
+def rotation_vector_jacobian_and_bias(
+    rotation_vector: Array,
+    angular_jacobian: Array,
+    generalized_velocity: Array,
+    angular_bias_acceleration: Array,
+) -> tuple[Array, Array]:
+    """Map relative angular motion to derivatives of the principal rotation vector.
+
+    Args:
+        rotation_vector: Principal rotation vector.
+        angular_jacobian: Angular velocity columns in the first frame.
+        generalized_velocity: Generalized velocity.
+        angular_bias_acceleration: Relative angular acceleration in the rotating first frame.
+
+    Returns:
+        Logarithm Jacobian and its convective acceleration.
+    """
+    squared = rotation_vector @ rotation_vector
+    small = squared < 0.01
+    half = jnp.sqrt(jnp.where(small, 1, squared)) / 2
+    coefficient = jnp.where(
+        small,
+        1 / 12
+        + squared
+        * (
+            1 / 720
+            + squared * (1 / 30240 + squared * (1 / 1209600 + squared / 47900160))
+        ),
+        (1 - half / jnp.tan(half)) / (4 * half**2),
+    )
+    spin = skew(rotation_vector)
+    inverse = (
+        jnp.eye(3, dtype=rotation_vector.dtype)
+        - 0.5 * spin
+        + coefficient * (spin @ spin)
+    )
+    columns = inverse @ angular_jacobian
+    rate = columns @ generalized_velocity
+    _, c, db, dc, _, _ = translation_coefficients(squared)
+    first = spin @ rate
+    # Differentiate omega = J(rotation_vector) rate and solve for the acceleration.
+    change = 2 * (rotation_vector @ rate) * (
+        db * first + dc * (spin @ first)
+    ) + c * jnp.cross(rate, first)
+    return columns, inverse @ (angular_bias_acceleration - change)
