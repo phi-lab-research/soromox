@@ -125,19 +125,43 @@ def eval_link_motion(
         left, right = left[:, components], right[:, components]
         increments.append(increment(distance, left, right))
         if directions is not None:
+            # Keep basis columns shared under vmap. Preserve the fused FP32
+            # evaluation order for cancellation-sensitive velocity terms.
+            separate = (
+                compute_bias
+                and not compute_mixed_bias
+                and directions.shape[1] > 1
+                and directions.dtype == jnp.float64
+            )
+            if separate:
+                basis_rates, _ = increment_rates(
+                    distance,
+                    left,
+                    right,
+                    strain(first, q=directions[:, :-1], slot=traversal.LEFT)[
+                        :, components
+                    ],
+                    strain(second, q=directions[:, :-1], slot=traversal.RIGHT)[
+                        :, components
+                    ],
+                    compute_bias=False,
+                )
+            inputs = directions[:, -1:] if separate else directions
             rates, bias = increment_rates(
                 distance,
                 left,
                 right,
-                _strain_rates(strain, directions, compute_bias, first, traversal.LEFT)[
+                _strain_rates(strain, inputs, compute_bias, first, traversal.LEFT)[
                     :, components
                 ],
-                _strain_rates(
-                    strain, directions, compute_bias, second, traversal.RIGHT
-                )[:, components],
+                _strain_rates(strain, inputs, compute_bias, second, traversal.RIGHT)[
+                    :, components
+                ],
                 compute_bias=compute_bias,
                 compute_mixed_bias=compute_mixed_bias,
             )
+            if separate:
+                rates = jnp.concatenate((basis_rates, rates), axis=2)
             columns.append(rates)
             biases.append(bias)
     return tuple(increments), tuple(columns), tuple(biases), valid

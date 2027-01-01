@@ -78,6 +78,11 @@ class MotionGroups:
     screws: np.ndarray
     order: np.ndarray
 
+    @cached_property
+    def in_traversal_order(self) -> bool:
+        """Return whether the batches already follow traversal order."""
+        return np.array_equal(self.order, np.arange(self.order.size))
+
     @classmethod
     def from_steps(cls, steps: np.ndarray) -> "MotionGroups":
         """Partition a traversal by the operation performed at each node.
@@ -139,6 +144,16 @@ class Traversal:
 
     metric_grid_start: int = 0
     """First shared interval of a metric frame grid, or zero for static parents."""
+
+    @cached_property
+    def increments_in_world_frame(self) -> bool:
+        """Return whether every increment starts directly at the fixed world origin."""
+        return bool(
+            not self.metric_grid_start
+            and self.steps[0, KIND] == FIXED
+            and np.array_equal(self.steps[0, POSE:COEFFICIENT_START], np.eye(4).ravel())
+            and np.all(self.steps[1:, PARENT] == 0)
+        )
 
     @cached_property
     def is_planar(self) -> bool:

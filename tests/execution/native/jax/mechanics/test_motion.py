@@ -15,6 +15,7 @@ from soromox.execution.jax.mechanics.kinematics import (
     eval_relative_motion,
     point_jacobians,
 )
+from soromox.execution.jax.mechanics.links import eval_link_motion
 from soromox.execution.jax.mechanics.motion import (
     attachment_motion_maps,
     eval_mass_motion,
@@ -438,3 +439,59 @@ def test_planar_mass_motion() -> None:
     reused = eval_mass_motion(*args, compute_bias=True, retained_columns=columns)
     for value, expected in zip(reused, (centers, columns, bias, valid), strict=True):
         np.testing.assert_allclose(value, expected)
+
+
+@pytest.mark.parametrize("planar", [False, True])
+def test_magnus_directions_and_bias(planar: bool) -> None:
+    """Differentiate the primal increments to check arbitrary columns and bias.
+
+    Args:
+        planar: Use a cubic planar rod or an articulated spatial mechanism.
+    """
+    model = bending_rod(rolling=False, order=3) if planar else serial_model()
+    path = layout.build_dynamics_layout(
+        model, 1, sample_polynomials=True
+    ).motion_traversal
+    rng = np.random.default_rng(872)
+    with jax.enable_x64(True):
+        params = model.prepare(
+            backend="jax", device="cpu", dtype="float64"
+        ).parameters()
+        packed = jnp.asarray(
+            np.concatenate(
+                [np.asarray(params._leaves[key][0]).ravel() for key in path.fields]
+            )
+        )
+        q = jnp.asarray(rng.normal(size=model.num_generalized_coordinates) * 0.04)
+        directions = jnp.asarray(rng.normal(size=(q.size, 5)) * 0.1)
+        velocity = directions[:, -1]
+        evaluate = partial(
+            eval_link_motion,
+            path,
+            jnp.asarray(path.steps),
+            packed,
+            reference_abscissas=jnp.asarray(path.reference_abscissas[0]),
+            planar=path.is_planar,
+        )
+
+        def increments(position: jax.Array) -> jax.Array:
+            """Evaluate the primal motion without requesting any rates.
+
+            Args:
+                position: Generalized coordinates.
+
+            Returns:
+                Stacked exponential coordinates for the backbone increments.
+            """
+            return jnp.concatenate(evaluate(position)[0])
+
+        _, columns, bias, valid = evaluate(q, directions=directions, compute_bias=True)
+        jacobian = jax.jacfwd(increments)
+        expected, derivative = jax.jvp(jacobian, (q,), (velocity,))
+        assert valid
+        np.testing.assert_allclose(
+            jnp.concatenate(columns), expected @ directions, atol=1e-13
+        )
+        np.testing.assert_allclose(
+            jnp.concatenate(bias), derivative @ velocity, atol=1e-13
+        )

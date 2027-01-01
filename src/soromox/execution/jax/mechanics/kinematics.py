@@ -695,4 +695,5 @@ def eval_planar_increments(
         jnp.asarray(fixed, dtype=q.dtype)[:, None],
         ((0, 0), (0, local.shape[1] - 1), (0, 0)),
     )
-    return jnp.concatenate((mounts, local))[groups.order], valid
+    combined = jnp.concatenate((mounts, local))
+    return (combined if groups.in_traversal_order else combined[groups.order]), valid
