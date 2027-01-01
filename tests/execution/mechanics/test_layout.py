@@ -446,3 +446,23 @@ def test_inertia_site_ranges() -> None:
                         else indices[offset : offset + size]
                     )
                     assert list(actual) == expected
+
+
+def test_terminal_motion_nodes() -> None:
+    """Every independent sample depends only on a parent in the ordered pass."""
+    for model in (
+        serial_model(),
+        mixed_rod_tree(),
+        bending_rod(rolling=False, order=2),
+    ):
+        motion = layout.build_dynamics_layout(model, 1).motion_traversal
+        internal, terminal = motion.partition_motion_nodes()
+        np.testing.assert_array_equal(
+            np.sort(np.concatenate((internal, terminal))),
+            np.arange(1, len(motion.steps)),
+        )
+        parents = set(motion.steps[1:, traversal.PARENT].astype(int))
+        assert parents <= set(internal) | {0}
+        if len(terminal):
+            assert set(internal) <= parents
+        assert np.all(np.diff(internal) > 0)

@@ -895,6 +895,15 @@ def _allocate_workspace(
                 dynamics_workspace.site_inertia_corrections = _allocate_site_cache(
                     entry_count, num_worlds, wp.float64, device
                 )
+        if cuda_dense_stages is not None:
+            internal, terminal = motion_traversal.partition_motion_nodes()
+            if len(terminal):
+                motion_workspace.internal_nodes = wp.array(
+                    internal, dtype=int, device=device
+                )
+                motion_workspace.terminal_nodes = wp.array(
+                    terminal, dtype=int, device=device
+                )
         cuda_frame_valid = None
         if (
             device.is_cuda

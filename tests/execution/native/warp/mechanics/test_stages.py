@@ -17,6 +17,7 @@ from soromox.execution.warp.mechanics.cuda import workspace
 from soromox.execution.warp.mechanics.inertia_solve import EffectiveInertiaFactors
 from soromox.execution.warp.mechanics.kernels.cuda.dense import dense_threads_per_world
 from soromox.execution.warp.mechanics.kernels.cuda.motion import (
+    compose_terminal_motion_cuda_kernel,
     evaluate_strain_columns_cuda_kernel,
 )
 from tests.cases.mechanisms import (
@@ -33,6 +34,7 @@ _STAGES = (
     evaluate_strain_columns_cuda_kernel,
     kernels.compose_motion_cuda_kernel,
     kernels.compose_motion_columns_cuda_kernel,
+    compose_terminal_motion_cuda_kernel,
     kernels.project_sites_cuda_kernel,
     kernels.assemble_terms_cuda_kernel,
     kernels.solve_forward_dynamics_cuda_kernel,

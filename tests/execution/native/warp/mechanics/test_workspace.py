@@ -16,6 +16,9 @@ from soromox.execution.warp.mechanics import workspace as mechanics_workspace
 from soromox.execution.warp.mechanics.kernels.cuda.assembly import (
     export_terms_cuda_kernel,
 )
+from soromox.execution.warp.mechanics.kernels.cuda.motion import (
+    compose_terminal_motion_cuda_kernel,
+)
 from soromox.execution.warp.mechanics.kernels.operands import (
     validate_float32_output_kernel,
 )
@@ -196,6 +199,14 @@ def test_mechanics_launches(device: str, name: str) -> None:
                 (
                     kernels.compose_motion_columns_cuda_kernel,
                     (1, rod.num_generalized_velocities),
+                ),
+                (
+                    compose_terminal_motion_cuda_kernel,
+                    (
+                        work.groups[rod].motion_workspace.terminal_nodes.size,
+                        rod.num_generalized_velocities + 1,
+                        1,
+                    ),
                 ),
                 (kernels.project_sites_cuda_kernel, stages.sites.loads.shape[:2]),
                 (kernels.assemble_terms_cuda_kernel, (stages.assembly_size, 1)),

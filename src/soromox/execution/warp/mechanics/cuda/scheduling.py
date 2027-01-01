@@ -76,6 +76,9 @@ def bind_cuda_assembly(
                 else 0,
                 count,
                 model.num_generalized_velocities * count,
+                row.motion.terminal_nodes.size * (row.num_dofs + 1) * count
+                if row.motion.terminal_nodes is not None
+                else 0,
                 stages.sites.loads.shape[0] * count,
                 stages.assembly_size * count,
                 aligned_thread_count(count, width) if solve else 0,
@@ -87,6 +90,7 @@ def bind_cuda_assembly(
         batches.evaluate_groups_columns_cuda_kernel,
         batches.compose_poses_groups_cuda_kernel,
         batches.compose_columns_groups_cuda_kernel,
+        batches.compose_terminal_groups_cuda_kernel,
         batches.project_groups_cuda_kernel,
         batches.assemble_groups_cuda_kernel,
         batches.solve_dense_groups_cuda_kernel,
