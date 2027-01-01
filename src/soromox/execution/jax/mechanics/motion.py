@@ -363,7 +363,14 @@ def _planar_motion(
         local_columns=local_columns,
     )
     compose = partial(_compose_planar_motion, compute_bias=compute_bias)
-    if (
+    if motion_traversal.increments_in_world_frame:
+        world = increments
+        columns = (
+            retained_columns
+            if retained_columns is not None
+            else world[:, 1 : 1 + width].mT
+        )
+    elif (
         width
         and block_schedule is not None
         and not len(block_schedule.prefixes)

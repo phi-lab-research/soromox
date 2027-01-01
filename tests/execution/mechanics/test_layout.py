@@ -466,3 +466,24 @@ def test_terminal_motion_nodes() -> None:
         if len(terminal):
             assert set(internal) <= parents
         assert np.all(np.diff(internal) > 0)
+
+
+def test_static_increment_identities() -> None:
+    """Only remove fixed identity parents and permutations in traversal order."""
+    model = sm.ModelSpec(uniform_rod("beam", 0.2)).build(
+        spatial_discretization=sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    )
+    motion = layout.build_dynamics_layout(model, 1).motion_traversal
+    assert motion.increments_in_world_frame
+    assert motion.motion_groups.in_traversal_order
+    assert not replace(
+        motion.motion_groups, order=motion.motion_groups.order[::-1]
+    ).in_traversal_order
+    for row, column, value in (
+        (0, traversal.KIND, traversal.FREE),
+        (0, traversal.POSE + 3, 0.01),
+        (2, traversal.PARENT, 1),
+    ):
+        changed = motion.steps.copy()
+        changed[row, column] = value
+        assert not replace(motion, steps=changed).increments_in_world_frame
