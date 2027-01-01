@@ -127,13 +127,29 @@ class BoundOperation:
         """Identify all fixed buffers.
 
         Returns:
-            Device addresses, dimensions, strides and dtypes.
+            Output keys, input field keys and the ordered buffer signature.
         """
         return (
             tuple(self.out) if isinstance(self.out, dict) else None,
             tuple(tuple(d._leaves) for d in self.inputs if isinstance(d, Data)),
             commands.buffer_signature(_arrays((self.inputs, self.out, self.status))),
         )
+
+    def _remap_input_owners(self, mapping: dict[tuple, tuple]) -> None:
+        """Translate captured field owners when rebinding a step to a new model.
+
+        Args:
+            mapping: Original model and entity pairs mapped to compatible replacements.
+
+        Returns:
+            None. Preserve the captured field order and all buffer addresses.
+        """
+        output_keys, input_keys, buffers = self._addresses
+        remapped = tuple(
+            tuple((*mapping[model, entity], field) for model, entity, field in keys)
+            for keys in input_keys
+        )
+        self._addresses = output_keys, remapped, buffers
 
     def _validate(self) -> None:
         """Reject stale streams, closed products and replaced arrays.

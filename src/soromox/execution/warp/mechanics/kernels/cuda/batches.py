@@ -1,7 +1,5 @@
 """Project and reduce mass samples across models with different dimensions."""
 
-from typing import Any
-
 import warp as wp
 
 from .....mechanics import traversal
@@ -30,12 +28,43 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.struct
+class MotionGroup:
+    """Independent local motion work shared by dense and recursive layouts.
+
+    Attributes:
+        operands: Packed physical parameters and state.
+        configuration_offset: Start of the velocity aligned coordinates.
+        num_dofs: Number of velocity coordinates in each world.
+        motion: Strain basis and local increment buffers.
+        valid: Per-increment validity flags.
+        compute_rates: Include velocity and bias terms.
+        dt: Duration for the implicit material correction, zero for explicit forces.
+        strain_column_ranges: Node, component and half-open range of active columns.
+        strain_column_indices: Contributing columns in coefficient order.
+        component_slots: Packed slot per node and component, or -1 for reference strain.
+        contractions: Two strain values, two rates and an endpoint deviation per slot.
+    """
+
+    operands: wp.array2d[wp.float64]
+    configuration_offset: int
+    num_dofs: int
+    motion: MotionWorkspace
+    valid: wp.array2d[int]
+    compute_rates: bool
+    dt: wp.float64
+    strain_column_ranges: wp.array[wp.vec4i]
+    strain_column_indices: wp.array[int]
+    component_slots: wp.array2d[int]
+    contractions: wp.array3d[wp.float64]
+
+
+@wp.struct
 class AssemblyGroup:
     """Device views for one model in a packed launch.
 
     Attributes:
         operands: Parameters and state owned by the group's workspace.
-        offset: Velocity aligned configuration offset.
+        configuration_offset: Velocity aligned configuration offset.
         num_dofs: Generalized velocity width for this model.
         motion: Composed frames and velocity columns.
         dynamics: Physical descriptors and term buffers.
@@ -48,14 +77,12 @@ class AssemblyGroup:
         bodies: Mass properties evaluated once per site and world.
         stress: Material stress at each site.
         weights: Physical quadrature weights.
-        strain_column_ranges: Node, component and half-open range of active columns.
-        strain_column_indices: Ordered nonzero basis column indices.
         component_slots: Packed slot per node and component, or -1 when inactive.
         contractions: Two strains, two rates and one endpoint deviation.
     """
 
     operands: wp.array2d[wp.float64]
-    offset: int
+    configuration_offset: int
     num_dofs: int
     motion: MotionWorkspace
     dynamics: DynamicsWorkspace
@@ -68,8 +95,6 @@ class AssemblyGroup:
     bodies: wp.array2d[MassProperties]
     stress: wp.array2d[Vec6d]
     weights: wp.array2d[wp.float64]
-    strain_column_ranges: wp.array[wp.vec4i]
-    strain_column_indices: wp.array[int]
     component_slots: wp.array2d[int]
     contractions: wp.array3d[wp.float64]
 
@@ -100,7 +125,7 @@ def project_groups_cuda_kernel(
         group.motion,
         group.operands,
         world,
-        group.offset,
+        group.configuration_offset,
         group.num_dofs,
         physical,
     )
@@ -156,7 +181,7 @@ def project_columns_groups_cuda_kernel(
 
 @wp.kernel(enable_backward=False, module="unique")
 def contract_strain_components_cuda_kernel(
-    motion_groups: wp.array[Any], work_ends: wp.array[int]
+    motion_groups: wp.array[MotionGroup], work_ends: wp.array[int]
 ) -> None:
     """Contract tabulated modes in their original order within each component.
 
@@ -196,14 +221,14 @@ def contract_strain_components_cuda_kernel(
             a = a / length
             b = b / length
             endpoint = endpoint / length
-        q = group.operands[world, group.offset + column]
-        v = group.operands[world, group.offset + group.num_dofs + column]
+        q = group.operands[world, group.configuration_offset + column]
+        v = group.operands[world, group.configuration_offset + group.num_dofs + column]
         left += a * q
         right += b * q
         left_rate += a * v
         right_rate += b * v
-        if group.dynamics.dt > wp.float64(0.0):
-            q += group.dynamics.dt * v
+        if group.dt > wp.float64(0.0):
+            q += group.dt * v
         deviation += endpoint * q
     group.contractions[slot, 0, world] = left
     group.contractions[slot, 1, world] = right
@@ -239,19 +264,19 @@ def assemble_groups_cuda_kernel(
 
 @wp.kernel
 def evaluate_increments_groups_cuda_kernel(
-    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
+    motion_groups: wp.array[MotionGroup], work_ends: wp.array[int]
 ) -> None:
     """Evaluate local poses and rates across layouts.
 
     Args:
-        assembly_groups: Device workspaces in layout order.
+        motion_groups: Device workspaces in layout order.
         work_ends: Inclusive final thread index per layout.
 
     Returns:
         None. Write results in local world order.
     """
     index, local = locate_work(work_ends, wp.tid())
-    group = assembly_groups[index]
+    group = motion_groups[index]
     count = group.operands.shape[0]
     group.motion.strain_basis.component_slots = group.component_slots
     group.motion.strain_basis.contractions = group.contractions
@@ -259,10 +284,10 @@ def evaluate_increments_groups_cuda_kernel(
         local // count,
         local % count,
         group.operands,
-        group.offset,
+        group.configuration_offset,
         group.num_dofs,
         group.motion,
-        not group.dynamics.inertia_only and not group.dynamics.gravity_only,
+        group.compute_rates,
         group.valid,
     )
 
@@ -285,7 +310,7 @@ def compose_poses_groups_cuda_kernel(
     compose_motion_cuda(
         local,
         group.operands,
-        group.offset,
+        group.configuration_offset,
         group.num_dofs,
         group.motion,
         group.dynamics,
@@ -360,7 +385,7 @@ def solve_dense_groups_cuda_kernel(
         factor_dense_cuda(
             world,
             group.operands,
-            group.offset,
+            group.configuration_offset,
             group.num_dofs,
             group.lanes,
             group.dynamics.terms,
@@ -373,18 +398,18 @@ def solve_dense_groups_cuda_kernel(
 
 @wp.kernel(enable_backward=False, module="unique")
 def evaluate_groups_columns_cuda_kernel(
-    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
+    motion_groups: wp.array[MotionGroup], work_ends: wp.array[int]
 ) -> None:
-    """Evaluate variable strain directions across packed assembly_groups.
+    """Evaluate variable strain directions across packed motion groups.
 
     Args:
-        assembly_groups: Packed layouts.
+        motion_groups: Packed layouts.
         work_ends: Inclusive final worker per layout.
 
     Returns:
         None. Write one local column per worker.
     """
     index, local = locate_work(work_ends, wp.tid())
-    row = assembly_groups[index]
+    row = motion_groups[index]
     count = row.operands.shape[0]
     evaluate_strain_column_cuda(row.motion, row.operands, local // count, local % count)

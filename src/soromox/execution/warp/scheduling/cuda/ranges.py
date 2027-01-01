@@ -1,6 +1,27 @@
 """Index mixed layouts without padding their data buffers."""
 
+from collections.abc import Sequence
+
+import numpy as np
 import warp as wp
+
+
+def layout_work_ranges(
+    sizes: Sequence[int], device: wp.Device
+) -> tuple[int, wp.array] | None:
+    """Build the inclusive thread bounds used by ``locate_work``.
+
+    Args:
+        sizes: Thread counts in descriptor order, including empty layouts.
+        device: CUDA device that owns the descriptor table.
+
+    Returns:
+        Total thread count and inclusive bounds, or None for an empty launch.
+    """
+    total = sum(sizes)
+    if not total:
+        return None
+    return total, wp.array(np.cumsum(sizes) - 1, dtype=int, device=device)
 
 
 @wp.func

@@ -303,6 +303,9 @@ def test_reuse_cuda_graph() -> None:
         assert not result.can_rebind_graph(graph)
         with pytest.raises(RuntimeError, match="storage"):
             result.rebind_graph(graph)
+    # Identical addresses with the retired field owners must still fail.
+    with patch.object(x, "_leaves", graph.operations[0].inputs[1]._leaves):
+        assert not result.can_rebind_graph(graph)
     assert result.can_rebind_graph(graph)
     rebound = result.rebind_graph(graph)
     assert rebound.graph is graph.graph

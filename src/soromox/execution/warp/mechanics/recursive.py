@@ -276,10 +276,14 @@ def _boundary_types(vector: type, matrix: type) -> tuple[Any, Any]:
         Attributes:
             ranges: Motion node, block width, column offset and triangle offset per site.
                 A zero width marks a fixed site handled during initialization.
-            boundary_offsets: Boundary load and momentum offsets. Root loads have no boundary slot.
-            inertia: Spatial inertia about the root reference point for sites with a parent.
+            active_columns: Site and local row for columns projected after the site pass.
+            scratch_offsets: Inertia and wrench slot, material slot and first parent
+                momentum column per site. Missing buffers use -1.
+            stress: Material stress at the mass site.
+            weights: Quadrature weight in length units.
+            inertia: Spatial inertia about the root reference point shared by local columns.
             wrench: Applied wrench minus inertial bias at the root reference point.
-            momentum: Momentum columns shared by triangle rows and parent coupling.
+            momentum: Momentum columns passed to parent blocks.
             effort: Wrench projected onto each local motion column.
             passive_force: Material compensation in strain column order.
             inertia_triangle: Packed lower triangle of the local inertia contribution.
@@ -288,7 +292,10 @@ def _boundary_types(vector: type, matrix: type) -> tuple[Any, Any]:
         """
 
         ranges: wp.array[wp.vec4i]
-        boundary_offsets: wp.array[wp.vec2i]
+        active_columns: wp.array[wp.vec2i]
+        scratch_offsets: wp.array[wp.vec3i]
+        stress: wp.array2d[Vec6d]
+        weights: wp.array2d[wp.float64]
         inertia: wp.array2d[matrix]
         wrench: wp.array2d[vector]
         momentum: wp.array2d[vector]

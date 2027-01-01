@@ -505,6 +505,7 @@ def _rebind_cuda_graph(
             mapped[id(control)],
         )
         new.out = migrate(op.out)
+        new._remap_input_owners(mapping)
         new._validate()
         rebound[op] = new
     return replace(graph, operations=tuple(rebound[op] for op in graph.operations))
