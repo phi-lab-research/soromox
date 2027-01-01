@@ -605,18 +605,34 @@ def test_packed_tree_projection(device: str) -> None:
         )
 
 
-def test_packed_bending_components(device: str) -> None:
+@pytest.mark.parametrize("query", ["dynamics_terms", "forward_dynamics"])
+def test_packed_bending_components(device: str, query: str) -> None:
     """Allocate a single contraction per sampled node on a bending rod.
 
     Args:
         device: Warp device for the mixed layout.
+        query: Dense assembly or recursive solve.
     """
     if device == "cpu":
         pytest.skip("CUDA contraction storage")
     rod = bending_rod(rolling=False, order=3)
     other = serial_model()
-    run = ModelRuntime.from_models([rod, other, rod], backend="warp", device=device)
-    work = api.allocate_workspace(run, "dynamics_terms")
+    run = ModelRuntime.from_models(
+        [rod, other, rod],
+        backend="warp",
+        device=device,
+        forward_dynamics_solver="recursive",
+    )
+    work = api.allocate_workspace(run, query)
+    launches = [kernel.key for kernel, _, _ in work._cuda_batch.launches]
+    for name in (
+        "contract_strain_components_cuda_kernel",
+        "evaluate_increments_groups_cuda_kernel",
+        "evaluate_groups_columns_cuda_kernel",
+    ):
+        assert launches.count(name) == 1
+    if query == "forward_dynamics":
+        assert launches.count("project_tree_columns_cuda_kernel") == 2
     row = next(
         group for group in work._cuda_batch.owners if group.operands.shape[0] == 2
     )

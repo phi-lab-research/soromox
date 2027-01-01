@@ -74,23 +74,89 @@ def _bind_site_columns(
     return len(pairs)
 
 
+def _bind_motion_group(
+    row: Any, traversal_data: traversal.Traversal, device: wp.Device
+) -> batches.MotionGroup:
+    """Bind the independent motion stages before tree traversal or assembly.
+
+    Args:
+        row: Dense or recursive workspace descriptor.
+        traversal_data: Traversal defining sampled strain columns.
+        device: Device owning the tables.
+
+    Returns:
+        Local motion descriptor independent of the boundary dimension.
+    """
+    group = batches.MotionGroup()
+    group.operands = row.operands
+    group.configuration_offset = row.offset
+    group.num_dofs = row.num_dofs
+    group.motion = row.motion
+    group.valid = row.valid
+    group.compute_rates = (
+        not row.dynamics.inertia_only and not row.dynamics.gravity_only
+    )
+    group.dt = row.dynamics.dt
+    _bind_strain_components(group, traversal_data, device)
+    row.component_slots = group.component_slots
+    row.contractions = group.contractions
+    return group
+
+
+def _motion_launches(
+    groups: list[batches.MotionGroup], device: wp.Device
+) -> tuple[tuple[wp.Kernel, int, list], ...]:
+    """Pack local motion across all layouts, including different boundary dimensions.
+
+    Args:
+        groups: Local motion descriptors in execution order.
+        device: Device owning the descriptors.
+
+    Returns:
+        Contractions, increments and active strain columns with empty stages omitted.
+    """
+    table = wp.array(groups, dtype=batches.MotionGroup, device=device)
+    sizes = []
+    for group in groups:
+        count = group.operands.shape[0]
+        columns = group.motion.strain_columns
+        sizes.append(
+            (
+                group.strain_column_ranges.size * count
+                if group.strain_column_ranges is not None
+                else 0,
+                group.valid.size,
+                columns.size * count if columns is not None else 0,
+            )
+        )
+    kernels = (
+        batches.contract_strain_components_cuda_kernel,
+        batches.evaluate_increments_groups_cuda_kernel,
+        batches.evaluate_groups_columns_cuda_kernel,
+    )
+    return tuple(
+        (kernel, int(ends[-1]), [table, wp.array(ends - 1, dtype=int, device=device)])
+        for kernel, ends in zip(kernels, np.cumsum(sizes, axis=0).T, strict=True)
+        if ends[-1]
+    )
+
+
 def _bind_strain_components(
-    row: Any, motion: traversal.Traversal, count: int, device: wp.Device
-) -> int:
+    row: batches.MotionGroup, motion: traversal.Traversal, device: wp.Device
+) -> None:
     """Share sampled strain evaluation across dense and recursive schedules.
 
     Args:
         row: Dense or tree layout descriptor.
         motion: Traversal in the same order as the device samples.
-        count: Local world count.
         device: Device owning all coefficient tables.
 
     Returns:
-        Number of component work items in this layout.
+        None. Allocate storage only for components with contributing modes.
     """
     sampled = np.flatnonzero(motion.steps[:, traversal.SAMPLE_START] >= 0)
     if not sampled.size:
-        return 0
+        return
     components = np.asarray(motion.strain_basis.components)
     slots = np.full((len(motion.steps), 6), -1, dtype=np.int32)
     ranges = []
@@ -105,14 +171,13 @@ def _bind_strain_components(
                 columns.extend(first + indices)
                 ranges.append((node, component, begin, len(columns)))
     if not ranges:
-        return 0
+        return
     row.component_slots = wp.array(slots, dtype=int, device=device)
     row.strain_column_indices = wp.array(columns, dtype=int, device=device)
     row.strain_column_ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
     row.contractions = wp.empty(
-        (len(ranges), 5, count), dtype=wp.float64, device=device
+        (len(ranges), 5, row.operands.shape[0]), dtype=wp.float64, device=device
     )
-    return len(ranges) * count
 
 
 def bind_cuda_assembly(
@@ -132,6 +197,7 @@ def bind_cuda_assembly(
         return None
     device = groups[0].packed_params.device
     descriptors = []
+    motion_groups = []
     sizes = []
     for group in sorted(
         groups,
@@ -168,15 +234,10 @@ def bind_cuda_assembly(
         row.weights = wp.empty(shape, dtype=wp.float64, device=device)
         motion = stages.traversal
         site_columns = _bind_site_columns(row, motion, device)
-        component_count = _bind_strain_components(row, motion, count, device)
+        motion_groups.append(_bind_motion_group(row, motion, device))
         descriptors.append(row)
         sizes.append(
             (
-                component_count,
-                stages.valid.size,
-                row.motion.strain_columns.size * count
-                if row.motion.strain_columns is not None
-                else 0,
                 count,
                 model.num_generalized_velocities * count,
                 row.motion.terminal_nodes.size * (row.num_dofs + 1) * count
@@ -190,9 +251,6 @@ def bind_cuda_assembly(
         )
     table = wp.array(descriptors, dtype=batches.AssemblyGroup, device=device)
     kernels = (
-        batches.contract_strain_components_cuda_kernel,
-        batches.evaluate_increments_groups_cuda_kernel,
-        batches.evaluate_groups_columns_cuda_kernel,
         batches.compose_poses_groups_cuda_kernel,
         batches.compose_columns_groups_cuda_kernel,
         batches.compose_terminal_groups_cuda_kernel,
@@ -208,9 +266,9 @@ def bind_cuda_assembly(
         if ends[-1]
     )
     return CudaMechanicsBatch(
-        launches,
+        _motion_launches(motion_groups, device) + launches,
         sum(g.cuda_dense_stages.term_count * len(g.layout.world_ids) for g in groups),
-        tuple(descriptors),
+        (*descriptors, *motion_groups),
     )
 
 
@@ -228,6 +286,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
     device = groups[0].packed_params.device
     launches = []
     owners = []
+    motion_groups = []
     for planar in (False, True):
         selected = [
             g
@@ -242,7 +301,6 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
         rows = []
         stages = []
         counts = []
-        component_counts = []
         for group in selected:
             stage = group.cuda_recursive_stages
             model = group.layout.model
@@ -275,9 +333,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row.result = group.result
             row.block_status = stage.block_status_codes
             row.status = group.status_codes
-            component_counts.append(
-                _bind_strain_components(row, stage.traversal, count, device)
-            )
+            motion_groups.append(_bind_motion_group(row, stage.traversal, device))
             rows.append(row)
             stages.append(stage)
             counts.append(count)
@@ -312,20 +368,6 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 inputs.append(wp.array(starts, dtype=int, device=device))
             launches.append((kernel, sum(sizes), inputs))
 
-        append(batches.contract_strain_components_cuda_kernel, component_counts)
-        append(
-            tree_batches.increment_trees_cuda_kernel,
-            [stage.valid.size for stage in stages],
-        )
-        append(
-            tree_batches.evaluate_trees_columns_cuda_kernel,
-            [
-                row.motion.strain_columns.size * count
-                if row.motion.strain_columns is not None
-                else 0
-                for row, count in zip(rows, counts, strict=True)
-            ],
-        )
         append(tree_batches.initialize_trees_cuda_kernel, counts)
         for depth in range(max(len(stage.motion.levels) for stage in stages)):
             levels = [
@@ -350,14 +392,12 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             ],
         )
         append(
-            tree_batches.project_tree_rows_cuda_kernel,
+            tree_batches.project_tree_columns_cuda_kernel,
             [
-                s.projected_sites.ranges.shape[0]
-                * n
-                * allocated_columns(r.motion).shape[2]
-                if s.projected_sites.ranges is not None
+                s.projected_sites.active_columns.size * n
+                if s.projected_sites.active_columns is not None
                 else 0
-                for r, n, s in zip(rows, counts, stages, strict=True)
+                for n, s in zip(counts, stages, strict=True)
             ],
         )
         depths = range(max(len(stage.blocks.levels) for stage in stages))
@@ -389,4 +429,8 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 [first for first, _ in levels],
             )
         append(tree_batches.finish_trees_cuda_kernel, counts)
-    return CudaMechanicsBatch(tuple(launches), 0, tuple(owners))
+    return CudaMechanicsBatch(
+        _motion_launches(motion_groups, device) + tuple(launches),
+        0,
+        (*owners, *motion_groups),
+    )

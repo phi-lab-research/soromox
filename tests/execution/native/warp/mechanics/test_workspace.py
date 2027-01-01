@@ -321,9 +321,10 @@ def test_rigid_tool_inertia_after_length_edits(device: str, solver: str) -> None
     else:
         sites = group.cuda_recursive_stages.projected_sites
         assert sites.ranges.shape == (6,)
-        assert sites.inertia.shape[0] == 0
-        # Row workers reuse the two momenta of each site, including at the root.
-        assert sites.momentum.shape[0] == 2 * sites.ranges.shape[0]
+        assert sites.inertia.shape[0] == 6
+        # The root has no parent coupling.
+        assert sites.momentum.shape[0] == 0
+        assert sites.active_columns.size == 2 * sites.ranges.shape[0]
     for length in (0.1, 0.25, 0.1):
         params[tool].length.fill_(length)
         terms = run.dynamics_terms(params, state)

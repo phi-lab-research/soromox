@@ -301,10 +301,15 @@ def test_block_site_projection(device: str) -> None:
     sites = group.cuda_recursive_stages.projected_sites
     widths = sites.ranges.numpy()[:, 1]
     assert set(widths) == {1, 2}
-    has_parent = sites.boundary_offsets.numpy()[:, 0] >= 0
+    has_parent = sites.momentum_offsets.numpy() >= 0
     assert has_parent.any() and not has_parent.all()
-    assert sites.inertia.shape == sites.wrench.shape == (sum(has_parent), 3)
-    assert sites.momentum.shape == (sum(widths), 3)
+    assert sites.inertia.shape == sites.wrench.shape == (len(widths), 3)
+    assert sites.momentum.shape == (sum(widths[has_parent]), 3)
+    pairs = sites.active_columns.numpy()
+    np.testing.assert_array_equal(np.bincount(pairs[:, 0]), widths)
+    np.testing.assert_array_equal(
+        sites.ranges.numpy()[pairs[:, 0], 2] + pairs[:, 1], np.arange(sum(widths))
+    )
     assert sites.effort.shape == (sum(widths), 3)
     assert sites.inertia_triangle.shape == (sum(widths * (widths + 1) // 2), 3)
     assert group.dynamics_workspace.site_inertia_corrections is None

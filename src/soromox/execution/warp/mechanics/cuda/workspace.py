@@ -244,8 +244,9 @@ def _allocate_cuda_block_sites(
         Private site contributions reused by subsequent evaluations.
     """
     ranges = np.zeros((num_sites, 4), dtype=np.int32)
-    boundary_offsets = np.full((num_sites, 2), -1, dtype=np.int32)
-    boundary_sites = 0
+    momentum_offsets = np.full(num_sites, -1, dtype=np.int32)
+    parent_columns = 0
+    active_columns = []
     columns = entries = 0
     elimination_offsets = []
     scratch_size = 0
@@ -257,9 +258,9 @@ def _allocate_cuda_block_sites(
             if site >= 0:
                 ranges[site] = node, width, columns, entries
                 if parent >= 0:
-                    boundary_offsets[site, 0] = boundary_sites
-                    boundary_sites += 1
-                boundary_offsets[site, 1] = columns
+                    momentum_offsets[site] = parent_columns
+                    parent_columns += width
+                active_columns.extend((site, row) for row in range(width))
                 columns += width
                 entries += width * (width + 1) // 2
     is_planar = elimination_config.is_planar
@@ -268,14 +269,21 @@ def _allocate_cuda_block_sites(
     )
     vector = wp.vec3d if is_planar else Vec6d
     sites.ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
-    sites.boundary_offsets = wp.array(boundary_offsets, dtype=wp.vec2i, device=device)
+    sites.active_columns = wp.array(
+        np.asarray(active_columns, dtype=np.int32).reshape(-1, 2),
+        dtype=wp.vec2i,
+        device=device,
+    )
+    sites.momentum_offsets = wp.array(momentum_offsets, dtype=int, device=device)
+    sites.stress = wp.empty((num_sites, num_worlds), dtype=Vec6d, device=device)
+    sites.weights = wp.empty((num_sites, num_worlds), dtype=wp.float64, device=device)
     sites.inertia = wp.empty(
-        (boundary_sites, num_worlds),
+        (num_sites, num_worlds),
         dtype=wp.mat33d if is_planar else Mat6,
         device=device,
     )
-    sites.wrench = wp.empty((boundary_sites, num_worlds), dtype=vector, device=device)
-    sites.momentum = wp.empty((columns, num_worlds), dtype=vector, device=device)
+    sites.wrench = wp.empty((num_sites, num_worlds), dtype=vector, device=device)
+    sites.momentum = wp.empty((parent_columns, num_worlds), dtype=vector, device=device)
     sites.effort = wp.empty((columns, num_worlds), dtype=wp.float64, device=device)
     sites.passive_force = wp.empty_like(sites.effort)
     sites.inertia_triangle = wp.empty(

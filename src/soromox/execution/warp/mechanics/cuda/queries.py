@@ -286,17 +286,19 @@ def launch_cuda_tree_dynamics(
             device=device,
             block_dim=32,
         )
-        submit.launch(
-            tree_kernels.project_inertia_rows_cuda_kernel,
-            dim=(
-                sites.ranges.shape[0],
-                allocated_columns(group.motion_workspace).shape[2],
-                num_worlds,
-            ),
-            inputs=[group.motion_workspace, group.dynamics_workspace, sites],
-            device=device,
-            block_dim=32,
-        )
+        if sites.active_columns.size:
+            submit.launch(
+                tree_kernels.project_block_columns_cuda_kernel,
+                dim=(sites.active_columns.size, num_worlds),
+                inputs=[
+                    group.packed_params,
+                    group.motion_workspace,
+                    group.dynamics_workspace,
+                    sites,
+                ],
+                device=device,
+                block_dim=32,
+            )
     elimination_config = recursive_stages.elimination_config
     eliminate = tree_kernels.ELIMINATION_KERNELS[elimination_config]
     launch_width = elimination_config.launch_width(num_worlds)

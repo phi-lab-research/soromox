@@ -357,10 +357,7 @@ def project_block_sites_cuda(
         None. Each thread writes one site in one world.
     """
 
-    site_range = sites.ranges[site]
-    node = site_range[0]
-    width = site_range[1]
-    if width == 0:
+    if sites.ranges[site][1] == 0:
         return
     physical_site = resolve_cuda_site_index(dynamics_workspace, site)
     mass, stress, ds = eval_cuda_projection_site(
@@ -375,25 +372,9 @@ def project_block_sites_cuda(
     dynamics_workspace.masses[world, physical_site] = mass
     if mass.mass < wp.float64(0.0):
         return
-    # A fixed transform may separate the mass site from its last moving node.
-    material_node = motion_workspace.targets[physical_site]
-    strain_range = dynamics_workspace.site_stiffness_ranges[physical_site]
-    fraction = dynamics_workspace.mass_sites[physical_site, layout.FRACTION]
-    for j in range(strain_range[0], strain_range[1]):
-        if dynamics_workspace.inertia_only:
-            break
-        sites.passive_force[site_range[2] + j - strain_range[0], world] = (
-            project_strain_force(
-                motion_workspace,
-                packed_params,
-                world,
-                material_node,
-                j,
-                fraction,
-                stress,
-                ds,
-            )
-        )
+    if not dynamics_workspace.inertia_only:
+        sites.stress[site, world] = stress
+        sites.weights[site, world] = ds
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
@@ -405,51 +386,64 @@ def project_block_sites_cuda(
         gravity,
         sites.wrench,
     )
-    reuse = has_projection(dynamics_workspace, world)
-    boundary = sites.boundary_offsets[site]
-    if boundary[0] >= 0:
-        if not reuse:
-            sites.inertia[boundary[0], world] = inertia
-        sites.wrench[boundary[0], world] = wrench
-    for a in range(width):
-        screw = block_columns(motion_workspace, sites.wrench)[world, node, a]
-        if not dynamics_workspace.inertia_only:
-            sites.effort[site_range[2] + a, world] = wp.dot(wrench, screw)
-        if reuse:
-            continue
-        momentum = inertia * screw
-        sites.momentum[boundary[1] + a, world] = momentum
+    if not has_projection(dynamics_workspace, world):
+        sites.inertia[site, world] = inertia
+    if not dynamics_workspace.inertia_only:
+        sites.wrench[site, world] = wrench
 
 
 @wp.func
-def project_inertia_row_cuda(
-    site: int,
-    row: int,
+def project_block_column_cuda(
+    column_index: int,
     world: int,
+    packed_params: wp.array2d[wp.float64],
     motion: MotionWorkspace,
     dynamics: DynamicsWorkspace,
     sites: Any,
 ) -> None:
-    """Contract one momentum column with its lower triangle of motion columns.
+    """Project one active motion column and its lower triangle row.
 
     Args:
-        site: Packed projection site.
-        row: Local coordinate in the owning block.
-        world: Local world.
-        motion: World motion at the site's last moving node.
-        dynamics: Projection reuse flags and mass indices.
-        sites: Per-site momentum columns and packed triangle.
+        column_index: Packed index of the site and local row.
+        world: Local world index.
+        packed_params: Physical parameters and state for the layout.
+        motion: Composed motion at the last moving node.
+        dynamics: Projection reuse flags and physical mass indices.
+        sites: Site data shared by all columns of the same block.
 
     Returns:
-        None. Each worker owns a disjoint range of triangle entries.
+        None. Each worker owns its load, parent coupling and triangle row.
     """
-    region = sites.ranges[site]
-    if row >= region[1] or has_projection(dynamics, world):
-        return
+    pair = sites.active_columns[column_index]
+    site = pair[0]
+    row = pair[1]
     physical_site = resolve_cuda_site_index(dynamics, site)
     if dynamics.masses[world, physical_site].mass < wp.float64(0.0):
         return
-    momentum = sites.momentum[sites.boundary_offsets[site][1] + row, world]
+    region = sites.ranges[site]
+    screw = block_columns(motion, sites.wrench)[world, region[0], row]
+    if not dynamics.inertia_only:
+        sites.effort[column_index, world] = wp.dot(sites.wrench[site, world], screw)
+        # Material contributions are packed from zero within the block, even
+        # when an incoming joint precedes the strain coordinates.
+        strain = dynamics.site_stiffness_ranges[physical_site]
+        if strain[0] + row < strain[1]:
+            sites.passive_force[column_index, world] = project_strain_force(
+                motion,
+                packed_params,
+                world,
+                motion.targets[physical_site],
+                strain[0] + row,
+                dynamics.mass_sites[physical_site, layout.FRACTION],
+                sites.stress[site, world],
+                sites.weights[site, world],
+            )
+    if has_projection(dynamics, world):
+        return
+    momentum = sites.inertia[site, world] * screw
+    offset = sites.momentum_offsets[site]
+    if offset >= 0:
+        sites.momentum[offset + row, world] = momentum
     start = region[3] + row * (row + 1) // 2
     for k in range(row + 1):
         column = block_columns(motion, sites.wrench)[world, region[0], k]
@@ -457,21 +451,27 @@ def project_inertia_row_cuda(
 
 
 @wp.kernel(enable_backward=False, module="unique")
-def project_inertia_rows_cuda_kernel(
-    motion: MotionWorkspace, dynamics: DynamicsWorkspace, sites: Any
+def project_block_columns_cuda_kernel(
+    packed_params: wp.array2d[wp.float64],
+    motion: MotionWorkspace,
+    dynamics: DynamicsWorkspace,
+    sites: Any,
 ) -> None:
-    """Form the packed inertia triangles of a homogeneous CUDA group.
+    """Project active columns of one homogeneous CUDA group.
 
     Args:
+        packed_params: Physical parameters and state.
         motion: Composed motion and local columns.
         dynamics: World projection metadata.
-        sites: Shared momentum and destination triangles.
+        sites: Per-site inputs and projected contributions.
 
     Returns:
-        None. Launch over sites, local rows and worlds.
+        None. Launch over active columns and worlds.
     """
-    site, row, world = wp.tid()
-    project_inertia_row_cuda(site, row, world, motion, dynamics, sites)
+    column_index, world = wp.tid()
+    project_block_column_cuda(
+        column_index, world, packed_params, motion, dynamics, sites
+    )
 
 
 @wp.kernel(enable_backward=False, module="unique")
