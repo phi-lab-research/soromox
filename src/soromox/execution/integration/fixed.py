@@ -147,6 +147,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
         out=None,
         *,
         scratch=None,
+        commit_euler: Callable | None = None,
         projected: State | None = None,
         projected_inertia_cache: InitialConstraintResponse | None = None,
     ):
@@ -159,6 +160,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
             previous: Earlier failures to preserve.
             out: Optional Warp destination.
             scratch: Optional rollout storage for stage values and trial states.
+            commit_euler: Bound additive Euler update with validation and rollback.
             projected: Accepted entry state within a rollout. Keep state for rollback.
             projected_inertia_cache: Physical inertia at step entry, refreshed after endpoint projection.
 
@@ -233,6 +235,9 @@ class FixedStepIntegrator(ConstrainedIntegrator):
         initial_state = state if projected is None else projected
         if self.runtime.has_constraints and projected is None:
             initial_state, status = self.project_trial_state(params, state, status)
+        if commit_euler is not None:
+            rate = rates(initial_state, 0)
+            return commit_euler(initial_state, rate, self.dt, status, out)
         proposal = self.operator.propose(
             initial_state, self.dt, rates=rates, updates=ops.integration, trial=trial
         )

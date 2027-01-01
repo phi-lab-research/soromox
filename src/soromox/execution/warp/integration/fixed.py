@@ -11,6 +11,7 @@ import warp as wp
 from ...arrays import Control, Parameters, State
 from ...constraints import is_unilateral
 from ...integration import Continuation, Rollout
+from ...integration.partitioned import LinearlyImplicitEuler, SemiImplicitEuler
 from ...status import OPERATION_IDS
 from .. import groups
 from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
@@ -22,7 +23,11 @@ from ..scheduling.cpu.workers import run_world_ranges
 from ..scheduling.cuda.streams import current_stream
 from ..status import WarpStatus
 from .acceptance import commit_trial_state_kernel
-from .cuda.partitioned import try_commit_trial_states
+from .cuda.partitioned import (
+    can_commit_euler,
+    commit_euler_cuda,
+    try_commit_trial_states,
+)
 
 
 @dataclass
@@ -339,7 +344,7 @@ def step_index(step: int, num_bindings: int) -> int:
 
     Args:
         step: Zero-based time step.
-        num_bindings: A third binding reuses the first buffer after projection.
+        num_bindings: A third binding reuses the first buffer after the entry step.
 
     Returns:
         Binding zero at entry, then alternating reverse and forward bindings.
@@ -435,7 +440,13 @@ class _StepSequence:
                     stage.workspace = bound
         self.steps = []
         self.capture_cpu = capture_cpu
-        self.has_entry_step = run.has_constraints
+        workspace = self.scratch.stages[0].workspace
+        packed_euler = (
+            type(integrator.operator) in (SemiImplicitEuler, LinearlyImplicitEuler)
+            and workspace._cuda_batch is not None
+            and can_commit_euler(self.states[0])
+        )
+        self.has_entry_step = run.has_constraints or packed_euler
         # The first constrained step keeps the caller input for rollback.
         # Subsequent CPU steps commit into the same private buffer. CUDA
         # and tape recordings retain independent alternating destinations.
@@ -443,11 +454,18 @@ class _StepSequence:
             directions = ((0, 1), (1, 1)) if run.has_constraints else ((0, 0),)
         else:
             directions = ((0, 1), (1, 0))
-            if run.has_constraints:
+            if self.has_entry_step:
                 directions += ((0, 1),)
         for source_index, destination_index in directions:
             source = self.states[source_index]
             with submit.prepare(self.tables) as calls:
+                commit_euler = None
+                if packed_euler:
+                    self.tables.local_solve_codes = {}
+                    self.tables.reuse_physical_fields = bool(self.steps)
+                    commit_euler = partial(
+                        commit_euler_cuda, world_ids=self.scratch.world_ids
+                    )
                 integrator._advance(
                     params,
                     source,
@@ -455,6 +473,7 @@ class _StepSequence:
                     self.status,
                     self.states[destination_index],
                     scratch=self.scratch,
+                    commit_euler=commit_euler,
                     projected=source if run.has_constraints and self.steps else None,
                 )
             self.steps.append(

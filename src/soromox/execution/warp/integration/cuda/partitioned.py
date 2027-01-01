@@ -4,14 +4,19 @@ import warp as wp
 
 from ....actuation.queries import StateDerivative
 from ....arrays import State
+from ....status import OPERATION_IDS, StatusCode
 from ...mechanics.configuration import _RETRACT, apply_configuration_row
+from ...scheduling import commands as submit
 from ...scheduling.cuda.layout_batches import (
     bind_layout_descriptors,
     can_batch_layouts,
     launch_layout_batch,
 )
 from ...scheduling.cuda.ranges import locate_work
-from ..acceptance import commit_world_state
+from ...status import WarpStatus
+from ..acceptance import commit_world_state, is_finite_state_value
+
+_INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 
 
 @wp.struct
@@ -27,6 +32,8 @@ class _PartitionedStepBuffers:
         next_v: Trial velocity.
         next_time: Trial clocks.
         free: Whether retraction includes a floating base quaternion.
+        world_ids: Caller rows for an additive Euler commit.
+        solve_codes: Optional local solver diagnostics before validation.
     """
 
     q: wp.array2d[wp.float64]
@@ -37,6 +44,8 @@ class _PartitionedStepBuffers:
     next_v: wp.array2d[wp.float64]
     next_time: wp.array2d[wp.float64]
     free: bool
+    world_ids: wp.array[int]
+    solve_codes: wp.array[int]
 
 
 @wp.kernel(enable_backward=False)
@@ -101,6 +110,143 @@ def update_configurations_cuda_kernel(
         buffers.next_q,
     )
     buffers.next_time[local_world_id, 0] = buffers.time[local_world_id, 0] + dt
+
+
+def can_commit_euler(state: State) -> bool:
+    """Check whether a private rollout can consume the solve directly.
+
+    Args:
+        state: Accepted state in the precision of the mechanics workspace.
+
+    Returns:
+        True for mixed CUDA layouts with additive updates and no projection.
+    """
+    run = state.runtime
+    return (
+        run.device.is_cuda
+        and len(run.groups) > 1
+        and not run.has_constraints
+        and run.device.runtime.tape is None
+        and not run.device.is_capturing
+        and all(
+            model.spec.root_joint.kind != "free"
+            and model.num_generalized_velocities
+            and not state._leaves[model, None, "actuator_state"].size
+            for model in run.groups
+        )
+    )
+
+
+@wp.kernel(enable_backward=False)
+def commit_euler_cuda_kernel(
+    layouts: wp.array[_PartitionedStepBuffers],
+    ends: wp.array[int],
+    dt: wp.float64,
+    single_precision: bool,
+    codes: wp.array[int],
+    operations: wp.array[int],
+    dynamics_id: int,
+    step_id: int,
+) -> None:
+    """Integrate and validate one additive world, preserving its first failure.
+
+    Args:
+        layouts: Solver outputs and alternating private state buffers.
+        ends: Inclusive world bounds per layout.
+        dt: Integration interval in seconds.
+        single_precision: Check that the public state fits in float32.
+        codes: Sticky failure codes in caller order.
+        operations: First failed query per world.
+        dynamics_id: Forward dynamics operation identifier.
+        step_id: Integration operation identifier.
+
+    Returns:
+        None. Publish a complete update or restore the previous world.
+    """
+    index, row = locate_work(ends, wp.tid())
+    buffers = layouts[index]
+    world = buffers.world_ids[row]
+    code = codes[world]
+    if code == 0 and buffers.solve_codes.shape[0] > 0:
+        code = buffers.solve_codes[row]
+        if code != 0:
+            codes[world] = code
+            operations[world] = dynamics_id
+    if code == 0:
+        time = buffers.time[row, 0] + dt
+        valid = is_finite_state_value(time, single_precision)
+        for col in range(buffers.v.shape[1]):
+            velocity = buffers.v[row, col] + dt * buffers.acceleration[row, col]
+            position = buffers.q[row, col] + dt * velocity
+            buffers.next_v[row, col] = velocity
+            buffers.next_q[row, col] = position
+            valid = (
+                valid
+                and is_finite_state_value(position, single_precision)
+                and is_finite_state_value(velocity, single_precision)
+            )
+        if valid:
+            buffers.next_time[row, 0] = time
+            return
+        codes[world] = _INVALID_INPUT
+        operations[world] = step_id
+    for col in range(buffers.v.shape[1]):
+        buffers.next_q[row, col] = buffers.q[row, col]
+        buffers.next_v[row, col] = buffers.v[row, col]
+    buffers.next_time[row, 0] = buffers.time[row, 0]
+
+
+def commit_euler_cuda(
+    state: State,
+    rate: StateDerivative,
+    dt: float,
+    status: WarpStatus,
+    out: State,
+    *,
+    world_ids: dict,
+) -> tuple[State, WarpStatus]:
+    """Bind the final update to the local acceleration and diagnostic views.
+
+    Args:
+        state: Last accepted working state.
+        rate: Stage rates, including the solved accelerations.
+        dt: Integration interval in seconds.
+        status: Accumulated diagnostics, already reset at rollout entry.
+        out: Independent working state for the next step.
+        world_ids: Caller indices for each layout.
+
+    Returns:
+        Accepted working state and sticky diagnostics.
+    """
+    run = state.runtime
+    local_codes = submit.current_tables().local_solve_codes
+    descriptors = []
+    for model in run.groups:
+        buffers = _PartitionedStepBuffers()
+        buffers.q = state[model].q
+        buffers.v = state[model].v
+        buffers.time = state._leaves[model, None, "time"]
+        buffers.acceleration = rate.v_dot[model]
+        buffers.next_q = out[model].q
+        buffers.next_v = out[model].v
+        buffers.next_time = out._leaves[model, None, "time"]
+        buffers.world_ids = world_ids[model]
+        if model in local_codes:
+            buffers.solve_codes = local_codes[model]
+        descriptors.append(buffers)
+    launch_layout_batch(
+        commit_euler_cuda_kernel,
+        bind_layout_descriptors(_PartitionedStepBuffers, descriptors, run.device),
+        [row.world_ids.size for row in descriptors],
+        run.device,
+        wp.float64(dt),
+        run.dtype == "float32",
+        status.code,
+        status.operation,
+        OPERATION_IDS["forward_dynamics"],
+        OPERATION_IDS["fixed_step"],
+    )
+    return out, status
 
 
 def try_fused_euler_step_cuda(

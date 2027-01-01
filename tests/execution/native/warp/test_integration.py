@@ -9,6 +9,7 @@ import warp as wp
 
 import soromox as smx
 from soromox import model as sm
+from soromox.execution.status import OPERATION_IDS
 from soromox.execution.warp.integration import fixed
 from soromox.execution.warp.mechanics import queries, workspace
 from tests.cases.mechanisms import (
@@ -599,12 +600,15 @@ def test_mixed_layout_steps(
                 aliases_result = stage.acceleration[model].ptr == group.result.ptr
                 assert aliases_result == (len(storage.stages) == 1)
         if not isinstance(method, smx.RK4):
-            assert "update_velocities_cuda_kernel" in kernels
-            assert "update_configurations_cuda_kernel" not in kernels
+            assert "commit_euler_cuda_kernel" in kernels
+            assert "scatter_accelerations_cuda_kernel" not in kernels
+            assert "update_velocities_cuda_kernel" not in kernels
+            assert "commit_trial_states_cuda_kernel" not in kernels
+        else:
+            assert "scatter_accelerations_cuda_kernel" in kernels
+            assert "commit_trial_states_cuda_kernel" in kernels
         assert "contract_strain_components_cuda_kernel" in kernels
         assert "gather_dynamics_inputs_cuda_kernel" in kernels
-        assert "scatter_accelerations_cuda_kernel" in kernels
-        assert "commit_trial_states_cuda_kernel" in kernels
         assert "project_actuation_kernel" not in kernels
         assert (
             "compose_mixed_trees_cuda_kernel"
@@ -615,6 +619,9 @@ def test_mixed_layout_steps(
     if device != "cpu":
         with wp.ScopedCapture(device=device) as capture:
             result, status = rollout()
+    # Change the physical inputs after capture. Every replay must gather
+    # the new fields once, even when the entry state buffers are reused.
+    params[second][second.spec.root].length.fill_(0.19)
     for model in run.groups:
         state[model].v.fill_(0.007 if model is second else 0.003)
     if device != "cpu":
@@ -628,6 +635,8 @@ def test_mixed_layout_steps(
     for model, ids in run.groups.items():
         reference = model.prepare(num_worlds=len(ids), **options)
         p = reference.parameters()
+        if model is second:
+            p[second.spec.root].length.fill_(0.19)
         x = reference.state(p)
         x.v.fill_(0.007 if model is second else 0.003)
         np.testing.assert_allclose(
@@ -646,6 +655,22 @@ def test_mixed_layout_steps(
             np.testing.assert_allclose(
                 actual.numpy(), target.numpy(), rtol=1e-9, atol=1e-11
             )
+
+    if device != "cpu" and not isinstance(method, smx.RK4):
+        params[second][second.spec.root].length.fill_(-1.0)
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(np.flatnonzero(status.code.numpy()), [4])
+        assert status.operation.numpy()[4] == OPERATION_IDS["forward_dynamics"]
+        np.testing.assert_array_equal(result.times[second].numpy(), 0.0)
+        np.testing.assert_array_equal(
+            result.state[second].v.numpy(),
+            np.broadcast_to(
+                state[second].v.numpy()[:, None, :], result.state[second].v.shape
+            ),
+        )
+        params[second][second.spec.root].length.fill_(0.19)
+        wp.capture_launch(capture.graph)
+        status.raise_if_failed()
 
     state[second].v.fill_(float("nan"))
     if device != "cpu":
