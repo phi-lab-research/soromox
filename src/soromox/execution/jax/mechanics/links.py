@@ -86,12 +86,15 @@ def eval_link_motion(
         if uniform:
             rows = rows[:1]
             start = start[:1]
+        # Variable strain evaluates two basis samples per Magnus increment.
+        # Keep the shared constant strain contraction intact. Removing its
+        # product slows dense planar rollouts on CPU.
         strain = partial(
             eval_strain_delta,
             motion_traversal,
             rows,
             packed_params=packed_params,
-            local_columns=local_columns,
+            local_columns=local_columns if group.variable else None,
         )
 
         if not group.variable:
