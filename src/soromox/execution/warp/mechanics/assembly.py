@@ -4,7 +4,7 @@
 import warp as wp
 
 from ...mechanics import layout, traversal
-from ..math.lie_algebra import se3
+from ..math.lie_algebra import se3, so2
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .mechanical_properties import (
     DynamicsWorkspace,
@@ -12,7 +12,7 @@ from .mechanical_properties import (
     SectionProperties,
     eval_section_properties,
 )
-from .motion import MotionWorkspace, load_column, load_motion, point_column, rotate
+from .motion import MotionWorkspace, load_column, load_motion, point_column
 from .strain_basis import strain_basis_column
 
 
@@ -442,7 +442,7 @@ def planar_point_dynamics(
         Center position and moment about the center followed by xy force.
     """
     motion = motion_workspace.planar_poses[world, node]
-    center = motion.position + rotate(
+    center = motion.position + so2.rotate(
         motion.rotation, wp.vec2d(body.com[0], body.com[1])
     )
     wrench = wp.vec3d()

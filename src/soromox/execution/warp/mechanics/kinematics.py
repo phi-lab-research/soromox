@@ -192,8 +192,8 @@ def strain_increment_velocity_column(
 def _planar_rates(
     samples: magnus.Samples,
     xi: wp.vec3d,
-    left_rate: Vec6d,
-    right_rate: Vec6d,
+    left_strain_rate: Vec6d,
+    right_strain_rate: Vec6d,
     constant: bool,
     coefficients: wp.vec3d,
 ) -> tuple[wp.vec3d, wp.vec3d]:
@@ -202,15 +202,15 @@ def _planar_rates(
     Args:
         samples: Strains and physical span.
         xi: Planar exponential coordinates.
-        left_rate: Strain rate at the first sample.
-        right_rate: Strain rate at the second sample.
+        left_strain_rate: Strain rate at the first sample.
+        right_strain_rate: Strain rate at the second sample.
         constant: Use a single strain for this interval.
         coefficients: Coefficients of the planar left Jacobian.
 
     Returns:
         Local velocity and bias acceleration in angular z and linear xy order.
     """
-    left = planar_components(left_rate)
+    left = planar_components(left_strain_rate)
     rate = left * samples.length
     second = wp.vec3d()
     if not constant:
@@ -219,7 +219,7 @@ def _planar_rates(
             planar_components(samples.left),
             planar_components(samples.right),
             left,
-            planar_components(right_rate),
+            planar_components(right_strain_rate),
         )
     return se2.left_jacobian_action(xi, rate, coefficients), se2.spatial_acceleration(
         xi, rate, second, coefficients
@@ -228,53 +228,53 @@ def _planar_rates(
 
 @wp.func
 def eval_planar_increment(
-    motion: MotionWorkspace,
-    packed: wp.array2d[wp.float64],
-    world: int,
+    motion_workspace: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
+    local_world_id: int,
     node: int,
     parent: int,
     num_dofs: int,
     samples: magnus.Samples,
-    left_rate: Vec6d,
-    right_rate: Vec6d,
-    compute_columns: bool,
-    compute_bias: bool,
-    independent: bool,
-    reuse: bool,
+    left_strain_rate: Vec6d,
+    right_strain_rate: Vec6d,
+    compute_jacobian_columns: bool,
+    compute_bias_acceleration: bool,
+    local_motion_only: bool,
+    reuse_poses_and_columns: bool,
 ) -> bool:
     """Propagate a fixed mount or a planar rod increment.
 
     Args:
-        motion: Traversal and motion buffers.
-        packed: Physical parameters and states.
-        world: Local world index.
-        node: Destination node.
+        motion_workspace: Traversal and motion buffers.
+        packed_params: Physical parameters and states.
+        local_world_id: Local world index.
+        node: Destination node in the traversal.
         parent: Preceding node.
-        num_dofs: Velocity width.
+        num_dofs: Number of generalized velocities.
         samples: Strain values and interval length.
-        left_rate: First strain rate.
-        right_rate: Second strain rate.
-        compute_columns: Compute the velocity Jacobian.
-        compute_bias: Propagate velocities and convective acceleration.
-        independent: Evaluate only local motion for later composition.
-        reuse: Keep existing poses and columns at this configuration.
+        left_strain_rate: First strain rate.
+        right_strain_rate: Second strain rate.
+        compute_jacobian_columns: Evaluate the planar velocity Jacobian.
+        compute_bias_acceleration: Propagate velocities and convective acceleration.
+        local_motion_only: Evaluate only local motion for later composition.
+        reuse_poses_and_columns: Keep existing poses and columns at this configuration.
 
     Returns:
         Whether the rotation remains finite.
     """
-    steps = motion.steps
-    fixed = int(steps[node, traversal.KIND]) == traversal.FIXED
-    constant = int(steps[node, traversal.IS_VARIABLE_STRAIN]) == 0
+    steps = motion_workspace.steps
+    is_fixed = int(steps[node, traversal.KIND]) == traversal.FIXED
+    is_constant_strain = int(steps[node, traversal.IS_VARIABLE_STRAIN]) == 0
     start = int(steps[node, traversal.START])
     stop = int(steps[node, traversal.STOP])
     base = PlanarMotion()
     base.rotation = wp.vec2d(wp.float64(1.0), wp.float64(0.0))
-    if not independent:
-        base = motion.planar_poses[world, parent]
+    if not local_motion_only:
+        base = motion_workspace.planar_poses[local_world_id, parent]
     local = PlanarMotion()
     xi = wp.vec3d()
     coefficients = wp.vec3d()
-    if fixed:
+    if is_fixed:
         local.rotation = wp.vec2d(
             steps[node, traversal.POSE], steps[node, traversal.POSE + 4]
         )
@@ -283,35 +283,40 @@ def eval_planar_increment(
         )
     else:
         xi = planar_components(samples.left) * samples.length
-        if not constant:
+        if not is_constant_strain:
             xi = magnus.increment(
                 samples.length,
                 planar_components(samples.left),
                 planar_components(samples.right),
             )
-        if not reuse:
+        if not reuse_poses_and_columns:
             pose = se2.exp_pose(xi)
             local.rotation = wp.vec2d(wp.cos(pose[0]), wp.sin(pose[0]))
             local.position = wp.vec2d(pose[1], pose[2])
-        if compute_columns:
+        if compute_jacobian_columns:
             coefficients = planar_left_jacobian_coefficients(xi[0], wp.float64(2.0))
-            if compute_bias:
+            if compute_bias_acceleration:
                 velocity, bias = _planar_rates(
-                    samples, xi, left_rate, right_rate, constant, coefficients
+                    samples,
+                    xi,
+                    left_strain_rate,
+                    right_strain_rate,
+                    is_constant_strain,
+                    coefficients,
                 )
                 local.velocity = velocity
                 local.bias_acceleration = bias
     current = local
-    if not independent:
-        current = compose(base, local, compute_bias)
-    if reuse:
-        previous = motion.planar_poses[world, node]
+    if not local_motion_only:
+        current = compose(base, local, compute_bias_acceleration)
+    if reuse_poses_and_columns:
+        previous = motion_workspace.planar_poses[local_world_id, node]
         current.rotation = previous.rotation
         current.position = previous.position
-    motion.planar_poses[world, node] = current
-    if compute_columns and not reuse:
-        if independent and motion.strain_slots.shape[0] > 0:
-            slot = motion.strain_slots[node]
+    motion_workspace.planar_poses[local_world_id, node] = current
+    if compute_jacobian_columns and not reuse_poses_and_columns:
+        if local_motion_only and motion_workspace.strain_slots.shape[0] > 0:
+            slot = motion_workspace.strain_slots[node]
             if slot >= 0:
                 data = StrainIncrement()
                 data.samples = samples
@@ -319,32 +324,38 @@ def eval_planar_increment(
                 data.coefficients = wp.vec4d(
                     coefficients[0], coefficients[1], coefficients[2], wp.float64(0.0)
                 )
-                motion.strain_increments[slot, world] = data
+                motion_workspace.strain_increments[slot, local_world_id] = data
                 return wp.isfinite(xi[0])
         lo = int(0)
         hi = num_dofs
-        if motion.recursive or independent:
+        if motion_workspace.recursive or local_motion_only:
             lo = start
             hi = stop
         for j in range(lo, hi):
             column = wp.vec3d()
-            if not independent and not motion.recursive:
-                column = motion.planar_columns[world, parent, j]
+            if not local_motion_only and not motion_workspace.recursive:
+                column = motion_workspace.planar_columns[local_world_id, parent, j]
             if j >= start and j < stop:
                 first, last = sample_strain_column(
-                    motion, packed, world, node, j, samples, constant
+                    motion_workspace,
+                    packed_params,
+                    local_world_id,
+                    node,
+                    j,
+                    samples,
+                    is_constant_strain,
                 )
                 relative = planar_velocity_column(
-                    samples, xi, first, last, constant, coefficients
+                    samples, xi, first, last, is_constant_strain, coefficients
                 )
-                if independent:
+                if local_motion_only:
                     column = relative
                 else:
                     column += transport(base, relative)
             index = j
-            if motion.recursive:
+            if motion_workspace.recursive:
                 index = j - start
-            motion.planar_columns[world, node, index] = column
+            motion_workspace.planar_columns[local_world_id, node, index] = column
     return wp.isfinite(xi[0])
 
 
@@ -358,9 +369,9 @@ def eval_increment(
     node: int,
     interval: int,
     base: SpatialMotion,
-    compute_columns: bool,
+    compute_jacobian_columns: bool,
     compute_bias_acceleration: bool,
-    independent: bool,
+    local_motion_only: bool,
     reuse_poses_and_columns: bool = False,
 ) -> bool:
     """Evaluate one motion increment in its parent frame or in world axes.
@@ -373,10 +384,10 @@ def eval_increment(
         num_dofs: Width of the velocity vector.
         node: Destination in the traversal.
         interval: Source row for the parent and integration bounds.
-        base: Incoming motion, or identity for an independent increment.
-        compute_columns: Evaluate the spatial Jacobian.
+        base: Incoming motion, or identity when evaluating only local motion.
+        compute_jacobian_columns: Evaluate the spatial Jacobian.
         compute_bias_acceleration: Propagate velocity and convective acceleration.
-        independent: Write only local contributions without reading parent columns.
+        local_motion_only: Write only local contributions without reading parent columns.
         reuse_poses_and_columns: Retain the poses and motion columns at the same configuration.
 
     Returns:
@@ -393,8 +404,8 @@ def eval_increment(
     xi = Vec6d()
     screw = Vec6d()
     samples = magnus.Samples()
-    left_rate = Vec6d()
-    right_rate = Vec6d()
+    left_strain_rate = Vec6d()
+    right_strain_rate = Vec6d()
     transform = wp.mat44d()
     if kind == traversal.FREE or kind == traversal.PLANAR:
         root_motion = SpatialMotion()
@@ -429,7 +440,7 @@ def eval_increment(
                 motion_workspace.root_displacements[local_world_id] = position
             position = wp.vec3d()
         root_motion.position = base.position + base.rotation * position
-        if compute_columns:
+        if compute_jacobian_columns:
             base_speed = Vec6d()
             limit = num_dofs
             if motion_workspace.recursive:
@@ -471,7 +482,7 @@ def eval_increment(
                 coordinate /= packed_params[
                     local_world_id, int(steps[node, traversal.FIELD])
                 ]
-            samples, left_rate, right_rate, ok = eval_link_motion(
+            samples, left_strain_rate, right_strain_rate, ok = eval_link_motion(
                 steps,
                 motion_workspace.strain_basis,
                 packed_params,
@@ -480,7 +491,7 @@ def eval_increment(
                 offset,
                 coordinate,
                 offset + num_dofs,
-                compute_columns and compute_bias_acceleration,
+                compute_jacobian_columns and compute_bias_acceleration,
             )
             if not ok:
                 valid = False
@@ -494,11 +505,11 @@ def eval_increment(
                         parent,
                         num_dofs,
                         samples,
-                        left_rate,
-                        right_rate,
-                        compute_columns,
+                        left_strain_rate,
+                        right_strain_rate,
+                        compute_jacobian_columns,
                         compute_bias_acceleration,
-                        independent,
+                        local_motion_only,
                         reuse_poses_and_columns,
                     )
                     and valid
@@ -534,11 +545,11 @@ def eval_increment(
             parent,
             num_dofs,
             samples,
-            left_rate,
-            right_rate,
-            compute_columns,
+            left_strain_rate,
+            right_strain_rate,
+            compute_jacobian_columns,
             compute_bias_acceleration,
-            independent,
+            local_motion_only,
             reuse_poses_and_columns,
         )
     current = SpatialMotion()
@@ -552,7 +563,7 @@ def eval_increment(
             translation = wp.vec3d()
         current.position = base.position + base.rotation * translation
         current.rotation = base.rotation * se3.rotation(transform)
-    if compute_columns:
+    if compute_jacobian_columns:
         planar_coefficients = wp.vec3d()
         spatial_coefficients = wp.vec4d()
         if is_planar:
@@ -564,7 +575,7 @@ def eval_increment(
                 wp.dot(angular_part(xi), angular_part(xi))
             )
         parallel = False
-        if independent and motion_workspace.strain_slots.shape[0] > 0:
+        if local_motion_only and motion_workspace.strain_slots.shape[0] > 0:
             slot = motion_workspace.strain_slots[node]
             if slot >= 0:
                 parallel = True
@@ -582,7 +593,7 @@ def eval_increment(
                 motion_workspace.strain_increments[slot, local_world_id] = data
         lo = int(0)
         hi = num_dofs
-        if motion_workspace.recursive or independent or reuse_poses_and_columns:
+        if motion_workspace.recursive or local_motion_only or reuse_poses_and_columns:
             lo = start
             hi = stop
         shift_col = int(0)
@@ -592,7 +603,7 @@ def eval_increment(
             hi = lo
         for j in range(lo, hi):
             col = Vec6d()
-            if not motion_workspace.recursive and not independent:
+            if not motion_workspace.recursive and not local_motion_only:
                 col = load_column(motion_workspace, local_world_id, parent, j)
             if j >= start and j < stop:
                 local = screw
@@ -627,23 +638,23 @@ def eval_increment(
                     velocity, bias = _planar_rates(
                         samples,
                         planar_components(xi),
-                        left_rate,
-                        right_rate,
+                        left_strain_rate,
+                        right_strain_rate,
                         is_constant_strain,
                         planar_coefficients,
                     )
                     local_velocity = spatial_components(velocity)
                     local_bias_acceleration = spatial_components(bias)
                 else:
-                    xi_dot = left_rate * samples.length
+                    xi_dot = left_strain_rate * samples.length
                     xi_ddot = Vec6d()
                     if not is_constant_strain:
                         xi_dot, xi_ddot = magnus.increment_rates(
                             samples.length,
                             samples.left,
                             samples.right,
-                            left_rate,
-                            right_rate,
+                            left_strain_rate,
+                            right_strain_rate,
                         )
                     local_velocity = se3.left_jacobian_action(
                         xi, xi_dot, spatial_coefficients
@@ -673,7 +684,7 @@ def eval_frame_motion(
     local_world_id: int,
     offset: int,
     num_dofs: int,
-    compute_columns: bool,
+    compute_jacobian_columns: bool,
     compute_bias_acceleration: bool,
     reuse_poses_and_columns: bool = False,
     metric_grid_start: int = 0,
@@ -686,7 +697,7 @@ def eval_frame_motion(
         local_world_id: Group row.
         offset: Configuration start.
         num_dofs: Generalized velocity width.
-        compute_columns: Evaluate the spatial Jacobian.
+        compute_jacobian_columns: Evaluate the spatial Jacobian.
         compute_bias_acceleration: Propagate velocity and convective acceleration.
         reuse_poses_and_columns: Recompute rates with retained poses and columns.
         metric_grid_start: First shared interval for metric frames, or zero.
@@ -700,7 +711,7 @@ def eval_frame_motion(
     store_motion(motion_workspace, local_world_id, 0, root)
     valid = bool(True)
     for j in range(num_dofs):
-        if compute_columns and not motion_workspace.recursive:
+        if compute_jacobian_columns and not motion_workspace.recursive:
             store_column(motion_workspace, local_world_id, 0, j, Vec6d())
         if not wp.isfinite(packed_params[local_world_id, offset + j]):
             valid = False
@@ -733,7 +744,7 @@ def eval_frame_motion(
             node,
             interval,
             base,
-            compute_columns,
+            compute_jacobian_columns,
             compute_bias_acceleration,
             False,
             reuse_poses_and_columns,

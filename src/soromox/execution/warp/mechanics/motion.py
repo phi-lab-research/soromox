@@ -6,7 +6,7 @@ from typing import Any
 import warp as wp
 
 from ...mechanics import traversal
-from ..math.lie_algebra import se2, se3, so3
+from ..math.lie_algebra import se2, se3, so2, so3
 from ..math.spatial import (
     Vec6d,
     angular_part,
@@ -207,23 +207,6 @@ def point_column(value: Vec6d, position: wp.vec3d) -> Vec6d:
 
 
 @wp.func
-def rotate(rotation: wp.vec2d, vector: wp.vec2d) -> wp.vec2d:
-    """Rotate a vector in the plane.
-
-    Args:
-        rotation: Cosine and sine of the rotation.
-        vector: Vector in local axes.
-
-    Returns:
-        Vector in parent axes.
-    """
-    return wp.vec2d(
-        rotation[0] * vector[0] - rotation[1] * vector[1],
-        rotation[1] * vector[0] + rotation[0] * vector[1],
-    )
-
-
-@wp.func
 def point_column(  # noqa: F811 - Warp overload
     value: wp.vec3d, displacement: wp.vec2d
 ) -> wp.vec3d:
@@ -256,28 +239,28 @@ def transport(  # noqa: F811 - Warp overload
     Returns:
         Velocity in world axes.
     """
-    linear = rotate(frame.rotation, wp.vec2d(value[1], value[2]))
+    linear = so2.rotate(frame.rotation, wp.vec2d(value[1], value[2]))
     return point_column(wp.vec3d(value[0], linear[0], linear[1]), -frame.position)
 
 
 @wp.func
 def compose(
-    base: PlanarMotion, local: PlanarMotion, compute_bias: bool
+    base: PlanarMotion, local: PlanarMotion, compute_bias_acceleration: bool
 ) -> PlanarMotion:
     """Compose an increment with its parent.
 
     Args:
         base: Parent motion.
         local: Relative motion.
-        compute_bias: Include velocities and convective acceleration.
+        compute_bias_acceleration: Include velocities and convective acceleration.
 
     Returns:
         Motion in world axes.
     """
     result = PlanarMotion()
-    result.rotation = rotate(base.rotation, local.rotation)
-    result.position = base.position + rotate(base.rotation, local.position)
-    if compute_bias:
+    result.rotation = so2.rotate(base.rotation, local.rotation)
+    result.position = base.position + so2.rotate(base.rotation, local.position)
+    if compute_bias_acceleration:
         relative = transport(base, local.velocity)
         result.velocity = base.velocity + relative
         result.bias_acceleration = (
@@ -290,14 +273,14 @@ def compose(
 
 @wp.func
 def compose(  # noqa: F811 - Warp overload
-    base: SpatialMotion, local: SpatialMotion, compute_bias: bool
+    base: SpatialMotion, local: SpatialMotion, compute_bias_acceleration: bool
 ) -> SpatialMotion:
     """Compose a spatial increment with its parent.
 
     Args:
         base: Parent motion.
         local: Relative motion.
-        compute_bias: Include velocity and convective acceleration.
+        compute_bias_acceleration: Include velocity and convective acceleration.
 
     Returns:
         Motion in world axes.
@@ -305,7 +288,7 @@ def compose(  # noqa: F811 - Warp overload
     current = SpatialMotion()
     current.rotation = base.rotation * local.rotation
     current.position = base.position + base.rotation * local.position
-    if compute_bias:
+    if compute_bias_acceleration:
         velocity, bias = compose_velocity_and_bias_acceleration(
             base, local.velocity, local.bias_acceleration
         )
