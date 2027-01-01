@@ -194,6 +194,22 @@ class Traversal:
         )
         return replace(self, steps=steps, strain_basis=basis, dof_indices=indices)
 
+    def partition_motion_nodes(self) -> tuple[np.ndarray, np.ndarray]:
+        """Identify the ordered dependencies and independent terminal nodes.
+
+        Returns:
+            Parent nodes in traversal order, then childless nodes. Each nonroot
+            node appears once. A chain keeps its sole tip in traversal order.
+        """
+        nodes = np.arange(1, len(self.steps), dtype=np.int32)
+        parents = self.steps[1:, PARENT].astype(np.int32)
+        internal = np.zeros(len(self.steps), dtype=bool)
+        internal[parents] = True
+        leaves = nodes[~internal[1:]]
+        if len(leaves) <= 1:
+            return nodes, nodes[:0]
+        return nodes[internal[1:]], leaves
+
     def velocity_ranges(self) -> np.ndarray:
         """Resolve the velocity slice of each increment, including the root.
 

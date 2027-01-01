@@ -81,6 +81,13 @@ def evaluate_increment_cuda(
         compute_bias,
         True,
     )
+    # Every input belongs to exactly one increment, including fields that
+    # have no active motion column in this configuration.
+    j = int(index)
+    while j < packed_params.shape[1]:
+        if not wp.isfinite(packed_params[world, j]):
+            ok = False
+        j += valid.shape[0]
     valid[index, world] = wp.where(ok, 1, 0)
 
 
@@ -204,13 +211,42 @@ def initialize_cuda_motion(
     ok = initialize_armature_and_passive_terms(
         dynamics_workspace, packed_params, world, configuration_offset, num_dofs, True
     )
-    for j in range(packed_params.shape[1]):
-        if not wp.isfinite(packed_params[world, j]):
-            ok = False
+    if valid.shape[0] == 0:
+        for j in range(packed_params.shape[1]):
+            if not wp.isfinite(packed_params[world, j]):
+                ok = False
     for node in range(1, motion_workspace.steps.shape[0]):
         if valid[node - 1, world] == 0:
             ok = False
     return ok
+
+
+@wp.func
+def _compose_pose(
+    motion_workspace: MotionWorkspace, world: int, node: int, compute_bias: bool
+) -> None:
+    """Compose a single pose whose parent is ready.
+
+    Args:
+        motion_workspace: Increments and parent poses.
+        world: Local world index.
+        node: Child node.
+        compute_bias: Include the velocity and convective acceleration.
+
+    Returns:
+        None. Overwrite the relative motion with the world motion.
+    """
+    parent = int(motion_workspace.steps[node, traversal.PARENT])
+    base = SpatialMotion()
+    if motion_workspace.planar_poses.shape[0] == 0:
+        base = load_motion(motion_workspace, world, parent)
+    compose_cuda_node_pose(
+        motion_workspace,
+        world,
+        node,
+        base,
+        compute_bias,
+    )
 
 
 @wp.func
@@ -252,16 +288,17 @@ def compose_motion_cuda(
         valid,
         world,
     )
-    for node in range(1, motion_workspace.steps.shape[0]):
-        parent = int(motion_workspace.steps[node, traversal.PARENT])
-        base = SpatialMotion()
-        if motion_workspace.planar_poses.shape[0] == 0:
-            base = load_motion(motion_workspace, world, parent)
-        compose_cuda_node_pose(
+    count = (
+        motion_workspace.steps.shape[0] - 1 - motion_workspace.terminal_nodes.shape[0]
+    )
+    for index in range(count):
+        node = index + 1
+        if motion_workspace.terminal_nodes.shape[0] > 0:
+            node = motion_workspace.internal_nodes[index]
+        _compose_pose(
             motion_workspace,
             world,
             node,
-            base,
             not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
         )
     # Refresh each rigid aggregate once before parallel site projection.
@@ -322,6 +359,41 @@ def compose_motion_cuda_kernel(
 
 
 @wp.func
+def _compose_column(
+    motion_workspace: MotionWorkspace, world: int, node: int, column_index: int
+) -> None:
+    """Compose one column after its parent pose and column are ready.
+
+    Args:
+        motion_workspace: Motion and Jacobian storage.
+        world: Local world row.
+        node: Child node.
+        column_index: Generalized velocity index.
+
+    Returns:
+        None. Write the column about the world origin.
+    """
+    parent = int(motion_workspace.steps[node, traversal.PARENT])
+    start, stop = active_columns(motion_workspace, node)
+    if motion_workspace.planar_columns.shape[0] > 0:
+        value = motion_workspace.planar_columns[world, parent, column_index]
+        if start <= column_index and column_index < stop:
+            value += transport(
+                motion_workspace.planar_poses[world, parent],
+                motion_workspace.planar_columns[world, node, column_index],
+            )
+        motion_workspace.planar_columns[world, node, column_index] = value
+        return
+    column = load_column(motion_workspace, world, parent, column_index)
+    if start <= column_index and column_index < stop:
+        column += transport(
+            load_motion(motion_workspace, world, parent),
+            load_column(motion_workspace, world, node, column_index),
+        )
+    store_column(motion_workspace, world, node, column_index, column)
+
+
+@wp.func
 def compose_motion_column_cuda(
     world: int, column_index: int, motion_workspace: MotionWorkspace
 ) -> None:
@@ -336,25 +408,58 @@ def compose_motion_column_cuda(
         None. One thread owns a column throughout the tree in parent order.
     """
 
-    for node in range(1, motion_workspace.steps.shape[0]):
-        parent = int(motion_workspace.steps[node, traversal.PARENT])
-        start, stop = active_columns(motion_workspace, node)
-        if motion_workspace.planar_columns.shape[0] > 0:
-            value = motion_workspace.planar_columns[world, parent, column_index]
-            if start <= column_index and column_index < stop:
-                value += transport(
-                    motion_workspace.planar_poses[world, parent],
-                    motion_workspace.planar_columns[world, node, column_index],
-                )
-            motion_workspace.planar_columns[world, node, column_index] = value
-            continue
-        column = load_column(motion_workspace, world, parent, column_index)
-        if start <= column_index and column_index < stop:
-            column += transport(
-                load_motion(motion_workspace, world, parent),
-                load_column(motion_workspace, world, node, column_index),
-            )
-        store_column(motion_workspace, world, node, column_index, column)
+    count = (
+        motion_workspace.steps.shape[0] - 1 - motion_workspace.terminal_nodes.shape[0]
+    )
+    for index in range(count):
+        node = index + 1
+        if motion_workspace.terminal_nodes.shape[0] > 0:
+            node = motion_workspace.internal_nodes[index]
+        _compose_column(motion_workspace, world, node, column_index)
+
+
+@wp.func
+def compose_terminal_motion_cuda(
+    motion: MotionWorkspace,
+    world: int,
+    terminal: int,
+    component: int,
+    compute_bias: bool,
+) -> None:
+    """Compose an independent leaf with no outgoing dependencies.
+
+    Args:
+        motion: Parent motions and local increments.
+        world: Local world index.
+        terminal: Index in the terminal node list.
+        component: Zero for pose and rates, otherwise the column plus one.
+        compute_bias: Include velocity and convective acceleration.
+
+    Returns:
+        None. Pose and column workers write disjoint destinations.
+    """
+    node = motion.terminal_nodes[terminal]
+    if component == 0:
+        _compose_pose(motion, world, node, compute_bias)
+    else:
+        _compose_column(motion, world, node, component - 1)
+
+
+@wp.kernel
+def compose_terminal_motion_cuda_kernel(
+    motion: MotionWorkspace, compute_bias: bool
+) -> None:
+    """Compose all independent poses and velocity columns.
+
+    Args:
+        motion: Dense buffers after parent composition.
+        compute_bias: Propagate velocities and bias accelerations.
+
+    Returns:
+        None. Populate the remaining motion rows before projection.
+    """
+    terminal, component, world = wp.tid()
+    compose_terminal_motion_cuda(motion, world, terminal, component, compute_bias)
 
 
 @wp.kernel

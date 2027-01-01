@@ -78,6 +78,8 @@ class MotionWorkspace:
     Attributes:
         active_dof_ranges: Active column count and optional index offset per node.
         active_velocity_dofs: Column indices for paths with gaps in velocity order.
+        internal_nodes: Parent nodes visited in order during dense CUDA composition.
+        terminal_nodes: Independent destinations composed after the parents.
         strain_columns: CUDA tasks with node, global coordinate and increment slot.
         strain_slots: Shared increment slot per node, negative for serial columns.
         strain_increments: Variable strain geometry by slot and world.
@@ -88,7 +90,7 @@ class MotionWorkspace:
         poses: Writable motion records by world and node.
         motion_columns: Spatial velocity columns by world, node and coordinate.
         planar_poses: Compact alternative to poses for planar mechanisms.
-        planar_columns: Compact dense columns for planar projection.
+        planar_columns: Compact velocity columns for planar projection.
         recursive: Whether to retain relative columns for force recursion.
         mount_position: Fixed world translation removed from the root mount.
         translation_node: Free, planar or sliding root increment, or zero.
@@ -97,6 +99,8 @@ class MotionWorkspace:
 
     active_dof_ranges: wp.array[wp.vec2i]
     active_velocity_dofs: wp.array[int]
+    internal_nodes: wp.array[int]
+    terminal_nodes: wp.array[int]
     strain_columns: wp.array[wp.vec3i]
     strain_slots: wp.array[int]
     strain_increments: wp.array2d[StrainIncrement]

@@ -14,7 +14,10 @@ from .. import kernels
 from ..kernels.cuda import recursive as tree_kernels
 from ..kernels.cuda import transfers
 from ..kernels.cuda.dense import dense_threads_per_world
-from ..kernels.cuda.motion import evaluate_strain_columns_cuda_kernel
+from ..kernels.cuda.motion import (
+    compose_terminal_motion_cuda_kernel,
+    evaluate_strain_columns_cuda_kernel,
+)
 from ..motion import motion_columns as allocated_columns
 from ..workspace import _MechanicsBuffers
 
@@ -106,6 +109,19 @@ def launch_cuda_dense_motion(
         device=device,
         block_dim=32,
     )
+    terminal = group.motion_workspace.terminal_nodes
+    if terminal is not None:
+        submit.launch(
+            compose_terminal_motion_cuda_kernel,
+            dim=(terminal.size, num_dofs + 1, num_worlds),
+            inputs=[
+                group.motion_workspace,
+                not dynamics_workspace.inertia_only
+                and not dynamics_workspace.gravity_only,
+            ],
+            device=device,
+            block_dim=32,
+        )
 
 
 def launch_cuda_dense_dynamics(

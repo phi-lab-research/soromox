@@ -10,6 +10,7 @@ from .dense import factor_dense_cuda
 from .motion import (
     compose_motion_column_cuda,
     compose_motion_cuda,
+    compose_terminal_motion_cuda,
     evaluate_increment_cuda,
     evaluate_strain_column_cuda,
 )
@@ -172,6 +173,32 @@ def compose_columns_groups_cuda_kernel(
     group = groups[index]
     compose_motion_column_cuda(
         local // group.num_dofs, local % group.num_dofs, group.motion
+    )
+
+
+@wp.kernel
+def compose_terminal_groups_cuda_kernel(
+    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Compose independent terminal motion across dense layouts.
+
+    Args:
+        groups: Device descriptors in layout order.
+        ends: Inclusive final work item per layout.
+
+    Returns:
+        None. Finish every childless motion before projection.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    count = group.valid.shape[1]
+    component = local // count
+    compose_terminal_motion_cuda(
+        group.motion,
+        local % count,
+        component // (group.num_dofs + 1),
+        component % (group.num_dofs + 1),
+        not group.dynamics.inertia_only and not group.dynamics.gravity_only,
     )
 
 

@@ -6,7 +6,7 @@ import warp as wp
 
 from .....status import StatusCode
 from ....math.spatial import Vec6d, angular_part, linear_part
-from ...assembly import DynamicsWorkspace, has_projection
+from ...assembly import DynamicsWorkspace, has_coordinate_terms, has_projection
 from .projection import CudaSiteContributions
 
 wp.set_module_options({"enable_backward": False})
@@ -37,7 +37,9 @@ def _initial_inertia_entry(
     if row >= num_dofs or column > row:
         return wp.float64(0.0)
     index = row * num_dofs + column
-    value = dynamics_workspace.terms[world, index]
+    value = wp.float64(0.0)
+    if has_coordinate_terms(dynamics_workspace):
+        value = dynamics_workspace.terms[world, index]
     for site in range(dynamics_workspace.site_stiffness_ranges.shape[0]):
         bounds = dynamics_workspace.site_stiffness_ranges[site]
         if column >= bounds[0] and row < bounds[1]:
@@ -155,7 +157,8 @@ def assemble_tile_or_force(
         if not dynamics_workspace.force_only:
             load = index - tile_count
             offset = num_dofs * num_dofs + load
-            value = terms[world, offset]
+            if has_coordinate_terms(dynamics_workspace):
+                value = terms[world, offset]
         for site in range(sites.loads.shape[0]):
             value += sites.loads[site, world, load]
         terms[world, offset] = value

@@ -71,6 +71,22 @@ def has_projection(workspace: DynamicsWorkspace, world: int) -> bool:
 
 
 @wp.func
+def has_coordinate_terms(workspace: DynamicsWorkspace) -> bool:
+    """Identify dense terms initialized before mass projection.
+
+    Args:
+        workspace: Scalar joint and coordinate impedance descriptors.
+
+    Returns:
+        Whether the matrix or force buffers may already contain contributions.
+    """
+    return (
+        workspace.scalar_joint_offsets.shape[0] > 0
+        or workspace.impedance_entries.shape[0] > 0
+    )
+
+
+@wp.func
 def initialize_armature_and_passive_terms(
     dynamics_workspace: DynamicsWorkspace,
     packed_params: wp.array2d[wp.float64],
@@ -117,6 +133,13 @@ def initialize_armature_and_passive_terms(
             dynamics_workspace.terms[world, i] = dynamics_workspace.projected_matrix[
                 world, i
             ]
+    # Each dense CUDA tile and force worker overwrites its own entries.
+    if (
+        parallel_assembly
+        and not dynamics_workspace.recursive
+        and not has_coordinate_terms(dynamics_workspace)
+    ):
+        clear_from = dynamics_workspace.terms.shape[1]
     for j in range(clear_from, dynamics_workspace.terms.shape[1]):
         dynamics_workspace.terms[world, j] = wp.float64(0.0)
     for j in range(dynamics_workspace.scalar_joint_offsets.shape[0]):

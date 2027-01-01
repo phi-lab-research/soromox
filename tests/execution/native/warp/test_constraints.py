@@ -217,6 +217,55 @@ def test_shared_motion_failure_recovery(device: str, solver: str) -> None:
     )
 
 
+def test_compact_frame_inputs(device: str) -> None:
+    """Validate active inputs independently of prior frame scratch on replay.
+
+    Args:
+        device: Warp device alias.
+    """
+    if not wp.get_device(device).is_cuda:
+        pytest.skip("CUDA frame stages require CUDA")
+    tree = mixed_rod_tree()
+    _, spacer, branch = tree.spec.links
+    spec = tree.spec.constrain("bridge", spacer.tip, branch.tip, kind="point")
+    model = spec.build(
+        spatial_discretization={
+            item.link: item.spatial_discretization for item in tree.link_layouts
+        }
+    )
+    runtime = model.prepare(
+        backend="warp", device=device, num_worlds=2, dtype="float64"
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    runtime.constraint_equations(params, state)
+    groups = [
+        group
+        for group in runtime._workspaces.frame_responses.values()
+        if group.cuda_frame_valid is not None
+        and group.motion_workspace.strain_basis.components.shape[0]
+        < model.num_generalized_velocities
+    ]
+    assert groups
+    with wp.ScopedCapture(device=device) as capture:
+        rows = runtime.constraint_equations(params, state).values
+    initial = state.q.numpy().copy()
+    for invalid in (False, True, False):
+        for group in groups:
+            group.packed_params.fill_(float("nan"))
+        q = initial.copy()
+        if invalid:
+            q[0] = np.nan
+        state.q.assign(q)
+        wp.capture_launch(capture.graph)
+        error = rows.position_error.numpy()
+        np.testing.assert_allclose(error[1], [0.07, 0, 0], atol=1e-12)
+        if invalid:
+            assert np.isnan(error[0]).all()
+        else:
+            np.testing.assert_array_equal(error[0], error[1])
+
+
 def test_cpu_constraint_batch() -> None:
     """Join CPU workers once for all frame evaluations and equation assembly."""
     tree = compliant_arm()
