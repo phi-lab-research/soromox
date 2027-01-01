@@ -453,7 +453,7 @@ def test_projection_ancestry() -> None:
     motion = work.groups[model].motion_workspace
     # The two trunk modes affect both branches. Only the tool needs the
     # noncontiguous third path, skipping the finger's deformation mode.
-    np.testing.assert_array_equal(motion.ancestor_columns.numpy(), [0, 1, 3])
+    np.testing.assert_array_equal(motion.active_velocity_dofs.numpy(), [0, 1, 3])
     params = run.parameters()
     state = run.state(params)
     terms = run.dynamics_terms(params, state, workspace=work)

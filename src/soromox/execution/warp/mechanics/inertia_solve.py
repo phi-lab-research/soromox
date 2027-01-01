@@ -309,7 +309,9 @@ class EffectiveInertiaFactors:
             self.recursive_factors
             if self.recursive_factors is not None
             else SpatialRecursiveFactors(),
-            self.motion_columns,
+            self.motion_columns
+            if self.motion_columns is not None
+            else wp.array(dtype=Vec6d, ndim=3),
             self.impedance_factors
             if self.impedance_factors is not None
             else CoordinateImpedanceFactors(),
