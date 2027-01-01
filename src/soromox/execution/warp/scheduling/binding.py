@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from dataclasses import replace
+from threading import get_ident
 from typing import Any
 
 import warp as wp
@@ -9,6 +10,7 @@ import warp as wp
 from ...arrays import Control, Data, Parameters, State
 from ...derivatives import InputCotangents, Linearization
 from ...integration.fixed import FixedStepIntegrator
+from ...mechanics import TERM_NAMES, DynamicsTerms
 from ...runtime import ModelRuntime
 from .. import groups
 from ..integration.fixed import (
@@ -18,6 +20,7 @@ from ..scheduling.cuda.streams import current_stream
 from ..status import WarpStatus
 from . import commands
 from .cuda.graph import CudaGraph
+from .queries import retain_for_capture
 
 
 @wp.kernel
@@ -61,6 +64,9 @@ def _arrays(value: Any) -> Iterator[wp.array]:
     """
     if isinstance(value, wp.array):
         yield value
+    elif isinstance(value, DynamicsTerms):
+        for key in TERM_NAMES:
+            yield getattr(value, key)
     elif isinstance(value, Data):
         yield from value._leaves.values()
     elif isinstance(value, (InputCotangents, WarpStatus)):
@@ -112,6 +118,8 @@ class BoundOperation:
         self._record = record
         self._integrator = integrator
         self._stream = current_stream(runtime.device)
+        self._thread = get_ident()
+        self._owners = tuple(_arrays((inputs, out, status)))
         self._addresses = self._signature()
         self._warm = False
 
@@ -121,7 +129,11 @@ class BoundOperation:
         Returns:
             Device addresses, dimensions, strides and dtypes.
         """
-        return commands.buffer_signature(_arrays((self.inputs, self.out, self.status)))
+        return (
+            tuple(self.out) if isinstance(self.out, dict) else None,
+            tuple(tuple(d._leaves) for d in self.inputs if isinstance(d, Data)),
+            commands.buffer_signature(_arrays((self.inputs, self.out, self.status))),
+        )
 
     def _validate(self) -> None:
         """Reject stale streams, closed products and replaced arrays.
@@ -130,6 +142,14 @@ class BoundOperation:
             None. Raise before submitting invalid commands.
         """
         self.runtime._check_live()
+        if self._thread != get_ident():
+            raise RuntimeError("Use the thread selected at binding")
+        if (
+            self._integrator is None
+            and self._record is None
+            and self.runtime.device.runtime.tape is not None
+        ):
+            raise RuntimeError("Use the ordinary query to record a Warp tape")
         if self._record is not None and self._record._push is None:
             raise RuntimeError("Linearization closed")
         if (
@@ -147,18 +167,22 @@ class BoundOperation:
             The bound destination on the current stream.
         """
         self._validate()
+        if self.runtime.device.is_capturing:
+            retain_for_capture(self.runtime.device, self)
         for call in self._calls:
             call()
         return self.out
 
     def warmup(self) -> Any:
-        """Clear diagnostics and execute once before capture.
+        """Reset step diagnostics and execute once before capture.
 
         Returns:
             The destination after one real evaluation.
         """
         self._validate()
-        if self.status is not None:
+        if self.runtime.device.is_capturing:
+            raise RuntimeError("Warm up before capture")
+        if self._integrator is not None:
             self.status.clear()
         for call in self._calls:
             call()
@@ -180,7 +204,7 @@ class BoundOperation:
         return self._warm and self._stream is not None
 
     def capture(self, *following: "BoundOperation") -> "CudaGraph":
-        """Capture a sequence with one diagnostic reset per replay.
+        """Capture a sequence with one diagnostic reset for integration steps.
 
         Args:
             *following: Successive operations on the same runtime and stream.
@@ -205,7 +229,13 @@ class BoundOperation:
         Returns:
             Captured sequence with a stable destination.
         """
-        if self.status is not None:
+        if any(
+            (op._integrator is None) != (self._integrator is None) for op in operations
+        ):
+            raise ValueError(
+                "Capture integration steps separately from standalone queries"
+            )
+        if self._integrator is not None:
             for previous, current in zip(operations, operations[1:]):
                 if current.status is None or current.inputs[1] is not previous.out:
                     raise ValueError("Each step must consume the preceding output")
@@ -233,7 +263,7 @@ class BoundOperation:
                     "Warm all operations on one CUDA runtime with shared status"
                 )
         with wp.ScopedCapture(stream=self._stream) as capture:
-            if self.status is not None:
+            if self._integrator is not None:
                 self.status.clear()
             for op in operations:
                 for call in op._calls:
@@ -243,6 +273,44 @@ class BoundOperation:
                     if x.size:
                         wp.copy(x, operations[-1].out._leaves[key])
         return CudaGraph(operations, capture.graph, continue_in_place)
+
+
+def bind_terms(
+    query: Any,
+    params: Parameters,
+    state: State,
+    out: Any,
+    status: WarpStatus,
+    workspace: Any,
+) -> BoundOperation:
+    """Record a standalone mechanical evaluation with fixed storage.
+
+    Args:
+        query: Resolved mechanical terms query.
+        params: Physical values editable in place.
+        state: State storage editable in place.
+        out: Destination arrays in model order.
+        status: Caller diagnostics retained across launches.
+        workspace: Optional scratch belonging to the query.
+
+    Returns:
+        Commands owning all storage read during replay.
+    """
+    run = query.runtime
+    if (
+        run.device.runtime.tape is not None
+        or run.device.is_capturing
+        or commands.is_preparing()
+    ):
+        raise RuntimeError("Bind before capture or tape recording")
+    tables = commands.FieldTables(fixed=True)
+    with commands.prepare(tables) as calls:
+        result, diagnostics = query(
+            params, state, out=out, status=status, workspace=workspace, errors="return"
+        )
+    return BoundOperation(
+        run, calls, tables, (params, state), result, status=diagnostics
+    )
 
 
 def bind(

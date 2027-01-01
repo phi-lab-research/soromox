@@ -58,6 +58,33 @@ def cpu_world_commands(
     Returns:
         A callable that completes every local range before returning.
     """
+    commands = bind_world_ranges(
+        num_threads, num_worlds, kernel, inputs, outputs, following
+    )
+    return join_world_ranges(pool, num_threads, commands)
+
+
+def bind_world_ranges(
+    num_threads: int,
+    num_worlds: int,
+    kernel: Any,
+    inputs: list,
+    outputs: list,
+    following: list[tuple[Any, list, list]] | None = None,
+) -> list[Callable[[], None]]:
+    """Prepare independent commands for one model.
+
+    Args:
+        num_threads: Available workers.
+        num_worlds: Local row count.
+        kernel: First operation on each range.
+        inputs: Operands after the row offset.
+        outputs: Local destinations.
+        following: Further operations on the same rows.
+
+    Returns:
+        One command per nonempty range.
+    """
     kernels = [(kernel, inputs, outputs), *(following or ())]
     commands = []
     for rows in world_ranges(num_worlds, num_threads):
@@ -76,6 +103,25 @@ def cpu_world_commands(
         commands.append(
             launches[0] if len(launches) == 1 else partial(run_sequence, launches)
         )
+    return commands
+
+
+def join_world_ranges(
+    pool: ThreadPoolExecutor, num_threads: int, commands: list[Callable[[], None]]
+) -> Callable[[], None]:
+    """Schedule independent ranges with one completion barrier.
+
+    Args:
+        pool: Workers shared across models.
+        num_threads: Maximum number of jobs submitted together.
+        commands: Disjoint ranges in any model.
+
+    Returns:
+        A replayable operation that drains all workers before returning.
+    """
+    workers = min(num_threads, len(commands))
+    if len(commands) > workers:
+        commands = [partial(run_sequence, commands[i::workers]) for i in range(workers)]
     device = wp.get_device("cpu")
 
     def execute() -> None:

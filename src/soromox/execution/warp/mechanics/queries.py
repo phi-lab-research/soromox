@@ -19,6 +19,7 @@ from ...status import OPERATION_IDS
 from .. import groups as batches
 from ..scheduling import commands as submit
 from ..scheduling import run_sequence
+from ..scheduling.cpu.partitions import bind_world_ranges, join_world_ranges
 from ..scheduling.cuda.streams import current_stream
 from ..scheduling.queries import bind_query, can_reuse_commands, retain_for_capture
 from ..status import WarpStatus
@@ -448,6 +449,21 @@ def _launch_packed(
         )
     if output is None:
         return
+    _export_result(group, output)
+
+
+def _export_result(group: _MechanicsBuffers, output: Any) -> None:
+    """Validate and unpack one completed CPU or CUDA result.
+
+    Args:
+        group: Packed mechanics scratch.
+        output: Caller destinations for this model.
+
+    Returns:
+        None. Writes in local world order.
+    """
+    device = group.world_ids.device
+    num_worlds = len(group.layout.world_ids)
     destinations = _arrays(output)
     if destinations[0].dtype == wp.float32:
         submit.launch(
@@ -496,7 +512,7 @@ def _storage(array: wp.array) -> tuple[int, int]:
     """Locate a contiguous numeric buffer.
 
     Args:
-        array: Validated single or double precision array.
+        array: Validated integer or floating point array.
 
     Returns:
         First device address and exclusive upper bound in bytes.
@@ -527,6 +543,94 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
     # Keep scratch private to the calling thread and stream. Only retain
     # the latest target, so varying frame grids cannot grow an unbounded cache.
     scratch = local()
+
+    def try_replay_terms(
+        params: Parameters,
+        state: State,
+        workspace: Workspace | None,
+        out: Any,
+        status: WarpStatus,
+    ) -> bool:
+        """Try to submit cached dynamics terms commands for the same buffers and stream.
+
+        Args:
+            params: Physical fields.
+            state: Mechanical state.
+            workspace: Optional caller scratch.
+            out: Result buffers.
+            status: Accumulated diagnostics.
+
+        Returns:
+            True after submission, or False to validate and evaluate the query normally.
+        """
+        previous = getattr(scratch, "terms", None)
+        if (
+            previous is None
+            or observe_solve.get() is not None
+            or not can_reuse_commands(runtime.device, out=out, status=status)
+        ):
+            return False
+        (
+            binding,
+            source,
+            requested,
+            destination,
+            diagnostics,
+            keys,
+            arrays,
+            signature,
+        ) = previous
+        if (
+            binding.params is not params
+            or state is not source
+            or out is not destination
+            or workspace is not requested
+            or status is not diagnostics
+            or current_stream(runtime.device) != binding.stream
+            or params.runtime is not runtime
+            or state.runtime is not runtime
+        ):
+            return False
+        runtime._check_live()
+        if (tuple(params._leaves), tuple(state._leaves)) != keys:
+            return False
+        if isinstance(out, dict) and (
+            out.keys() != runtime.groups.keys()
+            or any(not isinstance(out[m], DynamicsTerms) for m in out)
+        ):
+            return False
+        current = terms_storage(params, state, out, status)
+        if current != arrays or submit.buffer_signature(current) != signature:
+            return False
+        binding.replay()
+        return True
+
+    def terms_storage(
+        params: Parameters, state: State, out: Any, status: WarpStatus
+    ) -> tuple:
+        """Flatten storage in stable model order.
+
+        Args:
+            params: Parameter fields.
+            state: State fields.
+            out: Homogeneous or mixed mechanical result.
+            status: Device status.
+
+        Returns:
+            Ordered input, output and diagnostic arrays.
+        """
+        results = (out[m] for m in runtime.groups) if isinstance(out, dict) else (out,)
+        return (
+            *params._leaves.values(),
+            *state._leaves.values(),
+            *(a for t in results for a in _arrays(t)),
+            status.code,
+            status.operation,
+            status.field,
+            status.step,
+            status.time,
+            status.world_id,
+        )
 
     def evaluate(
         params: Parameters,
@@ -569,6 +673,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             and batches.can_group(runtime)
         ):
             return batches.execute(runtime, name, params, state, generalized_input)
+        requested = workspace
         if workspace is None:
             stream = current_stream(runtime.device)
             cache = (
@@ -622,6 +727,7 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                 else (generalized_input,)
             )
             occupied.extend(_storage(x) for x in values)
+        destinations = []
         for model, group in workspace.groups.items():
             dest = outputs[model]
             if isinstance(dest, DynamicsTerms) != isinstance(
@@ -639,21 +745,40 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                     runtime, field, "out", dtype=wp.float64 if wide else None
                 )
                 start, end = _storage(field)
-                if field.shape != shape or any(
-                    start < stop and begin < end for begin, stop in occupied
-                ):
+                if field.shape != shape:
                     raise ValueError(
                         f"Expected independent out buffer with shape {shape}"
                     )
-                occupied.append((start, end))
+                if end > start:
+                    destinations.append((start, end))
+        if status is not None:
+            if not isinstance(status, WarpStatus):
+                raise ValueError("Incompatible status buffer")
+            for key in ("world_id", "code", "operation", "field", "step", "time"):
+                array = getattr(status, key)
+                if (
+                    not isinstance(array, wp.array)
+                    or array.dtype != (wp.float64 if key == "time" else wp.int32)
+                    or array.device != runtime.device
+                    or array.shape != (runtime.num_worlds,)
+                    or not array.is_contiguous
+                ):
+                    raise ValueError(f"Incompatible status buffer for {key}")
+                destinations.append(_storage(array))
+        # A running maximum handles overlapping read-only views as well.
+        last_input = last_output = 0
+        for start, end, writes in sorted(
+            [(a, b, False) for a, b in occupied if b > a]
+            + [(a, b, True) for a, b in destinations]
+        ):
+            if start < last_output or (writes and start < last_input):
+                raise ValueError("Expected independent out buffers")
+            if writes:
+                last_output = end
+            else:
+                last_input = max(last_input, end)
         if status is None:
             status = runtime.status()
-        if (
-            not isinstance(status, WarpStatus)
-            or status.code.device != runtime.device
-            or status.code.size != runtime.num_worlds
-        ):
-            raise ValueError("Incompatible status buffer")
         if reuse:
             buffers = (
                 *state._leaves.values(),
@@ -674,6 +799,18 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                     workspace, params, state, generalized_input, outputs, status
                 ),
             )
+            if name == "dynamics_terms":
+                arrays = terms_storage(params, state, out, status)
+                scratch.terms = (
+                    scratch.binding,
+                    state,
+                    requested,
+                    out,
+                    status,
+                    (tuple(params._leaves), tuple(state._leaves)),
+                    arrays,
+                    submit.buffer_signature(arrays),
+                )
             scratch.binding.replay()
         else:
             launch(workspace, params, state, generalized_input, outputs, status)
@@ -700,6 +837,42 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         Returns:
             None. The launches update the selected outputs and diagnostics.
         """
+        if (
+            name == "dynamics_terms"
+            and runtime._cpu_pool is not None
+            and len(workspace.groups) > 1
+            and runtime.device.runtime.tape is None
+            and submit.is_preparing()
+            and all(group.result is not None for group in workspace.groups.values())
+        ):
+            ranges = []
+            for group in workspace.groups.values():
+                launch_pack_operands(group, params, state, None)
+                batch = submit.WorldBatch(runtime)
+                _launch_packed(group, operation_id, None, runtime, batch)
+                submit.retain(batch.kernels)
+                ranges.extend(
+                    bind_world_ranges(
+                        runtime.num_threads,
+                        len(group.layout.world_ids),
+                        *batch.kernels[0],
+                        following=batch.kernels[1:],
+                    )
+                )
+            submit.execute(
+                join_world_ranges(runtime._cpu_pool, runtime.num_threads, ranges)
+            )
+            for model, group in workspace.groups.items():
+                _export_result(group, outputs[model])
+                submit.launch(
+                    kernels.scatter_status_codes_kernel,
+                    dim=len(group.layout.world_ids),
+                    inputs=[group.world_ids, group.status_codes],
+                    outputs=[workspace.status_codes],
+                    device=runtime.device,
+                )
+            status.record(workspace.status_codes, operation_id)
+            return
         batch = workspace._cuda_batch
         if batch is not None:
             if (
@@ -745,4 +918,9 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             )
         status.record(workspace.status_codes, operation_id)
 
-    return mech.bind(runtime, name, evaluate)
+    return mech.bind(
+        runtime,
+        name,
+        evaluate,
+        try_replay_terms=try_replay_terms if name == "dynamics_terms" else None,
+    )
