@@ -460,3 +460,60 @@ def test_projection_ancestry() -> None:
     inertia = terms.inertia_matrix.numpy()[0]
     assert inertia[2, 3] == inertia[3, 2] == 0.0
     assert np.all(inertia[:2, 3] != 0.0)
+
+
+def test_packed_branch_recovery(device: str) -> None:
+    """Compare interleaved scalar and cooperative branch recovery.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    rigid = hinged_tree()
+    trunk, left, right = (uniform_rod(name, 0.2) for name in ("trunk", "left", "right"))
+    rod = (
+        sm.ModelSpec(trunk)
+        .attach(left, parent=trunk.tip)
+        .attach(right, parent=trunk.tip)
+        .build(spatial_discretization=sm.GVS.legendre(order=0))
+    )
+    run = ModelRuntime.from_models(
+        [rigid, rod, rigid, rod, rod],
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    params = run.parameters()
+    state = run.state(params)
+    state[rod].v.fill_(0.03)
+    state[rod].q.fill_(0.001)
+    workspace = api.allocate_workspace(run, "forward_dynamics")
+    if run.device.is_cuda:
+        assert workspace._cuda_batch is not None
+        assert (
+            workspace.groups[
+                rigid
+            ].cuda_recursive_stages.elimination_config.threads_per_group
+            == 1
+        )
+        assert (
+            workspace.groups[
+                rod
+            ].cuda_recursive_stages.elimination_config.threads_per_group
+            > 1
+        )
+    result = run.forward_dynamics(params, state, workspace=workspace)
+    for model, ids in run.groups.items():
+        dense = model.prepare(
+            backend="warp",
+            device=device,
+            dtype="float64",
+            num_worlds=len(ids),
+            forward_dynamics_solver="dense",
+        )
+        physical = dense.parameters()
+        local = dense.state(physical, q=state[model].q, v=state[model].v)
+        expected = dense.forward_dynamics(physical, local)
+        np.testing.assert_allclose(
+            result[model].numpy(), expected.numpy(), atol=1e-8, rtol=1e-8
+        )

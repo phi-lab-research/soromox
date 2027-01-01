@@ -587,6 +587,18 @@ def test_mixed_layout_steps(
         result, status = rollout()
     if device != "cpu":
         kernels = {c.args[0].key for c in calls.call_args_list if c.args}
+        binding = solver_instance._scratch.binding
+        prepared = (
+            binding.layouts[0][1]._scratch.rollout
+            if binding.layouts
+            else binding.rollout
+        )
+        storage = prepared.sequences[0].scratch
+        stage = storage.stages[0]
+        assert all(
+            stage.acceleration[model] is group.result
+            for model, group in stage.workspace.groups.items()
+        )
         assert "update_velocities_cuda_kernel" in kernels
         assert "gather_dynamics_inputs_cuda_kernel" in kernels
         assert "scatter_accelerations_cuda_kernel" in kernels

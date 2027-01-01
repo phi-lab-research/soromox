@@ -54,6 +54,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
             block_ranges: Half-open elimination ranges.
             motion_width: Cooperative lanes per branch and world.
             elimination_width: Padded lanes per branch.
+            recovery_groups: Interleaved worlds per CUDA warp.
             sites: Distributed mass projections.
             factors: Local factorizations.
             result: Generalized accelerations.
@@ -75,6 +76,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
         block_ranges: wp.array[int]
         motion_width: int
         elimination_width: int
+        recovery_groups: int
         sites: sites_type
         factors: factors_type
         result: wp.array2d[wp.float64]
@@ -245,14 +247,23 @@ def recover_trees_cuda_kernel(
     """
     index, local = locate_work(ends, wp.tid())
     row = rows[index]
-    count = row.operands.shape[0]
+    # Pad scalar layouts too so the next group starts at a warp boundary.
+    count = (row.elimination_width + 31) // 32 * 32
+    thread = local % count
+    groups = row.recovery_groups
+    lane = thread % 32 // groups
+    world = thread // 32 * groups + thread % groups
+    if world >= row.operands.shape[0]:
+        return
     recover_cuda_branch(
         row.factors,
         row.motion,
         row.blocks,
         row.block_ranges,
         starts[index] + local // count,
-        local % count,
+        world,
+        lane,
+        groups,
         row.result,
         row.block_status,
     )
