@@ -16,6 +16,7 @@ from .coordinate_impedance import (
     solve_impedance_load_kernel,
 )
 from .dense import solve_dense_load, solve_dense_load_kernel
+from .motion import motion_columns as allocated_columns
 from .recursive import (
     PlanarRecursiveFactors,
     SpatialRecursiveFactors,
@@ -30,7 +31,7 @@ def solve_generalized_loads_kernel(
     first_world: int,
     dense_cholesky_factor: wp.array2d[wp.float64],
     recursive_factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     impedance_factors: CoordinateImpedanceFactors,
     generalized_loads: wp.array3d[wp.float64],
     num_slots: int,
@@ -140,7 +141,7 @@ class EffectiveInertiaFactors:
                 dense_cholesky_factor=wp.clone(factor) if copy else factor,
             )
 
-        motion_columns = group.motion_workspace.motion_columns
+        motion_columns = allocated_columns(group.motion_workspace)
         impedance = (
             group.impedance_workspace.factors
             if group.impedance_workspace is not None
@@ -308,7 +309,9 @@ class EffectiveInertiaFactors:
             self.recursive_factors
             if self.recursive_factors is not None
             else SpatialRecursiveFactors(),
-            self.motion_columns,
+            self.motion_columns
+            if self.motion_columns is not None
+            else wp.array(dtype=Vec6d, ndim=3),
             self.impedance_factors
             if self.impedance_factors is not None
             else CoordinateImpedanceFactors(),

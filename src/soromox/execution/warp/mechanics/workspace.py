@@ -49,7 +49,7 @@ from .cuda.workspace import (
     use_cuda_projection,
 )
 from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
-from .motion import Motion, MotionWorkspace, PlanarMotion, StrainIncrement
+from .motion import MotionWorkspace, PlanarMotion, SpatialMotion, StrainIncrement
 from .recursive import (
     PlanarRecursiveFactors,
     SpatialRecursiveFactors,
@@ -688,7 +688,13 @@ def _allocate_workspace(
             else None
         )
         dynamics_workspace = None
+        use_planar_storage = False
         if isinstance(description, offsets.DynamicsLayout):
+            use_planar_storage = (
+                description.supports_planar_inertia
+                and not description.closure_nodes
+                and (not recursive or recursive_forward)
+            )
             if name == "forward_dynamics" and implicit_integrator is None:
                 description.validate_inertia_rank(num_dofs)
             motion_traversal = description.motion_traversal
@@ -776,7 +782,12 @@ def _allocate_workspace(
                 and use_cuda_projection(num_dofs, motion_traversal)
             ):
                 cuda_dense_stages = allocate_cuda_dense_stages(
-                    num_worlds, num_dofs, description.mass_traversal, device, name
+                    num_worlds,
+                    num_dofs,
+                    description.mass_traversal,
+                    device,
+                    name,
+                    use_planar_storage=use_planar_storage,
                 )
                 dynamics_workspace.inertia_only = name == "inertia_matrix"
                 dynamics_workspace.force_only = name in (
@@ -822,13 +833,14 @@ def _allocate_workspace(
                         else None,
                         num_worlds,
                         device,
+                        use_planar_storage=use_planar_storage,
                     )
                 factors = allocate_recursive_factors(
                     block_schedule,
                     num_worlds,
                     num_dofs,
                     device,
-                    is_planar=motion_traversal.is_planar,
+                    use_planar_storage=use_planar_storage,
                 )
             elif recursive:
                 terms_width = 4 * num_dofs
@@ -857,9 +869,7 @@ def _allocate_workspace(
             device,
             name != "forward_kinematics",
             recursive=recursive,
-            is_planar=isinstance(description, offsets.DynamicsLayout)
-            and description.supports_planar_inertia
-            and not description.closure_nodes,
+            use_planar_storage=use_planar_storage,
             restore_origin=recursive_forward and bool(description.closure_nodes),
         )
         if (
@@ -998,7 +1008,7 @@ def _allocate_workspace(
                 num_worlds,
                 factors.elimination_blocks.shape[0],
                 device,
-                is_planar=motion_traversal.is_planar,
+                use_planar_storage=use_planar_storage,
             )
             if impedance_decomposition is not None
             else None,
@@ -1061,7 +1071,7 @@ def allocate_motion_workspace(
     *,
     recursive: bool = False,
     restore_origin: bool = False,
-    is_planar: bool = False,
+    use_planar_storage: bool = False,
 ) -> MotionWorkspace:
     """Upload static descriptors and preallocate reusable spatial buffers.
 
@@ -1073,7 +1083,7 @@ def allocate_motion_workspace(
         compute_columns: Allocate velocity columns.
         recursive: Express spatial quantities about the root in world axes.
         restore_origin: Save removed displacements for shared closure queries.
-        is_planar: Pack xy motion in the private mass traversal.
+        use_planar_storage: Pack xy motion in the private mass traversal.
 
     Returns:
         Device arrays shared across evaluations.
@@ -1117,15 +1127,13 @@ def allocate_motion_workspace(
     )
     shape = (num_worlds, len(motion_traversal.steps))
     columns = (*shape, max(1, num_dofs) if compute_columns else 1)
-    if is_planar:
+    if use_planar_storage:
         motion_workspace.planar_poses = wp.empty(
             shape, dtype=PlanarMotion, device=device
         )
     else:
-        motion_workspace.poses = wp.empty(shape, dtype=Motion, device=device)
-    # Recursive elimination consumes compact local blocks of spatial columns
-    # directly, including from native CUDA. Only dense columns span all DOFs.
-    if is_planar and not recursive:
+        motion_workspace.poses = wp.empty(shape, dtype=SpatialMotion, device=device)
+    if use_planar_storage:
         motion_workspace.planar_columns = wp.empty(
             columns, dtype=wp.vec3d, device=device
         )

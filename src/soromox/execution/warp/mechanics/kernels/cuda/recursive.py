@@ -8,7 +8,6 @@ import warp as wp
 
 from .....mechanics import layout, traversal
 from .....status import StatusCode
-from ....math.spatial import Vec6d
 from ....scheduling.cuda.ranges import locate_work
 from ...assembly import (
     DynamicsWorkspace,
@@ -17,13 +16,19 @@ from ...assembly import (
 )
 from ...kinematics import active_columns
 from ...mechanical_properties import update_cached_params
-from ...motion import MotionWorkspace, load_motion, transport
+from ...motion import (
+    MotionWorkspace,
+    SpatialMotion,
+    block_columns,
+    load_motion,
+    transport,
+)
 from ...recursive import (
     PlanarBlockSiteContributions,
     PlanarRecursiveFactors,
     SpatialBlockSiteContributions,
     SpatialRecursiveFactors,
-    boundary_column,
+    _zero_boundary_vector,
     eliminate_block,
     eval_site_inertia_and_wrench,
     recover_block,
@@ -158,6 +163,38 @@ def _sync_motion_columns(width: int) -> None:
 
 
 @wp.func
+def _transport_column(
+    motion: MotionWorkspace,
+    base: SpatialMotion,
+    world: int,
+    parent: int,
+    columns: wp.array3d[Any],
+    node: int,
+    index: int,
+) -> Any:
+    """Transport one local column using its stored dimension.
+
+    Args:
+        motion: Motion buffers for the current model.
+        base: Parent pose for spatial transport.
+        world: Local world row.
+        parent: Composed parent node.
+        columns: Velocity columns in the selected layout.
+        node: Current motion node.
+        index: Local velocity index.
+
+    Returns:
+        Column about the world origin.
+    """
+    if wp.static(len(columns.dtype) == 3):
+        return transport(
+            motion.planar_poses[world, parent], columns[world, node, index]
+        )
+    else:
+        return transport(base, columns[world, node, index])
+
+
+@wp.func
 def compose_branches_cuda(
     task: int,
     world: int,
@@ -190,13 +227,16 @@ def compose_branches_cuda(
         None. Store world motions and block-local columns for the next level.
     """
 
+    columns = block_columns(motion_workspace, recursive_factors.boundary_vectors)
     branch = first_branch + task
     for i in range(ranges[branch], ranges[branch + 1]):
         node = nodes[i]
         if node == 0:
             continue
         parent = int(motion_workspace.steps[node, traversal.PARENT])
-        base = load_motion(motion_workspace, world, parent)
+        base = SpatialMotion()
+        if motion_workspace.planar_poses.shape[0] == 0:
+            base = load_motion(motion_workspace, world, parent)
         if lane == 0:
             compose_cuda_node_pose(
                 motion_workspace, world, node, base, compute_bias_acceleration
@@ -208,16 +248,16 @@ def compose_branches_cuda(
         if prefix >= 0:
             shift = recursive_factors.column_prefixes[prefix, 2]
             prefix_width = recursive_factors.column_prefixes[prefix, 3]
-        for j in range(lane, motion_workspace.motion_columns.shape[2], width):
-            column = Vec6d()
+        for j in range(lane, columns.shape[2], width):
+            column = _zero_boundary_vector(recursive_factors.boundary_vectors)
             if j < stop - start:
-                column = transport(
-                    base, motion_workspace.motion_columns[world, node, j]
+                column = _transport_column(
+                    motion_workspace, base, world, parent, columns, node, j
                 )
             if shift == 0 and j < prefix_width:
                 previous = recursive_factors.column_prefixes[prefix, 1]
-                column += motion_workspace.motion_columns[world, previous, j]
-            motion_workspace.motion_columns[world, node, j] = column
+                column += columns[world, previous, j]
+            columns[world, node, j] = column
         _sync_motion_columns(width)
         if shift != 0:
             # Move overlapping columns from high to low. All lanes must
@@ -226,22 +266,18 @@ def compose_branches_cuda(
             same_cell = int(motion_workspace.steps[previous, traversal.START]) == start
             for offset in range(0, prefix_width, width):
                 j = prefix_width - 1 - offset - lane
-                shifted_column = Vec6d()
+                shifted_column = _zero_boundary_vector(
+                    recursive_factors.boundary_vectors
+                )
                 if j >= 0:
-                    shifted_column = motion_workspace.motion_columns[world, node, j]
+                    shifted_column = columns[world, node, j]
                     if same_cell:
-                        shifted_column += motion_workspace.motion_columns[
-                            world, previous, shift + j
-                        ]
+                        shifted_column += columns[world, previous, shift + j]
                 _sync_motion_columns(width)
                 if j >= 0:
-                    motion_workspace.motion_columns[world, node, shift + j] = (
-                        shifted_column
-                    )
+                    columns[world, node, shift + j] = shifted_column
             for k in range(lane, shift, width):
-                motion_workspace.motion_columns[world, node, k] = (
-                    motion_workspace.motion_columns[world, previous, k]
-                )
+                columns[world, node, k] = columns[world, previous, k]
             _sync_motion_columns(width)
 
 
@@ -372,9 +408,7 @@ def project_block_sites_cuda(
             sites.inertia[boundary[0], world] = inertia
         sites.wrench[boundary[0], world] = wrench
     for a in range(width):
-        screw = boundary_column(
-            motion_workspace.motion_columns[world, node, a], sites.wrench
-        )
+        screw = block_columns(motion_workspace, sites.wrench)[world, node, a]
         if not dynamics_workspace.inertia_only:
             sites.effort[site_range[2] + a, world] = wp.dot(wrench, screw)
         if reuse:
@@ -414,9 +448,7 @@ def project_inertia_row_cuda(
     momentum = sites.momentum[sites.boundary_offsets[site][1] + row, world]
     start = region[3] + row * (row + 1) // 2
     for k in range(row + 1):
-        column = boundary_column(
-            motion.motion_columns[world, region[0], k], sites.wrench
-        )
+        column = block_columns(motion, sites.wrench)[world, region[0], k]
         sites.inertia_triangle[start + k, world] = wp.dot(momentum, column)
 
 
@@ -507,7 +539,7 @@ def recover_cuda_branch(
         if block_status_codes[block, world] == 0:
             block_status_codes[block, world] = recover_block(
                 recursive_factors,
-                motion_workspace.motion_columns,
+                block_columns(motion_workspace, recursive_factors.boundary_vectors),
                 world,
                 block,
                 recursive_factors.boundary_vectors,

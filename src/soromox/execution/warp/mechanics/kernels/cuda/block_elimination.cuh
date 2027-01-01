@@ -32,11 +32,11 @@ const int load = base - 1;
 const int entries = triangle(width);
 constexpr int extent = shared_width + boundary_width + 1;
 constexpr int capacity = extent * (extent + 1) / 2;
-auto boundary_column = [](const auto& column) {
-    wp::vec_t<boundary_width, double> result;
-    for (int i = 0; i < boundary_width; ++i)
-        result[i] = column[i + (boundary_width == 3 ? 2 : 0)];
-    return result;
+auto boundary_column = [&](int node, int row) {
+    if constexpr (boundary_width == 3)
+        return wp::index(motion.planar_columns, world, node, row);
+    else
+        return wp::index(motion.motion_columns, world, node, row);
 };
 __shared__ double local[capacity * groups];
 double* storage = local;
@@ -125,7 +125,7 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
         const auto& wrench = wp::index(factors.boundary_vectors, world, child);
         __syncwarp(mask);
         for (int row = lane; row < width; row += group_size) {
-            const auto& column = boundary_column(wp::index(motion.motion_columns, world, node, row));
+            const auto& column = boundary_column(node, row);
             const auto momentum = wp::mul(inertia, column);
             if (has_parent)
                 for (int axis = 0; axis < boundary_width; ++axis)
@@ -133,7 +133,7 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
             if (with_load)
                 value(base + row, load) += wp::dot(wrench, column);
             for (int col = 0; col <= row; ++col)
-                value(base + row, base + col) += wp::dot(momentum, boundary_column(wp::index(motion.motion_columns, world, node, col)));
+                value(base + row, base + col) += wp::dot(momentum, boundary_column(node, col));
         }
         if (has_parent)
             add_boundary(inertia, wrench);

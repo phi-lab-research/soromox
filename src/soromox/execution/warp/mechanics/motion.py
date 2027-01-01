@@ -1,10 +1,12 @@
 # ruff: noqa: UP018
 """Store and transport spatial and planar motion for Warp mechanics."""
 
+from typing import Any
+
 import warp as wp
 
 from ...mechanics import traversal
-from ..math.lie_algebra import se3, so3
+from ..math.lie_algebra import se2, se3, so2, so3
 from ..math.spatial import (
     Vec6d,
     angular_part,
@@ -17,7 +19,7 @@ from .strain_basis import StrainBasisTable
 
 
 @wp.struct
-class Motion:
+class SpatialMotion:
     """Pose and motion propagated along a traversal.
 
     Attributes:
@@ -102,7 +104,7 @@ class MotionWorkspace:
     reference_abscissas: wp.array2d[wp.float64]
     strain_basis: StrainBasisTable
     targets: wp.array[int]
-    poses: wp.array2d[Motion]
+    poses: wp.array2d[SpatialMotion]
     motion_columns: wp.array3d[Vec6d]
     planar_poses: wp.array2d[PlanarMotion]
     planar_columns: wp.array3d[wp.vec3d]
@@ -148,7 +150,7 @@ def spatial_vector(angular: wp.vec3d, linear: wp.vec3d) -> Vec6d:
 
 
 @wp.func
-def transport(frame: Motion, value: Vec6d) -> Vec6d:
+def transport(frame: SpatialMotion, value: Vec6d) -> Vec6d:
     """Apply the spatial adjoint from a local frame to the reference origin.
 
     Args:
@@ -166,7 +168,7 @@ def transport(frame: Motion, value: Vec6d) -> Vec6d:
 
 @wp.func
 def compose_velocity_and_bias_acceleration(
-    base: Motion, local_velocity: Vec6d, local_bias_acceleration: Vec6d
+    base: SpatialMotion, local_velocity: Vec6d, local_bias_acceleration: Vec6d
 ) -> tuple[Vec6d, Vec6d]:
     """Transport a relative twist and its bias acceleration into the reference frame.
 
@@ -182,7 +184,7 @@ def compose_velocity_and_bias_acceleration(
     bias_acceleration = (
         base.bias_acceleration
         + transport(base, local_bias_acceleration)
-        + se3._ad_action(base.velocity, relative_velocity)
+        + se3.bracket(base.velocity, relative_velocity)
     )
     return base.velocity + relative_velocity, bias_acceleration
 
@@ -205,8 +207,99 @@ def point_column(value: Vec6d, position: wp.vec3d) -> Vec6d:
 
 
 @wp.func
+def point_column(  # noqa: F811 - Warp overload
+    value: wp.vec3d, displacement: wp.vec2d
+) -> wp.vec3d:
+    """Move the reference point of a motion column.
+
+    Args:
+        value: Angular z and linear xy components.
+        displacement: Vector from the old reference point to the new one.
+
+    Returns:
+        Motion column at the new reference point.
+    """
+    return wp.vec3d(
+        value[0],
+        value[1] - value[0] * displacement[1],
+        value[2] + value[0] * displacement[0],
+    )
+
+
+@wp.func
+def transport(  # noqa: F811 - Warp overload
+    frame: PlanarMotion, value: wp.vec3d
+) -> wp.vec3d:
+    """Express a local motion column about the world origin.
+
+    Args:
+        frame: Parent motion.
+        value: Local velocity about the parent origin.
+
+    Returns:
+        Velocity in world axes.
+    """
+    linear = so2.rotate(frame.rotation, wp.vec2d(value[1], value[2]))
+    return point_column(wp.vec3d(value[0], linear[0], linear[1]), -frame.position)
+
+
+@wp.func
+def compose(
+    base: PlanarMotion, local: PlanarMotion, compute_bias_acceleration: bool
+) -> PlanarMotion:
+    """Compose an increment with its parent.
+
+    Args:
+        base: Parent motion.
+        local: Relative motion.
+        compute_bias_acceleration: Include velocities and convective acceleration.
+
+    Returns:
+        Motion in world axes.
+    """
+    result = PlanarMotion()
+    result.rotation = so2.rotate(base.rotation, local.rotation)
+    result.position = base.position + so2.rotate(base.rotation, local.position)
+    if compute_bias_acceleration:
+        relative = transport(base, local.velocity)
+        result.velocity = base.velocity + relative
+        result.bias_acceleration = (
+            base.bias_acceleration
+            + transport(base, local.bias_acceleration)
+            + se2.bracket(base.velocity, relative)
+        )
+    return result
+
+
+@wp.func
+def compose(  # noqa: F811 - Warp overload
+    base: SpatialMotion, local: SpatialMotion, compute_bias_acceleration: bool
+) -> SpatialMotion:
+    """Compose a spatial increment with its parent.
+
+    Args:
+        base: Parent motion.
+        local: Relative motion.
+        compute_bias_acceleration: Include velocity and convective acceleration.
+
+    Returns:
+        Motion in world axes.
+    """
+    current = SpatialMotion()
+    current.rotation = base.rotation * local.rotation
+    current.position = base.position + base.rotation * local.position
+    if compute_bias_acceleration:
+        velocity, bias = compose_velocity_and_bias_acceleration(
+            base, local.velocity, local.bias_acceleration
+        )
+        current.velocity = velocity
+        current.bias_acceleration = bias
+    return current
+
+
+@wp.func
 def store_motion(
-    workspace: MotionWorkspace, world: int, node: int, value: Motion
+    workspace: MotionWorkspace, world: int, node: int, value: SpatialMotion
 ) -> None:
     """Store a node using the layout selected at binding.
 
@@ -231,7 +324,7 @@ def store_motion(
 
 
 @wp.func
-def load_motion(workspace: MotionWorkspace, world: int, node: int) -> Motion:
+def load_motion(workspace: MotionWorkspace, world: int, node: int) -> SpatialMotion:
     """Read a traversal node in common spatial axes.
 
     Args:
@@ -245,7 +338,7 @@ def load_motion(workspace: MotionWorkspace, world: int, node: int) -> Motion:
     if workspace.planar_poses.shape[0] == 0:
         return workspace.poses[world, node]
     value = workspace.planar_poses[world, node]
-    out = Motion()
+    out = SpatialMotion()
     c = value.rotation[0]
     s = value.rotation[1]
     z = wp.float64(0.0)
@@ -309,3 +402,36 @@ def column_count(workspace: MotionWorkspace) -> int:
         Width of the allocated column array.
     """
     return workspace.planar_columns.shape[2] + workspace.motion_columns.shape[2]
+
+
+def motion_columns(workspace: MotionWorkspace) -> wp.array:
+    """Select the allocated column array when binding a launch.
+
+    Args:
+        workspace: Motion buffers of the group.
+
+    Returns:
+        Planar or spatial columns in the group's layout.
+    """
+    return (
+        workspace.planar_columns
+        if workspace.planar_columns is not None
+        else workspace.motion_columns
+    )
+
+
+@wp.func
+def block_columns(workspace: MotionWorkspace, vectors: wp.array2d[Any]) -> Any:
+    """Select motion columns with the same axes as a recursive block.
+
+    Args:
+        workspace: Motion buffers for this model.
+        vectors: Typed boundary storage.
+
+    Returns:
+        Local velocity columns with three or six components.
+    """
+    if wp.static(len(vectors.dtype) == 3):
+        return workspace.planar_columns
+    else:
+        return workspace.motion_columns

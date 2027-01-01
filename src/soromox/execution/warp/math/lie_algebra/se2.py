@@ -71,6 +71,21 @@ def _bracket_translation(
 
 
 @wp.func
+def bracket(left: wp.vec3d, right: wp.vec3d) -> wp.vec3d:
+    """Compute the Lie bracket of two planar twists.
+
+    Args:
+        left: First twist.
+        right: Second twist.
+
+    Returns:
+        Angular z and linear xy components.
+    """
+    x, y = _bracket_translation(left, right)
+    return wp.vec3d(wp.float64(0.0), x, y)
+
+
+@wp.func
 def left_jacobian_action(
     xi: wp.vec3d, value: wp.vec3d, coefficients: wp.vec3d
 ) -> wp.vec3d:

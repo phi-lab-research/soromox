@@ -3,11 +3,11 @@
 import warp as wp
 
 from ...math.spatial import Vec6d, angular_part, linear_part
-from ..motion import Motion, MotionWorkspace, point_column, reference_origin
+from ..motion import MotionWorkspace, SpatialMotion, point_column, reference_origin
 
 
 @wp.func
-def frame_velocity_and_bias(frame: Motion) -> tuple[Vec6d, Vec6d]:
+def frame_velocity_and_bias(frame: SpatialMotion) -> tuple[Vec6d, Vec6d]:
     """Shift spatial rates and convective acceleration to the frame origin.
 
     Args:

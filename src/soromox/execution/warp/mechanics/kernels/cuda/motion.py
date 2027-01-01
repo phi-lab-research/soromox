@@ -5,7 +5,7 @@ import warp as wp
 
 from .....mechanics import traversal
 from .....status import StatusCode
-from ....math.spatial import Vec6d
+from ....math.spatial import Vec6d, planar_components
 from ...assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
@@ -15,15 +15,16 @@ from ...assembly import (
 from ...kinematics import (
     active_columns,
     eval_increment,
+    planar_velocity_column,
     sample_strain_column,
     strain_increment_velocity_column,
 )
 from ...mechanical_properties import update_cached_params
 from ...motion import (
-    Motion,
     MotionWorkspace,
+    SpatialMotion,
     column_count,
-    compose_velocity_and_bias_acceleration,
+    compose,
     load_column,
     load_motion,
     store_column,
@@ -65,7 +66,7 @@ def evaluate_increment_cuda(
         None. Store local poses, rates, bias accelerations and active columns in the path.
     """
 
-    identity = Motion()
+    identity = SpatialMotion()
     identity.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
     ok = eval_increment(
         motion_workspace,
@@ -126,7 +127,7 @@ def compose_cuda_node_pose(
     motion_workspace: MotionWorkspace,
     world: int,
     node: int,
-    base: Motion,
+    base: SpatialMotion,
     compute_bias_acceleration: bool,
 ) -> None:
     """Compose a relative pose and both motion derivatives.
@@ -141,16 +142,16 @@ def compose_cuda_node_pose(
     Returns:
         None. Store the world motion at the node.
     """
-    local = load_motion(motion_workspace, world, node)
-    current = Motion()
-    current.rotation = base.rotation * local.rotation
-    current.position = base.position + base.rotation * local.position
-    if compute_bias_acceleration:
-        composed_velocity, bias_acceleration = compose_velocity_and_bias_acceleration(
-            base, local.velocity, local.bias_acceleration
+    if motion_workspace.planar_poses.shape[0] > 0:
+        parent = int(motion_workspace.steps[node, traversal.PARENT])
+        motion_workspace.planar_poses[world, node] = compose(
+            motion_workspace.planar_poses[world, parent],
+            motion_workspace.planar_poses[world, node],
+            compute_bias_acceleration,
         )
-        current.velocity = composed_velocity
-        current.bias_acceleration = bias_acceleration
+        return
+    local = load_motion(motion_workspace, world, node)
+    current = compose(base, local, compute_bias_acceleration)
     store_motion(motion_workspace, world, node, current)
 
 
@@ -165,7 +166,7 @@ def initialize_motion_root(motion_workspace: MotionWorkspace, world: int) -> Non
     Returns:
         None. Initialize node zero before composing local increments.
     """
-    root = Motion()
+    root = SpatialMotion()
     root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
     store_motion(motion_workspace, world, 0, root)
     for j in range(column_count(motion_workspace)):
@@ -253,7 +254,9 @@ def compose_motion_cuda(
     )
     for node in range(1, motion_workspace.steps.shape[0]):
         parent = int(motion_workspace.steps[node, traversal.PARENT])
-        base = load_motion(motion_workspace, world, parent)
+        base = SpatialMotion()
+        if motion_workspace.planar_poses.shape[0] == 0:
+            base = load_motion(motion_workspace, world, parent)
         compose_cuda_node_pose(
             motion_workspace,
             world,
@@ -336,6 +339,15 @@ def compose_motion_column_cuda(
     for node in range(1, motion_workspace.steps.shape[0]):
         parent = int(motion_workspace.steps[node, traversal.PARENT])
         start, stop = active_columns(motion_workspace, node)
+        if motion_workspace.planar_columns.shape[0] > 0:
+            value = motion_workspace.planar_columns[world, parent, column_index]
+            if start <= column_index and column_index < stop:
+                value += transport(
+                    motion_workspace.planar_poses[world, parent],
+                    motion_workspace.planar_columns[world, node, column_index],
+                )
+            motion_workspace.planar_columns[world, node, column_index] = value
+            continue
         column = load_column(motion_workspace, world, parent, column_index)
         if start <= column_index and column_index < stop:
             column += transport(
@@ -383,6 +395,19 @@ def evaluate_strain_column_cuda(
     )
     planar = int(motion.steps[node, traversal.IS_PLANAR]) == 1
     c = data.coefficients
+    if motion.planar_columns.shape[0] > 0:
+        destination = j
+        if motion.recursive:
+            destination -= int(motion.steps[node, traversal.START])
+        motion.planar_columns[world, node, destination] = planar_velocity_column(
+            data.samples,
+            planar_components(data.xi),
+            left,
+            right,
+            False,
+            wp.vec3d(c[0], c[1], c[2]),
+        )
+        return
     column = strain_increment_velocity_column(
         data.samples, data.xi, left, right, False, planar, wp.vec3d(c[0], c[1], c[2]), c
     )

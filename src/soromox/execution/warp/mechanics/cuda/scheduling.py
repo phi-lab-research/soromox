@@ -12,6 +12,7 @@ from ...scheduling.cuda.ranges import aligned_thread_count, lanes_per_world
 from ..kernels.cuda import batches, tree_batches
 from ..kernels.cuda.dense import dense_threads_per_world
 from ..kernels.cuda.recursive import PACKED_ELIMINATION_KERNELS
+from ..motion import motion_columns as allocated_columns
 
 if TYPE_CHECKING:
     from ..workspace import _MechanicsBuffers
@@ -151,7 +152,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row.blocks = stage.blocks.nodes
             row.block_ranges = stage.blocks.ranges
             row.motion_width = lanes_per_world(
-                group.motion_workspace.motion_columns.shape[2]
+                allocated_columns(group.motion_workspace).shape[2]
             )
             row.elimination_width = stage.elimination_config.launch_width(count)
             row.sites = stage.projected_sites
@@ -231,7 +232,9 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
         append(
             tree_batches.project_tree_rows_cuda_kernel,
             [
-                s.projected_sites.ranges.shape[0] * n * r.motion.motion_columns.shape[2]
+                s.projected_sites.ranges.shape[0]
+                * n
+                * allocated_columns(r.motion).shape[2]
                 if s.projected_sites.ranges is not None
                 else 0
                 for r, n, s in zip(rows, counts, stages, strict=True)

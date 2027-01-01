@@ -3,7 +3,7 @@
 import jax.numpy as jnp
 from jax import Array
 
-from ..math.lie_algebra import se3
+from ..math.lie_algebra import se2, se3
 
 
 def increment(length: Array, left: Array, right: Array) -> Array:
@@ -17,8 +17,9 @@ def increment(length: Array, left: Array, right: Array) -> Array:
     Returns:
         Exponential coordinates of each relative pose.
     """
+    algebra = se2 if left.shape[1] == 3 else se3
     h = length[:, None]
-    return h * (left + right) / 2 + (3**0.5 / 12) * h * h * se3.bracket(left, right)
+    return h * (left + right) / 2 + (3**0.5 / 12) * h * h * algebra.bracket(left, right)
 
 
 def increment_rates(
@@ -45,20 +46,21 @@ def increment_rates(
     Returns:
         Increment columns and second time derivative at constant velocity.
     """
+    algebra = se2 if left.shape[1] == 3 else se3
     h = length[:, None, None]
     factor = 3**0.5 / 12 * h * h
     columns = h * (left_rates + right_rates) / 2 + factor * (
-        se3.bracket(left_rates, right[..., None])
-        + se3.bracket(left[..., None], right_rates)
+        algebra.bracket(left_rates, right[..., None])
+        + algebra.bracket(left[..., None], right_rates)
     )
     if compute_mixed_bias:
         # Half the velocity derivative of the quadratic bracket term.
         return columns, factor * (
-            se3.bracket(left_rates[..., :-1], right_rates[..., -1:])
-            + se3.bracket(left_rates[..., -1:], right_rates[..., :-1])
+            algebra.bracket(left_rates[..., :-1], right_rates[..., -1:])
+            + algebra.bracket(left_rates[..., -1:], right_rates[..., :-1])
         )
     bias = (
-        2 * factor[..., 0] * se3.bracket(left_rates[..., -1], right_rates[..., -1])
+        2 * factor[..., 0] * algebra.bracket(left_rates[..., -1], right_rates[..., -1])
         if compute_bias
         else jnp.zeros_like(left)
     )

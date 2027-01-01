@@ -409,3 +409,32 @@ def test_short_distal_link(plane: str | None) -> None:
     gravity = run.gravity_force(params, run.state(params))
     expected = 1000 * np.pi * 0.0005**2 * 9.81 * lengths[-1] ** 3 / 6
     np.testing.assert_allclose(gravity[0, -1], expected, rtol=2e-6, atol=0)
+
+
+def test_planar_mass_motion() -> None:
+    """Keep only planar quantities at mass sites and when reusing columns."""
+    model = bending_rod(rolling=False, order=2)
+    run = model.prepare(backend="jax", device="cpu")
+    params = run.parameters()
+    path = layout.build_dynamics_layout(model, 1).mass_traversal
+    packed = jnp.concatenate([params._leaves[key][0].ravel() for key in path.fields])
+    q = jnp.full(model.num_generalized_coordinates, 0.2, dtype=packed.dtype)
+    sites = len(path.targets)
+    args = (
+        path,
+        packed,
+        q,
+        q,
+        jnp.asarray(path.reference_abscissas[0], dtype=q.dtype),
+        jnp.full((sites, 3), 0.01, dtype=q.dtype),
+    )
+    centers, columns, bias, valid = eval_mass_motion(
+        *args, compute_bias=True, retained_columns=None
+    )
+    assert valid
+    assert centers.shape == (sites, 2)
+    assert columns.shape == (sites, 3, len(q))
+    assert bias.shape == (sites, 3)
+    reused = eval_mass_motion(*args, compute_bias=True, retained_columns=columns)
+    for value, expected in zip(reused, (centers, columns, bias, valid), strict=True):
+        np.testing.assert_allclose(value, expected)

@@ -23,7 +23,7 @@ wp.set_module_options({"enable_backward": False})
 
 
 @wp.func
-def _ad_action(left: Vec6d, right: Vec6d) -> Vec6d:
+def bracket(left: Vec6d, right: Vec6d) -> Vec6d:
     """Apply the SE(3) Lie bracket without forming a dense matrix.
 
     Args:
@@ -138,8 +138,8 @@ def left_jacobian_action(xi: Vec6d, value: Vec6d, coefficients: wp.vec4d) -> Vec
     """
     x = _angular_dot(xi, xi)
     k = wp.float64(2.0) * _angular_linear_dot(xi, xi)
-    p = _ad_action(xi, value)
-    q = _ad_action(xi, p)
+    p = bracket(xi, value)
+    q = bracket(xi, p)
     return value + _reduced_action(p, q, _reduced_weights(x, k, coefficients))
 
 
@@ -178,10 +178,10 @@ def left_jacobian_action_derivative(
         dk * coefficients[2],
         dk * coefficients[3],
     )
-    p = _ad_action(xi, value)
-    q = _ad_action(xi, p)
-    dp = _ad_action(xi_dot, value) + _ad_action(xi, value_dot)
-    dq = _ad_action(xi_dot, p) + _ad_action(xi, dp)
+    p = bracket(xi, value)
+    q = bracket(xi, p)
+    dp = bracket(xi_dot, value) + bracket(xi, value_dot)
+    dq = bracket(xi_dot, p) + bracket(xi, dp)
     return (
         value_dot + _reduced_action(dp, dq, weights) + _reduced_action(p, q, dweights)
     )

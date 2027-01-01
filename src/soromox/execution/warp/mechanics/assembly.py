@@ -4,7 +4,7 @@
 import warp as wp
 
 from ...mechanics import layout, traversal
-from ..math.lie_algebra import se3
+from ..math.lie_algebra import se3, so2
 from ..math.spatial import Vec6d, angular_part, linear_part
 from .mechanical_properties import (
     DynamicsWorkspace,
@@ -422,6 +422,42 @@ def accumulate_site_terms(
 
 
 @wp.func
+def planar_point_dynamics(
+    motion_workspace: MotionWorkspace,
+    world: int,
+    node: int,
+    body: MassProperties,
+    compute_coriolis: bool,
+) -> tuple[wp.vec2d, wp.vec3d]:
+    """Evaluate the center position and planar convective wrench.
+
+    Args:
+        motion_workspace: Planar motion buffers.
+        world: Local world index.
+        node: Attachment node.
+        body: Mass and inertia about the local center.
+        compute_coriolis: Include centripetal and tangential acceleration.
+
+    Returns:
+        Center position and moment about the center followed by xy force.
+    """
+    motion = motion_workspace.planar_poses[world, node]
+    center = motion.position + so2.rotate(
+        motion.rotation, wp.vec2d(body.com[0], body.com[1])
+    )
+    wrench = wp.vec3d()
+    if compute_coriolis:
+        velocity = point_column(motion.velocity, center)
+        bias = point_column(motion.bias_acceleration, center)
+        wrench = wp.vec3d(
+            body.inertia_com[2, 2] * bias[0],
+            body.mass * (bias[1] - velocity[0] * velocity[2]),
+            body.mass * (bias[2] + velocity[0] * velocity[1]),
+        )
+    return center, wrench
+
+
+@wp.func
 def point_dynamics(
     dynamics_workspace: DynamicsWorkspace,
     motion_workspace: MotionWorkspace,
@@ -496,6 +532,39 @@ def accumulate_point_inertia(
     Returns:
         None. Add the requested contributions in place.
     """
+    if motion_workspace.planar_columns.shape[0] > 0:
+        center, wrench = planar_point_dynamics(
+            motion_workspace, world, node, body, compute_coriolis
+        )
+        offset = num_dofs * num_dofs
+        indices = motion_workspace.active_dof_ranges[node]
+        for i in range(indices[0]):
+            u = i
+            if indices[1] >= 0:
+                u = motion_workspace.active_velocity_dofs[indices[1] + i]
+            left = point_column(motion_workspace.planar_columns[world, node, u], center)
+            if compute_gravity:
+                dynamics_workspace.terms[world, offset + num_dofs + u] -= body.mass * (
+                    left[1] * gravity[0] + left[2] * gravity[1]
+                )
+            if compute_coriolis:
+                dynamics_workspace.terms[world, offset + u] += wp.dot(left, wrench)
+            if compute_inertia:
+                for j in range(i + 1):
+                    v = j
+                    if indices[1] >= 0:
+                        v = motion_workspace.active_velocity_dofs[indices[1] + j]
+                    right = point_column(
+                        motion_workspace.planar_columns[world, node, v], center
+                    )
+                    entry = (
+                        body.mass * (left[1] * right[1] + left[2] * right[2])
+                        + left[0] * body.inertia_com[2, 2] * right[0]
+                    )
+                    dynamics_workspace.terms[world, u * num_dofs + v] += entry
+                    if u != v:
+                        dynamics_workspace.terms[world, v * num_dofs + u] += entry
+        return
     position, tensor, acceleration, moment = point_dynamics(
         dynamics_workspace, motion_workspace, world, node, body, compute_coriolis
     )

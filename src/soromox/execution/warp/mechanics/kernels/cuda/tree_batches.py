@@ -6,7 +6,7 @@ import warp as wp
 
 from ....scheduling.cuda.ranges import locate_work
 from ...assembly import DynamicsWorkspace
-from ...motion import MotionWorkspace
+from ...motion import MotionWorkspace, column_count
 from ...recursive import (
     PlanarBlockSiteContributions,
     PlanarRecursiveFactors,
@@ -217,7 +217,7 @@ def project_tree_rows_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> N
     index, local = locate_work(ends, wp.tid())
     group = rows[index]
     count = group.operands.shape[0]
-    width = group.motion.motion_columns.shape[2]
+    width = column_count(group.motion)
     job = local // count
     project_inertia_row_cuda(
         job // width,

@@ -15,6 +15,7 @@ from ..kernels.cuda import recursive as tree_kernels
 from ..kernels.cuda import transfers
 from ..kernels.cuda.dense import dense_threads_per_world
 from ..kernels.cuda.motion import evaluate_strain_columns_cuda_kernel
+from ..motion import motion_columns as allocated_columns
 from ..workspace import _MechanicsBuffers
 
 
@@ -217,7 +218,7 @@ def launch_cuda_tree_motion(
         device=device,
         block_dim=32,
     )
-    width = lanes_per_world(group.motion_workspace.motion_columns.shape[2])
+    width = lanes_per_world(allocated_columns(group.motion_workspace).shape[2])
     for first_branch, count in recursive_stages.motion.levels:
         submit.launch(
             tree_kernels.compose_branches_cuda_kernel,
@@ -273,7 +274,7 @@ def launch_cuda_tree_dynamics(
             tree_kernels.project_inertia_rows_cuda_kernel,
             dim=(
                 sites.ranges.shape[0],
-                group.motion_workspace.motion_columns.shape[2],
+                allocated_columns(group.motion_workspace).shape[2],
                 num_worlds,
             ),
             inputs=[group.motion_workspace, group.dynamics_workspace, sites],

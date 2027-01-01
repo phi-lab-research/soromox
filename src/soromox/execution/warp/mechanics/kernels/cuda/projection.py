@@ -10,6 +10,7 @@ from ...assembly import (
     MassProperties,
     eval_mass_site,
     has_projection,
+    planar_point_dynamics,
     point_dynamics,
 )
 from ...motion import MotionWorkspace, load_column, point_column
@@ -85,11 +86,15 @@ class CudaSiteContributions:
 
     Attributes:
         columns: Point motion by site, world and velocity, omitted for force queries.
+        planar_columns: Angular z and linear xy point velocities for planar sites.
+        planar_inertia: Moment of inertia about each center around z.
         moments: Inertia times each angular column, omitted for force queries.
         loads: Per-site effort contributions and mass in kilograms.
     """
 
     columns: wp.array3d[Vec6d]
+    planar_columns: wp.array3d[wp.vec3d]
+    planar_inertia: wp.array2d[wp.float64]
     moments: wp.array3d[wp.vec3d]
     loads: wp.array3d[wp.float64]
 
@@ -135,40 +140,70 @@ def project_site(
     )
     sites.loads[site, world, sites.loads.shape[2] - 1] = body.mass
     node = motion_workspace.targets[physical_site]
-    position, tensor, acceleration, moment = point_dynamics(
-        dynamics_workspace,
-        motion_workspace,
-        world,
-        node,
-        body,
-        not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
-    )
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
     reuse = has_projection(dynamics_workspace, world)
-    for j in range(num_dofs):
-        column = point_column(load_column(motion_workspace, world, node, j), position)
-        angular = angular_part(column)
-        linear = linear_part(column)
-        if dynamics_workspace.force_only:
-            effort = -body.mass * wp.dot(linear, gravity)
-            if not dynamics_workspace.gravity_only:
-                effort = body.mass * wp.dot(linear, acceleration) + wp.dot(
-                    angular, moment
-                )
-            sites.loads[site, world, j] = effort
-            continue
-        if not reuse:
-            sites.columns[site, world, j] = column
-            sites.moments[site, world, j] = tensor * angular
-        if dynamics_workspace.inertia_only:
-            continue
-        sites.loads[site, world, j] = body.mass * wp.dot(linear, acceleration) + wp.dot(
-            angular, moment
+    if motion_workspace.planar_columns.shape[0] > 0:
+        center, bias = planar_point_dynamics(
+            motion_workspace,
+            world,
+            node,
+            body,
+            not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
         )
-        sites.loads[site, world, num_dofs + j] = -body.mass * wp.dot(linear, gravity)
-        sites.loads[site, world, 2 * num_dofs + j] = wp.float64(0.0)
+        if not dynamics_workspace.force_only and not reuse:
+            sites.planar_inertia[site, world] = body.inertia_com[2, 2]
+        for dof in range(num_dofs):
+            velocity = point_column(
+                motion_workspace.planar_columns[world, node, dof], center
+            )
+            if not dynamics_workspace.force_only and not reuse:
+                sites.planar_columns[site, world, dof] = velocity
+            if dynamics_workspace.inertia_only:
+                continue
+            weight = -body.mass * (velocity[1] * gravity[0] + velocity[2] * gravity[1])
+            sites.loads[site, world, dof] = wp.where(
+                dynamics_workspace.gravity_only, weight, wp.dot(velocity, bias)
+            )
+            if not dynamics_workspace.force_only:
+                sites.loads[site, world, num_dofs + dof] = weight
+                sites.loads[site, world, 2 * num_dofs + dof] = wp.float64(0.0)
+    else:
+        position, tensor, acceleration, moment = point_dynamics(
+            dynamics_workspace,
+            motion_workspace,
+            world,
+            node,
+            body,
+            not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
+        )
+        for j in range(num_dofs):
+            column = point_column(
+                load_column(motion_workspace, world, node, j), position
+            )
+            angular = angular_part(column)
+            linear = linear_part(column)
+            if dynamics_workspace.force_only:
+                effort = -body.mass * wp.dot(linear, gravity)
+                if not dynamics_workspace.gravity_only:
+                    effort = body.mass * wp.dot(linear, acceleration) + wp.dot(
+                        angular, moment
+                    )
+                sites.loads[site, world, j] = effort
+                continue
+            if not reuse:
+                sites.columns[site, world, j] = column
+                sites.moments[site, world, j] = tensor * angular
+            if dynamics_workspace.inertia_only:
+                continue
+            sites.loads[site, world, j] = body.mass * wp.dot(
+                linear, acceleration
+            ) + wp.dot(angular, moment)
+            sites.loads[site, world, num_dofs + j] = -body.mass * wp.dot(
+                linear, gravity
+            )
+            sites.loads[site, world, 2 * num_dofs + j] = wp.float64(0.0)
     if ds != wp.float64(0.0):
         first = int(motion_workspace.steps[node, traversal.START])
         stop = int(motion_workspace.steps[node, traversal.STOP])

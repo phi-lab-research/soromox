@@ -9,7 +9,6 @@ from jax import Array
 
 from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule, elimination_schedule
-from ..math.lie_algebra import se3
 from ..math.lie_algebra.so3 import skew
 from ..math.linear_algebra import motion_matrix_product, small_matrix_product
 from .kinematics import (
@@ -34,7 +33,7 @@ def eval_motion(
     retained_columns: Array | None = None,
     block_schedule: BlockSchedule | None = None,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
-    """Evaluate center motion and compressed spatial columns together.
+    """Evaluate center motion and compressed motion columns together.
 
     Args:
         motion_traversal: Tree motion and mass targets.
@@ -52,7 +51,8 @@ def eval_motion(
     Returns:
         Center poses, node positions, motion columns at each node origin,
         angular velocities, angular and linear bias accelerations, and validity.
-        Positions are relative to the root translation. All vectors use world axes.
+        Planar mechanics returns xy centers and origins, three rows per column,
+        scalar spins and two linear components. Positions are relative to the root translation. All vectors use world axes.
 
     Raises:
         ValueError: If both velocity_directions and block_schedule are omitted.
@@ -157,8 +157,10 @@ def eval_mass_motion(
         retained_columns: Full center columns from a compatible physical solve.
 
     Returns:
-        Center transforms, full point Jacobians, optional bias acceleration
-        and the validity of the local increments.
+        Planar centers (sites, 2) or spatial transforms (sites, 4, 4), point
+        Jacobians (sites, components, dofs), optional bias accelerations
+        (sites, components) and increment validity. Planar motion uses three
+        components and spatial motion uses six.
     """
     schedule = elimination_schedule(motion_traversal)
     local = schedule.local_columns
@@ -174,7 +176,22 @@ def eval_mass_motion(
         retained_columns=retained_columns,
         block_schedule=schedule,
     )
-    if retained_columns is None:
+    if motion_traversal.is_planar:
+        if retained_columns is None:
+            widths = schedule.blocks[:, 1] - schedule.blocks[:, 0]
+            nodes = schedule.block_targets(len(com))
+            if np.all(widths == schedule.width):
+                shifted = shift_planar_columns(
+                    columns[nodes], frames[:, None] - positions[nodes]
+                )
+                columns = shifted.swapaxes(1, 2).reshape(len(com), 3, v.size)
+            else:
+                nodes = np.repeat(nodes, widths, axis=1)
+                relative = columns.mT[nodes, local][..., None]
+                columns = shift_planar_columns(
+                    relative, frames[:, None] - positions[nodes]
+                )[..., 0].mT
+    elif retained_columns is None:
         if schedule.width == v.size:
             nodes = motion_traversal.targets
             angular = columns[nodes, :3]
@@ -205,6 +222,57 @@ def eval_mass_motion(
         columns = jnp.concatenate((angular, linear_columns), axis=1)
     acceleration = jnp.concatenate((alpha, linear), axis=1) if compute_bias else None
     return frames, columns, acceleration, valid
+
+
+def shift_planar_columns(columns: Array, displacement: Array) -> Array:
+    """Translate planar motion columns between points in world axes.
+
+    Args:
+        columns: Angular z and linear xy rows, followed by the column axis.
+        displacement: Target minus source in xy coordinates.
+
+    Returns:
+        Columns at the target with the original angular row.
+    """
+    spin = columns[..., 0, :]
+    x = columns[..., 1, :] - displacement[..., 1, None] * spin
+    y = columns[..., 2, :] + displacement[..., 0, None] * spin
+    return jnp.stack((spin, x, y), axis=-2)
+
+
+def planar_attachment_map(
+    positions: Array,
+    columns: Array,
+    anchors: np.ndarray,
+    targets: np.ndarray,
+    *,
+    centers: Array | None = None,
+    incoming: bool = True,
+) -> Array:
+    """Transport a planar block's incoming and internal velocities to its targets.
+
+    Args:
+        positions: Node positions in the world xy plane.
+        columns: Local velocity columns at the node origins.
+        anchors: Node indices at block entrances.
+        targets: Last moving nodes of the targets.
+        centers: Shifted target positions for mass projection.
+        incoming: Include the three incoming columns for nonroot blocks.
+
+    Returns:
+        Three motion rows per target in angular z, linear x, linear y order.
+    """
+    local = columns[targets]
+    if centers is None:
+        centers = positions[targets]
+    else:
+        local = shift_planar_columns(local, centers - positions[targets])
+    if not incoming:
+        return local
+    identity = jnp.broadcast_to(jnp.eye(3, dtype=columns.dtype), (len(targets), 3, 3))
+    return jnp.concatenate(
+        (shift_planar_columns(identity, centers - positions[anchors]), local), axis=2
+    )
 
 
 def attachment_motion_maps(
@@ -260,7 +328,7 @@ def _planar_motion(
     block_schedule: BlockSchedule | None,
     local_columns: np.ndarray | None,
 ) -> tuple[Array, Array, Array, Array, Array, Array, Array]:
-    """Propagate planar motion analytically before lifting at the mass sites.
+    """Propagate motion and center accelerations entirely in the world xy plane.
 
     Args:
         motion_traversal: Planar increments and mass site targets.
@@ -276,7 +344,7 @@ def _planar_motion(
         local_columns: Local column per velocity index for canonical directions.
 
     Returns:
-        Center poses, node origins, angular and linear columns, angular rates,
+        Center positions, node origins, angular and linear columns, angular rates,
         angular and center bias accelerations and validity.
     """
     directions = (
@@ -317,7 +385,7 @@ def _planar_motion(
         c, s = jnp.cos(angle), jnp.sin(angle)
         spin, x, y = jnp.moveaxis(increments[:, 1 : 1 + width], -1, 0)
         local = jnp.stack((spin, c * x - s * y, s * x + c * y), axis=1)
-        columns = jnp.pad(local, ((0, 0), (2, 1), (0, 0)))
+        columns = local
     else:
         world = compose_block_motion(
             motion_traversal, increments, compose, block_schedule, 1, width
@@ -325,26 +393,23 @@ def _planar_motion(
         columns = (
             retained_columns
             if retained_columns is not None
-            else jnp.pad(world[:, 1 : 1 + width].mT, ((0, 0), (2, 1), (0, 0)))
+            else world[:, 1 : 1 + width].mT
         )
     poses = world[:, 0]
     velocity = world[:, -2] if compute_bias else jnp.zeros_like(poses)
     bias = world[:, -1] if compute_bias else jnp.zeros_like(poses)
     sites = motion_traversal.targets
-    origins = jnp.pad(poses[:, 1:], ((0, 0), (0, 1)))
-    centers = jax.vmap(se3.from_planar_pose)(poses[sites])
-    offset = small_matrix_product(centers[:, :3, :3], com[..., None])[..., 0]
-    centers = centers.at[:, :3, 3].add(offset)
+    origins = poses[:, 1:]
+    angle = poses[sites, 0]
+    c, s = jnp.cos(angle), jnp.sin(angle)
+    x, y = com[:, 0], com[:, 1]
+    offset = jnp.stack((c * x - s * y, s * x + c * y), axis=1)
+    centers = origins[sites] + offset
     spin = velocity[sites, :1]
-    angular_bias = bias[sites, :1]
-    omega = jnp.pad(spin, ((0, 0), (2, 0)))
-    alpha = jnp.pad(angular_bias, ((0, 0), (2, 0)))
-    radial = offset[:, :2]
-    tangent = jnp.stack((-radial[:, 1], radial[:, 0]), axis=1)
-    acceleration = jnp.pad(
-        bias[sites, 1:] + angular_bias * tangent - spin**2 * radial, ((0, 0), (0, 1))
-    )
-    return centers, origins, columns, omega, alpha, acceleration, valid
+    alpha = bias[sites, :1]
+    tangent = jnp.stack((-offset[:, 1], offset[:, 0]), axis=1)
+    acceleration = bias[sites, 1:] + alpha * tangent - spin**2 * offset
+    return centers, origins, columns, spin, alpha, acceleration, valid
 
 
 def _compose_planar_motion(parent: Array, local: Array, *, compute_bias: bool) -> Array:

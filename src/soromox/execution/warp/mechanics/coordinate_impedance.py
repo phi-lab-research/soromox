@@ -62,7 +62,7 @@ def allocate_impedance_workspace(
     num_blocks: int,
     device: Any,
     *,
-    is_planar: bool = False,
+    use_planar_storage: bool = False,
 ) -> CoordinateImpedanceWorkspace:
     """Prepare only the active impedance directions.
 
@@ -71,7 +71,7 @@ def allocate_impedance_workspace(
         num_worlds: Number of rows sharing this layout.
         num_blocks: Number of eliminated blocks per load.
         device: Warp device for this group.
-        is_planar: Store three components per boundary.
+        use_planar_storage: Store three components per boundary.
 
     Returns:
         Private coupled step storage.
@@ -101,7 +101,7 @@ def allocate_impedance_workspace(
     )
     if device.is_cuda and impedance_rank > 1:
         shape = (impedance_rank, num_worlds, num_blocks)
-        if is_planar:
+        if use_planar_storage:
             impedance_workspace.planar_direction_boundary_vectors = wp.empty(
                 shape, dtype=wp.vec3d, device=device
             )
@@ -171,7 +171,7 @@ def _solve_impedance_efforts(
     world: int,
     impedance_workspace: CoordinateImpedanceWorkspace,
     recursive_factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     dt: wp.float64,
@@ -291,7 +291,7 @@ def apply_impedance_acceleration_correction(
 @wp.kernel
 def solve_impedance_load_kernel(
     recursive_factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     factors: CoordinateImpedanceFactors,
     generalized_load: wp.array2d[Any],
     result: wp.array2d[wp.float64],
