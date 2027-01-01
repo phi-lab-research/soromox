@@ -13,10 +13,9 @@ from ...mechanics.coordinate_impedance import CoordinateImpedanceDecomposition
 from ...mechanics.scheduling import LevelSchedule
 from ...status import StatusCode
 from ..math.linear_algebra import (
-    factor_block,
+    factor_and_solve_block,
     small_matrix_product,
     solve_block,
-    solve_block_stages,
     solve_with_factors,
 )
 from .coordinate_impedance import solve_with_coordinate_impedance
@@ -602,9 +601,9 @@ def _condense(
     # Schur complement amplifies their roundoff mismatch down long chains.
     boundary_width = attachment_map.shape[0]
     inertia_coupling_columns = matrix[boundary_width:, :boundary_width]
-    lower = factor_block(matrix[boundary_width:, boundary_width:])
-    forward, solved = solve_block_stages(
-        lower, jnp.column_stack((inertia_coupling_columns, load[boundary_width:]))
+    lower, forward, solved = factor_and_solve_block(
+        matrix[boundary_width:, boundary_width:],
+        jnp.column_stack((inertia_coupling_columns, load[boundary_width:])),
     )
     # Form the Schur update as a Gram matrix. Sharing the forward substitution
     # keeps both sides symmetric despite roundoff in the backward solve.

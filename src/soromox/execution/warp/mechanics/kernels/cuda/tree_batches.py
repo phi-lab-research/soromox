@@ -41,6 +41,10 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
         """Workspace views for one tree layout.
 
         Attributes:
+            strain_column_ranges: Node, component and half-open range of active columns.
+            strain_column_indices: Ordered indices of the contributing coordinates.
+            component_slots: Packed slot per node and component, or -1 when inactive.
+            contractions: Sampled strain values and rates.
             operands: Physical fields, state and applied loads.
             offset: Configuration offset aligned to velocity indices.
             num_dofs: Velocity width.
@@ -64,6 +68,10 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
             status: Failure codes per world.
         """
 
+        strain_column_ranges: wp.array[wp.vec4i]
+        strain_column_indices: wp.array[int]
+        component_slots: wp.array2d[int]
+        contractions: wp.array3d[wp.float64]
         operands: wp.array2d[wp.float64]
         offset: int
         num_dofs: int
@@ -107,6 +115,8 @@ def increment_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> Non
     index, local = locate_work(ends, wp.tid())
     row = rows[index]
     count = row.operands.shape[0]
+    row.motion.strain_basis.component_slots = row.component_slots
+    row.motion.strain_basis.contractions = row.contractions
     evaluate_increment_cuda(
         local // count,
         local % count,
@@ -196,6 +206,8 @@ def project_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
     index, local = locate_work(ends, wp.tid())
     row = rows[index]
     count = row.operands.shape[0]
+    row.motion.strain_basis.component_slots = row.component_slots
+    row.motion.strain_basis.contractions = row.contractions
     project_block_sites_cuda(
         local // count,
         local % count,

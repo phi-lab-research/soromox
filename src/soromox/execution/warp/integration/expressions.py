@@ -1,7 +1,10 @@
 """Build scalar expressions for state updates requested by a step operator."""
 
+from functools import partial
+
 import numpy as np
 
+from ...integration.partitioned import compose_partitioned_step
 from ..math.expressions.spatial import normalize_configuration, retract_configuration
 
 _State = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
@@ -74,3 +77,6 @@ def drift(state: _State, updated: tuple[np.ndarray, np.ndarray], dt: float) -> _
     time, q, _, _ = state
     velocity, memory = updated
     return time + dt, retract_configuration(q, velocity, dt), velocity, memory
+
+
+partitioned_step = partial(compose_partitioned_step, kick, drift)

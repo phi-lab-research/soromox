@@ -199,6 +199,76 @@ def solve_block_stages(factor: Array, rhs: Array) -> tuple[Array, Array]:
     )
 
 
+def factor_and_solve_block(matrix: Array, rhs: Array) -> tuple[Array, Array, Array]:
+    """Factor a local kinetic matrix and apply both substitutions.
+
+    Args:
+        matrix: Symmetric positive definite block.
+        rhs: A generalized load or a matrix of coupling and load columns.
+
+    Returns:
+        Lower factor, forward substitution and local solution.
+    """
+
+    def standard(matrix: Array, rhs: Array) -> tuple[Array, Array, Array]:
+        """Use the separate factorization and substitution routines.
+
+        Args:
+            matrix: Local kinetic matrix.
+            rhs: One load or a matrix of load columns.
+
+        Returns:
+            Lower factor, forward substitution and solution.
+        """
+        lower = factor_block(matrix)
+        return lower, *solve_block_stages(lower, rhs)
+
+    # One to three rows already have explicit formulas. Expand the remaining
+    # small blocks on CUDA for both planar and spatial motion.
+    if matrix.dtype == jnp.float64 and 3 < matrix.shape[0] <= 6:
+        return jax.lax.platform_dependent(
+            matrix, rhs, cuda=_factor_and_solve_small_block_cuda, default=standard
+        )
+    return standard(matrix, rhs)
+
+
+def _factor_and_solve_small_block_cuda(
+    matrix: Array, rhs: Array
+) -> tuple[Array, Array, Array]:
+    """Eliminate a block of four to six rows and its load columns together on CUDA.
+
+    Args:
+        matrix: Symmetric local inertia matrix.
+        rhs: Local load or coupling and load columns.
+
+    Returns:
+        Lower factor and both substitution results.
+    """
+    width = matrix.shape[0]
+    trailing = (matrix + matrix.T) * 0.5
+    loads = rhs.reshape(width, -1)
+    columns, forward = [], []
+    for i in range(width):
+        diagonal = trailing[0, 0]
+        pivot = jnp.sqrt(jnp.where(diagonal > 0, diagonal, jnp.nan))
+        column = trailing[1:, 0] / pivot
+        columns.append(jnp.pad(jnp.append(pivot, column), (i, 0)))
+        forward.append(loads[0] / pivot)
+        trailing = trailing[1:, 1:] - column[:, None] * column[None, :]
+        loads = loads[1:] - column[:, None] * forward[-1]
+    lower = jnp.stack(columns, axis=1)
+    result = list(forward)
+    for i in reversed(range(width)):
+        result[i] = result[i] / lower[i, i]
+        for j in range(i):
+            result[j] -= lower[i, j] * result[i]
+    return (
+        lower,
+        jnp.stack(forward).reshape(rhs.shape),
+        jnp.stack(result).reshape(rhs.shape),
+    )
+
+
 _Loads = TypeVar("_Loads")
 _Factors = TypeVar("_Factors")
 

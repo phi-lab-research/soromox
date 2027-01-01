@@ -1,5 +1,7 @@
 """Project and reduce mass samples across models with different dimensions."""
 
+from typing import Any
+
 import warp as wp
 
 from .....mechanics import traversal
@@ -152,21 +154,21 @@ def project_columns_groups_cuda_kernel(
     )
 
 
-@wp.kernel
+@wp.kernel(enable_backward=False, module="unique")
 def contract_strain_components_cuda_kernel(
-    assembly_groups: wp.array[AssemblyGroup], work_ends: wp.array[int]
+    motion_groups: wp.array[Any], work_ends: wp.array[int]
 ) -> None:
     """Contract tabulated modes in their original order within each component.
 
     Args:
-        assembly_groups: Packed layouts with sampled strain.
+        motion_groups: Packed layouts with sampled strain.
         work_ends: Inclusive end of component work for each layout.
 
     Returns:
         None. Store Magnus samples, rates and the implicit endpoint deviation.
     """
     index, local = locate_work(work_ends, wp.tid())
-    group = assembly_groups[index]
+    group = motion_groups[index]
     count = group.operands.shape[0]
     world = local % count
     slot = local // count

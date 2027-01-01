@@ -2,7 +2,8 @@
 
 from ...actuation.queries import StateDerivative
 from ...arrays import State
-from .cuda.partitioned import try_launch_partitioned_step
+from ...integration.partitioned import compose_partitioned_step
+from .cuda.partitioned import try_fused_euler_step_cuda, try_launch_partitioned_step
 from .state_updates import add_rate, destination
 
 
@@ -65,3 +66,22 @@ def drift(state: State, updated: State, dt: float) -> State:
         time = state._leaves[model, None, "time"]
         add_rate(time, time, dt, updated._leaves[model, None, "time"], clock=True)
     return updated
+
+
+def partitioned_step(
+    state: State, rate: StateDerivative, dt: float, *, out: State | None = None
+) -> State:
+    """Advance a partitioned Euler step with one CUDA launch when possible.
+
+    Args:
+        state: Accepted state.
+        rate: Coupled derivative at the interval start.
+        dt: Duration in seconds.
+        out: Optional private trial buffer.
+
+    Returns:
+        Complete trial including configuration, memory and clock.
+    """
+    if out is not None and try_fused_euler_step_cuda(state, out, rate, dt):
+        return out
+    return compose_partitioned_step(kick, drift, state, rate, dt, out=out)

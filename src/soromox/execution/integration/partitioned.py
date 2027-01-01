@@ -54,8 +54,26 @@ class _PartitionedEuler:
             Complete candidate for a single commit.
         """
         rate = rates(state, 0)
-        updated = updates.kick(state, rate, dt, out=trial(0))
-        return updates.drift(state, updated, dt)
+        return updates.partitioned_step(state, rate, dt, out=trial(0))
+
+
+def compose_partitioned_step(
+    kick: Callable, drift: Callable, state: Any, rate: Any, dt: float, *, out: Any
+) -> Any:
+    """Compose the two updates of a partitioned Euler step.
+
+    Args:
+        kick: Advance velocity and continuous memory.
+        drift: Retract configuration using the updated velocity.
+        state: Initial mechanical and actuator state.
+        rate: Coupled derivative evaluated once at the initial state.
+        dt: Duration in seconds.
+        out: Optional private trial storage.
+
+    Returns:
+        Complete candidate state for the step.
+    """
+    return drift(state, kick(state, rate, dt, out=out), dt)
 
 
 @dataclass(frozen=True)
