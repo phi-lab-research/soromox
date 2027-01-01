@@ -420,7 +420,17 @@ def check_implicit_mechanism(
 
         actual = advance(fields, initial)
         np.testing.assert_allclose(host(actual.v), velocity, rtol=2e-4, atol=2e-5)
-        np.testing.assert_allclose(host(actual.q), host(position), rtol=2e-5, atol=1e-6)
+        # Check the configuration update independently of the velocity solve.
+        # The accepted velocity error propagates into q with a factor of h,
+        # even when the step nearly cancels the initial coordinate.
+        expected_q = run.retract_configuration(
+            array(host(initial.q).astype(np.float64)),
+            array(h * host(actual.v).astype(np.float64)),
+        )
+        eps = np.finfo(np.float32).eps
+        np.testing.assert_allclose(
+            host(actual.q), host(expected_q), rtol=2 * eps, atol=eps
+        )
 
 
 def coupled_joints() -> sm.Model:
