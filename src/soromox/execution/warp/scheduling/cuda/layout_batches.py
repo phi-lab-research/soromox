@@ -2,11 +2,11 @@
 
 from typing import Any
 
-import numpy as np
 import warp as wp
 
 from ....arrays import State
 from .. import commands as submit
+from .ranges import layout_work_ranges
 
 
 def can_batch_layouts(state: State) -> bool:
@@ -65,7 +65,6 @@ def launch_layout_batch(
     Returns:
         None. Keep referenced buffers alive throughout command replay.
     """
-    total = sum(sizes)
-    if total:
-        ends = wp.array(np.cumsum(sizes) - 1, dtype=int, device=device)
+    if bounds := layout_work_ranges(sizes, device):
+        total, ends = bounds
         submit.launch(kernel, total, inputs=[table, ends, *args], device=device)

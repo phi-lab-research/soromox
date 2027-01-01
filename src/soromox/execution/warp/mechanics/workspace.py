@@ -801,6 +801,7 @@ def _allocate_workspace(
                         description.site_layout.active_site_indices
                         if project_sites
                         else None,
+                        material_sites,
                         num_worlds,
                         device,
                         use_planar_storage=use_planar_storage,

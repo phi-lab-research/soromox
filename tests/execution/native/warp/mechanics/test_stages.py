@@ -23,6 +23,7 @@ from soromox.execution.warp.mechanics.kernels.cuda.motion import (
 from tests.cases.mechanisms import (
     bending_rod,
     filtered_flexor,
+    floating_rod_with_payload,
     mixed_rod_tree,
     serial_model,
     uniform_rod,
@@ -642,3 +643,81 @@ def test_packed_bending_components(device: str, query: str) -> None:
     np.testing.assert_array_equal(active, np.arange(len(active)))
     assert np.all(np.count_nonzero(slots >= 0, axis=1) <= 1)
     assert row.contractions.shape == (len(active), 5, 2)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_packed_motion_replay(device: str, solver: str) -> None:
+    """Compare interleaved planar and floating rods with CPU dynamics after edits.
+
+    Args:
+        device: Warp device for graph capture.
+        solver: Factorization used on the GPU.
+    """
+    if device == "cpu":
+        pytest.skip("Packed motion replay requires CUDA")
+    floating = floating_rod_with_payload()
+    bending = bending_rod(rolling=False, order=3)
+    scalar = bending_rod(rolling=False)
+    models = [floating, scalar, bending, floating, bending]
+    run = ModelRuntime.from_models(
+        models,
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver=solver,
+    )
+    reference = ModelRuntime.from_models(
+        models,
+        backend="warp",
+        device="cpu",
+        dtype="float64",
+        forward_dynamics_solver="dense",
+    )
+    params, cpu_params = run.parameters(), reference.parameters()
+    state, cpu_state = run.state(params), reference.state(cpu_params)
+    rng = np.random.default_rng(39014)
+    for model in (floating, bending, scalar):
+        q = rng.normal(0, 0.008, state[model].q.shape)
+        v = rng.normal(0, 0.03, state[model].v.shape)
+        if model is floating:
+            q[:, 3:7] = [0, 0, 0, 1]
+        for target, runtime in ((state, run), (cpu_state, reference)):
+            target[model].assign(q=runtime.import_arrays(q), v=runtime.import_arrays(v))
+    work = api.allocate_workspace(run, "forward_dynamics")
+    if solver == "recursive":
+        sites = work.groups[scalar].cuda_recursive_stages.projected_sites
+        assert sites.active_columns.size == 0
+        assert sites.inertia.size == sites.wrench.size == 0
+        assert sites.stress.size == sites.weights.size == 0
+    out = api.allocate_output(run, "forward_dynamics")
+    status = run.status()
+
+    def evaluate() -> None:
+        """Refresh all layouts in a single captured evaluation."""
+        status.clear()
+        run.forward_dynamics(
+            params, state, out=out, status=status, workspace=work, errors="return"
+        )
+
+    evaluate()
+    status.raise_if_failed()
+    with wp.ScopedCapture(device=device) as capture:
+        evaluate()
+    # The payload crosses a cell boundary, leaves the rod and then recovers.
+    for length in (0.25, 0.15, 0.08, 0.2):
+        for fields in (params, cpu_params):
+            fields[floating][floating.spec.root].length.fill_(length)
+        wp.capture_launch(capture.graph)
+        expected, cpu_status = reference.forward_dynamics(
+            cpu_params, cpu_state, errors="return"
+        )
+        np.testing.assert_array_equal(status.code.numpy(), cpu_status.code.numpy())
+        np.testing.assert_array_equal(
+            np.flatnonzero(status.code.numpy()), [0, 3] if length < 0.09 else []
+        )
+        for model in (floating, bending, scalar):
+            if model is floating and length < 0.09:
+                continue
+            np.testing.assert_allclose(
+                out[model].numpy(), expected[model].numpy(), rtol=1e-8, atol=1e-8
+            )

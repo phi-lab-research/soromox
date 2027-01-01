@@ -227,7 +227,7 @@ class CudaRecursiveStages:
 def _allocate_cuda_block_sites(
     block_schedule: BlockSchedule,
     elimination_config: EliminationConfig,
-    num_sites: int,
+    is_material_site: np.ndarray,
     num_worlds: int,
     device: Any,
 ) -> SpatialBlockSiteContributions | PlanarBlockSiteContributions:
@@ -236,15 +236,17 @@ def _allocate_cuda_block_sites(
     Args:
         block_schedule: Coordinate blocks and their ordered sources.
         elimination_config: Kernel configuration defining the shared memory capacity.
-        num_sites: Number of mass sites including fixed attachments.
+        is_material_site: Whether each active site contributes strain forces.
         num_worlds: Size of this homogeneous group.
         device: CUDA device for the group.
 
     Returns:
         Private site contributions reused by subsequent evaluations.
     """
+    num_sites = len(is_material_site)
     ranges = np.zeros((num_sites, 4), dtype=np.int32)
-    momentum_offsets = np.full(num_sites, -1, dtype=np.int32)
+    scratch_offsets = np.full((num_sites, 3), -1, dtype=np.int32)
+    boundary_sites = material_sites = 0
     parent_columns = 0
     active_columns = []
     columns = entries = 0
@@ -257,10 +259,19 @@ def _allocate_cuda_block_sites(
         for node, site, _ in block_schedule.sources[begin:end]:
             if site >= 0:
                 ranges[site] = node, width, columns, entries
+                # Scalar blocks project their only column in the site pass.
+                # A parent still needs the unprojected inertia and wrench.
+                if width > 1 or parent >= 0:
+                    scratch_offsets[site, 0] = boundary_sites
+                    boundary_sites += 1
+                if width > 1:
+                    active_columns.extend((site, row) for row in range(width))
+                    if is_material_site[site]:
+                        scratch_offsets[site, 1] = material_sites
+                        material_sites += 1
                 if parent >= 0:
-                    momentum_offsets[site] = parent_columns
+                    scratch_offsets[site, 2] = parent_columns
                     parent_columns += width
-                active_columns.extend((site, row) for row in range(width))
                 columns += width
                 entries += width * (width + 1) // 2
     is_planar = elimination_config.is_planar
@@ -274,15 +285,17 @@ def _allocate_cuda_block_sites(
         dtype=wp.vec2i,
         device=device,
     )
-    sites.momentum_offsets = wp.array(momentum_offsets, dtype=int, device=device)
-    sites.stress = wp.empty((num_sites, num_worlds), dtype=Vec6d, device=device)
-    sites.weights = wp.empty((num_sites, num_worlds), dtype=wp.float64, device=device)
+    sites.scratch_offsets = wp.array(scratch_offsets, dtype=wp.vec3i, device=device)
+    sites.stress = wp.empty((material_sites, num_worlds), dtype=Vec6d, device=device)
+    sites.weights = wp.empty(
+        (material_sites, num_worlds), dtype=wp.float64, device=device
+    )
     sites.inertia = wp.empty(
-        (num_sites, num_worlds),
+        (boundary_sites, num_worlds),
         dtype=wp.mat33d if is_planar else Mat6,
         device=device,
     )
-    sites.wrench = wp.empty((num_sites, num_worlds), dtype=vector, device=device)
+    sites.wrench = wp.empty((boundary_sites, num_worlds), dtype=vector, device=device)
     sites.momentum = wp.empty((parent_columns, num_worlds), dtype=vector, device=device)
     sites.effort = wp.empty((columns, num_worlds), dtype=wp.float64, device=device)
     sites.passive_force = wp.empty_like(sites.effort)
@@ -304,6 +317,7 @@ def allocate_cuda_tree_stages(
     block_schedule: BlockSchedule,
     rigid_sizes: np.ndarray,
     active_sites: np.ndarray | None,
+    material_sites: np.ndarray,
     num_worlds: int,
     device: Any,
     *,
@@ -316,6 +330,7 @@ def allocate_cuda_tree_stages(
         block_schedule: Recursive block partition.
         rigid_sizes: Rigid group lengths, negative for aggregated members.
         active_sites: Physical rows in projection order or None for serial site assembly.
+        material_sites: Physical indices of material samples.
         num_worlds: Local batch size.
         device: CUDA device selected by the runtime for branch tables and scratch.
         use_planar_storage: Store three motion components per recursive boundary instead of six.
@@ -357,7 +372,11 @@ def allocate_cuda_tree_stages(
         wp.empty((len(block_schedule.blocks), num_worlds), dtype=int, device=device),
         elimination_config,
         _allocate_cuda_block_sites(
-            block_schedule, elimination_config, len(active_sites), num_worlds, device
+            block_schedule,
+            elimination_config,
+            np.isin(active_sites, material_sites),
+            num_worlds,
+            device,
         )
         if active_sites is not None
         else (

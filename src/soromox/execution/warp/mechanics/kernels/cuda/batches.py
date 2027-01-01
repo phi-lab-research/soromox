@@ -64,7 +64,7 @@ class AssemblyGroup:
 
     Attributes:
         operands: Parameters and state owned by the group's workspace.
-        offset: Velocity aligned configuration offset.
+        configuration_offset: Velocity aligned configuration offset.
         num_dofs: Generalized velocity width for this model.
         motion: Composed frames and velocity columns.
         dynamics: Physical descriptors and term buffers.
@@ -82,7 +82,7 @@ class AssemblyGroup:
     """
 
     operands: wp.array2d[wp.float64]
-    offset: int
+    configuration_offset: int
     num_dofs: int
     motion: MotionWorkspace
     dynamics: DynamicsWorkspace
@@ -125,7 +125,7 @@ def project_groups_cuda_kernel(
         group.motion,
         group.operands,
         world,
-        group.offset,
+        group.configuration_offset,
         group.num_dofs,
         physical,
     )
@@ -310,7 +310,7 @@ def compose_poses_groups_cuda_kernel(
     compose_motion_cuda(
         local,
         group.operands,
-        group.offset,
+        group.configuration_offset,
         group.num_dofs,
         group.motion,
         group.dynamics,
@@ -385,7 +385,7 @@ def solve_dense_groups_cuda_kernel(
         factor_dense_cuda(
             world,
             group.operands,
-            group.offset,
+            group.configuration_offset,
             group.num_dofs,
             group.lanes,
             group.dynamics.terms,

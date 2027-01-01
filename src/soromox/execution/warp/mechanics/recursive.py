@@ -276,8 +276,9 @@ def _boundary_types(vector: type, matrix: type) -> tuple[Any, Any]:
         Attributes:
             ranges: Motion node, block width, column offset and triangle offset per site.
                 A zero width marks a fixed site handled during initialization.
-            active_columns: Site and local row for each projected motion column.
-            momentum_offsets: First parent coupling column per site, or -1 at the root.
+            active_columns: Site and local row for columns projected after the site pass.
+            scratch_offsets: Inertia and wrench slot, material slot and first parent
+                momentum column per site. Missing buffers use -1.
             stress: Material stress at the mass site.
             weights: Quadrature weight in length units.
             inertia: Spatial inertia about the root reference point shared by local columns.
@@ -292,7 +293,7 @@ def _boundary_types(vector: type, matrix: type) -> tuple[Any, Any]:
 
         ranges: wp.array[wp.vec4i]
         active_columns: wp.array[wp.vec2i]
-        momentum_offsets: wp.array[int]
+        scratch_offsets: wp.array[wp.vec3i]
         stress: wp.array2d[Vec6d]
         weights: wp.array2d[wp.float64]
         inertia: wp.array2d[matrix]

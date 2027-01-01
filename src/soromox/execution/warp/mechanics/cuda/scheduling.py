@@ -10,7 +10,11 @@ import warp as wp
 
 from ....mechanics import traversal
 from ...math.spatial import Vec6d
-from ...scheduling.cuda.ranges import aligned_thread_count, lanes_per_world
+from ...scheduling.cuda.ranges import (
+    aligned_thread_count,
+    lanes_per_world,
+    layout_work_ranges,
+)
 from ..kernels.cuda import batches, tree_batches
 from ..kernels.cuda.dense import dense_threads_per_world
 from ..kernels.cuda.recursive import PACKED_ELIMINATION_KERNELS
@@ -89,7 +93,7 @@ def _bind_motion_group(
     """
     group = batches.MotionGroup()
     group.operands = row.operands
-    group.configuration_offset = row.offset
+    group.configuration_offset = row.configuration_offset
     group.num_dofs = row.num_dofs
     group.motion = row.motion
     group.valid = row.valid
@@ -103,21 +107,42 @@ def _bind_motion_group(
     return group
 
 
+def _stage_launches(
+    table: wp.array, kernels: tuple[wp.Kernel, ...], sizes: list[tuple[int, ...]]
+) -> tuple[tuple[wp.Kernel, int, list], ...]:
+    """Bind the active stages of a motion or assembly batch.
+
+    Args:
+        table: Device descriptors in layout order.
+        kernels: One kernel per stage in execution order.
+        sizes: One tuple per layout with a thread count for each stage.
+
+    Returns:
+        Kernel, total thread count and arguments for each nonempty stage.
+    """
+    launches = []
+    for kernel, counts in zip(kernels, zip(*sizes, strict=True), strict=True):
+        if bounds := layout_work_ranges(counts, table.device):
+            total, ends = bounds
+            launches.append((kernel, total, [table, ends]))
+    return tuple(launches)
+
+
 def _motion_launches(
-    groups: list[batches.MotionGroup], device: wp.Device
+    motion_groups: list[batches.MotionGroup], device: wp.Device
 ) -> tuple[tuple[wp.Kernel, int, list], ...]:
     """Pack local motion across all layouts, including different boundary dimensions.
 
     Args:
-        groups: Local motion descriptors in execution order.
+        motion_groups: Local motion descriptors in execution order.
         device: Device owning the descriptors.
 
     Returns:
         Contractions, increments and active strain columns with empty stages omitted.
     """
-    table = wp.array(groups, dtype=batches.MotionGroup, device=device)
+    table = wp.array(motion_groups, dtype=batches.MotionGroup, device=device)
     sizes = []
-    for group in groups:
+    for group in motion_groups:
         count = group.operands.shape[0]
         columns = group.motion.strain_columns
         sizes.append(
@@ -134,11 +159,7 @@ def _motion_launches(
         batches.evaluate_increments_groups_cuda_kernel,
         batches.evaluate_groups_columns_cuda_kernel,
     )
-    return tuple(
-        (kernel, int(ends[-1]), [table, wp.array(ends - 1, dtype=int, device=device)])
-        for kernel, ends in zip(kernels, np.cumsum(sizes, axis=0).T, strict=True)
-        if ends[-1]
-    )
+    return _stage_launches(table, kernels, sizes)
 
 
 def _bind_strain_components(
@@ -147,7 +168,7 @@ def _bind_strain_components(
     """Share sampled strain evaluation across dense and recursive schedules.
 
     Args:
-        row: Dense or tree layout descriptor.
+        row: Motion descriptor shared with dense or tree execution.
         motion: Traversal in the same order as the device samples.
         device: Device owning all coefficient tables.
 
@@ -213,7 +234,7 @@ def bind_cuda_assembly(
         row = batches.AssemblyGroup()
         row.operands = group.packed_params
         row.num_dofs = model.num_generalized_velocities
-        row.offset = (
+        row.configuration_offset = (
             group.config_start + model.num_generalized_coordinates - row.num_dofs
         )
         row.motion = group.motion_workspace
@@ -259,12 +280,7 @@ def bind_cuda_assembly(
         batches.assemble_groups_cuda_kernel,
         batches.solve_dense_groups_cuda_kernel,
     )
-    totals = np.cumsum(sizes, axis=0)
-    launches = tuple(
-        (kernel, int(ends[-1]), [table, wp.array(ends - 1, dtype=int, device=device)])
-        for kernel, ends in zip(kernels, totals.T, strict=True)
-        if ends[-1]
-    )
+    launches = _stage_launches(table, kernels, sizes)
     return CudaMechanicsBatch(
         _motion_launches(motion_groups, device) + launches,
         sum(g.cuda_dense_stages.term_count * len(g.layout.world_ids) for g in groups),
@@ -308,7 +324,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row = dtype()
             row.operands = group.packed_params
             row.num_dofs = model.num_generalized_velocities
-            row.offset = (
+            row.configuration_offset = (
                 group.config_start
                 + model.num_generalized_coordinates
                 - model.num_generalized_velocities
@@ -358,15 +374,14 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             Returns:
                 None. Adds a launch when at least one layout has work.
             """
-            if not sum(sizes):
+            bounds = layout_work_ranges(sizes, device)
+            if bounds is None:
                 return
-            inputs = [
-                descriptors,
-                wp.array(np.cumsum(sizes) - 1, dtype=int, device=device),
-            ]
+            total, ends = bounds
+            inputs = [descriptors, ends]
             if starts is not None:
                 inputs.append(wp.array(starts, dtype=int, device=device))
-            launches.append((kernel, sum(sizes), inputs))
+            launches.append((kernel, total, inputs))
 
         append(tree_batches.initialize_trees_cuda_kernel, counts)
         for depth in range(max(len(stage.motion.levels) for stage in stages)):

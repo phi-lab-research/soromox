@@ -322,6 +322,7 @@ def test_rigid_tool_inertia_after_length_edits(device: str, solver: str) -> None
         sites = group.cuda_recursive_stages.projected_sites
         assert sites.ranges.shape == (6,)
         assert sites.inertia.shape[0] == 6
+        assert sites.stress.shape == sites.weights.shape == (5, 1)
         # The root has no parent coupling.
         assert sites.momentum.shape[0] == 0
         assert sites.active_columns.size == 2 * sites.ranges.shape[0]

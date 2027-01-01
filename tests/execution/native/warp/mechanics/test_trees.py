@@ -13,6 +13,7 @@ from soromox import (
 from soromox import model as sm
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics.kernels.cuda import block_elimination
+from soromox.execution.warp.mechanics.queries import factor_inertia
 from tests.cases.mechanisms import (
     compliant_arm,
     hinged_tree,
@@ -301,21 +302,33 @@ def test_block_site_projection(device: str) -> None:
     sites = group.cuda_recursive_stages.projected_sites
     widths = sites.ranges.numpy()[:, 1]
     assert set(widths) == {1, 2}
-    has_parent = sites.momentum_offsets.numpy() >= 0
+    offsets = sites.scratch_offsets.numpy()
+    has_parent = offsets[:, 2] >= 0
     assert has_parent.any() and not has_parent.all()
-    assert sites.inertia.shape == sites.wrench.shape == (len(widths), 3)
+    shared = (widths > 1) | has_parent
+    np.testing.assert_array_equal(offsets[:, 0] >= 0, shared)
+    assert sites.inertia.shape == sites.wrench.shape == (sum(shared), 3)
     assert sites.momentum.shape == (sum(widths[has_parent]), 3)
     pairs = sites.active_columns.numpy()
-    np.testing.assert_array_equal(np.bincount(pairs[:, 0]), widths)
     np.testing.assert_array_equal(
-        sites.ranges.numpy()[pairs[:, 0], 2] + pairs[:, 1], np.arange(sum(widths))
+        np.bincount(pairs[:, 0], minlength=len(widths)), np.where(widths > 1, widths, 0)
     )
+    columns = sites.ranges.numpy()[pairs[:, 0], 2] + pairs[:, 1]
+    assert len(np.unique(columns)) == len(columns)
+    assert np.all(columns < sum(widths))
     assert sites.effort.shape == (sum(widths), 3)
     assert sites.inertia_triangle.shape == (sum(widths * (widths + 1) // 2), 3)
     assert group.dynamics_workspace.site_inertia_corrections is None
     params = run.parameters()
     state = run.state(params)
     reference = run.forward_dynamics(params, state, workspace=work).numpy().copy()
+    # Inertia responses pass the boundary wrench to elimination even though
+    # no load is applied. Poison the previous solve's scratch before reuse.
+    sites.wrench.assign(np.full_like(sites.wrench.numpy(), np.nan))
+    status = run.status()
+    factor_inertia(group, params, state, status)
+    status.raise_if_failed()
+    np.testing.assert_array_equal(sites.wrench.numpy(), 0.0)
     # Every evaluation must refresh the projected loads before elimination.
     sites.effort.fill_(float("nan"))
     sites.momentum.fill_(float("nan"))
@@ -535,3 +548,58 @@ def test_packed_branch_recovery(device: str, order: int, lanes: int) -> None:
         np.testing.assert_allclose(
             result[model].numpy(), expected, atol=1e-8, rtol=1e-8
         )
+
+
+def test_independent_root_blocks(device: str) -> None:
+    """Project a scalar and a wider block on opposite branches of a fixed base.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    base, left, right = (uniform_rod(name, 0.2) for name in ("base", "left", "right"))
+    model = (
+        sm.ModelSpec(base, gravity=(0, -9.81, 0))
+        .attach(left, parent=base.tip)
+        .attach(right, parent=base.tip)
+        .build(
+            spatial_discretization={
+                base: sm.GVS.rigid(),
+                left: sm.GVS.legendre(order=0, strain_components=("kappa_z",)),
+                right: sm.GVS.legendre(order=1, strain_components=("kappa_z",)),
+            }
+        )
+    )
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    params = run.parameters()
+    state = run.state(
+        params,
+        q=run.import_arrays(np.array([[0.02, -0.03, 0.06]])),
+        v=run.import_arrays(np.array([[0.15, 0.2, -0.1]])),
+    )
+    work = api.allocate_workspace(run, "forward_dynamics")
+    group = work.groups[model]
+    np.testing.assert_array_equal(
+        group.factors.elimination_blocks.numpy()[:, 2], [-1, -1]
+    )
+    if run.device.is_cuda:
+        sites = group.cuda_recursive_stages.projected_sites
+        assert sites.momentum.size == 0
+        assert sites.inertia.shape[0] == np.count_nonzero(
+            sites.ranges.numpy()[:, 1] == 2
+        )
+    terms = run.dynamics_terms(params, state)
+    inertia = terms.inertia_matrix.numpy()[0]
+    np.testing.assert_array_equal(inertia[0, 1:], 0.0)
+    force = (
+        terms.coriolis_force.numpy()
+        + terms.gravity_force.numpy()
+        + terms.passive_force.numpy()
+    )
+    expected = np.linalg.solve(inertia, -force[0])
+    actual = run.forward_dynamics(params, state, workspace=work)
+    np.testing.assert_allclose(actual.numpy()[0], expected, rtol=1e-9, atol=1e-9)

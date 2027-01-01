@@ -43,7 +43,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
             component_slots: Packed slot per node and component, or -1 when inactive.
             contractions: Sampled strain values and rates.
             operands: Physical fields, state and applied loads.
-            offset: Configuration offset aligned to velocity indices.
+            configuration_offset: Configuration offset aligned to velocity indices.
             num_dofs: Velocity width.
             motion: Node motion and columns.
             dynamics: Inertial and passive properties.
@@ -68,7 +68,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
         component_slots: wp.array2d[int]
         contractions: wp.array3d[wp.float64]
         operands: wp.array2d[wp.float64]
-        offset: int
+        configuration_offset: int
         num_dofs: int
         motion: MotionWorkspace
         dynamics: DynamicsWorkspace
@@ -112,7 +112,7 @@ def initialize_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> No
     initialize_tree_cuda(
         local,
         row.operands,
-        row.offset,
+        row.configuration_offset,
         row.num_dofs,
         row.motion,
         row.dynamics,
@@ -179,7 +179,7 @@ def project_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
         local // count,
         local % count,
         row.operands,
-        row.offset,
+        row.configuration_offset,
         row.num_dofs,
         row.motion,
         row.dynamics,

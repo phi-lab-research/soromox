@@ -88,7 +88,7 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
     const int site = wp::index(factors.block_sources, item, 1);
     if (site >= 0) {
         const auto range = wp::index(sites.ranges, site);
-        const int momentum_offset = wp::index(sites.momentum_offsets, site);
+        const auto offsets = wp::index(sites.scratch_offsets, site);
         const int physical = dynamics.active_site_indices.shape[0] > 0
             ? wp::index(dynamics.active_site_indices, site) : site;
         const auto strain = wp::index(dynamics.site_stiffness_ranges, physical);
@@ -106,7 +106,7 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
         for (int row = lane; row < width; row += group_size) {
             if (has_parent)
                 for (int axis = 0; axis < boundary_width; ++axis)
-                    value(base + row, axis) += wp::index(sites.momentum, momentum_offset + row, world)[axis];
+                    value(base + row, axis) += wp::index(sites.momentum, offsets[2] + row, world)[axis];
             if (with_load) {
                 if (first + row >= strain[0] && first + row < strain[1])
                     value(base + row, load) -= wp::index(sites.passive_force, range[2] + first + row - strain[0], world);
@@ -114,8 +114,8 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
             }
         }
         if (has_parent)
-            add_boundary(wp::index(sites.inertia, site, world),
-                         wp::index(sites.wrench, site, world));
+            add_boundary(wp::index(sites.inertia, offsets[0], world),
+                         wp::index(sites.wrench, offsets[0], world));
     } else {
         // Assign a whole row to each lane to reuse the child's spatial
         // momentum. Synchronize on both sides of this ownership change.

@@ -8,6 +8,7 @@ import warp as wp
 
 from .....mechanics import layout, traversal
 from .....status import StatusCode
+from ....math.spatial import Vec6d
 from ....scheduling.cuda.ranges import locate_work
 from ...assembly import (
     DynamicsWorkspace,
@@ -331,6 +332,71 @@ def compose_branches_cuda_kernel(
 
 
 @wp.func
+def _project_site_column(
+    site: int,
+    physical_site: int,
+    row: int,
+    world: int,
+    packed_params: wp.array2d[wp.float64],
+    motion: MotionWorkspace,
+    dynamics: DynamicsWorkspace,
+    sites: Any,
+    inertia: Any,
+    wrench: Any,
+    stress: Vec6d,
+    weight: wp.float64,
+) -> None:
+    """Project one motion column and its lower triangle row.
+
+    Args:
+        site: Index in the active projection schedule.
+        physical_site: Index in the physical mass and material tables.
+        row: Local motion column in the owning block.
+        world: Local world index.
+        packed_params: Physical parameters and state.
+        motion: Composed motion columns.
+        dynamics: Material ranges and projection reuse flags.
+        sites: Packed outputs of the projection.
+        inertia: Site inertia in boundary coordinates.
+        wrench: Gravity minus the inertial bias wrench.
+        stress: Material stress at a quadrature sample.
+        weight: Quadrature weight in length units.
+
+    Returns:
+        None. Writes the site's contribution to this row.
+    """
+    region = sites.ranges[site]
+    column_index = region[2] + row
+    screw = block_columns(motion, sites.wrench)[world, region[0], row]
+    if not dynamics.inertia_only:
+        sites.effort[column_index, world] = wp.dot(wrench, screw)
+        # Material contributions are packed from zero within the block, even
+        # when an incoming joint precedes the strain coordinates.
+        strain = dynamics.site_stiffness_ranges[physical_site]
+        if strain[0] + row < strain[1]:
+            sites.passive_force[column_index, world] = project_strain_force(
+                motion,
+                packed_params,
+                world,
+                motion.targets[physical_site],
+                strain[0] + row,
+                dynamics.mass_sites[physical_site, layout.FRACTION],
+                stress,
+                weight,
+            )
+    if has_projection(dynamics, world):
+        return
+    momentum = inertia * screw
+    offset = sites.scratch_offsets[site][2]
+    if offset >= 0:
+        sites.momentum[offset + row, world] = momentum
+    start = region[3] + row * (row + 1) // 2
+    for k in range(row + 1):
+        column = block_columns(motion, sites.wrench)[world, region[0], k]
+        sites.inertia_triangle[start + k, world] = wp.dot(momentum, column)
+
+
+@wp.func
 def project_block_sites_cuda(
     site: int,
     world: int,
@@ -372,9 +438,6 @@ def project_block_sites_cuda(
     dynamics_workspace.masses[world, physical_site] = mass
     if mass.mass < wp.float64(0.0):
         return
-    if not dynamics_workspace.inertia_only:
-        sites.stress[site, world] = stress
-        sites.weights[site, world] = ds
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
     )
@@ -386,10 +449,30 @@ def project_block_sites_cuda(
         gravity,
         sites.wrench,
     )
-    if not has_projection(dynamics_workspace, world):
-        sites.inertia[site, world] = inertia
-    if not dynamics_workspace.inertia_only:
-        sites.wrench[site, world] = wrench
+    offsets = sites.scratch_offsets[site]
+    if offsets[0] >= 0:
+        if not has_projection(dynamics_workspace, world):
+            sites.inertia[offsets[0], world] = inertia
+        # Boundary elimination receives both fields even for inertia responses.
+        sites.wrench[offsets[0], world] = wrench
+    if offsets[1] >= 0 and not dynamics_workspace.inertia_only:
+        sites.stress[offsets[1], world] = stress
+        sites.weights[offsets[1], world] = ds
+    if sites.ranges[site][1] == 1:
+        _project_site_column(
+            site,
+            physical_site,
+            0,
+            world,
+            packed_params,
+            motion_workspace,
+            dynamics_workspace,
+            sites,
+            inertia,
+            wrench,
+            stress,
+            ds,
+        )
 
 
 @wp.func
@@ -420,34 +503,26 @@ def project_block_column_cuda(
     physical_site = resolve_cuda_site_index(dynamics, site)
     if dynamics.masses[world, physical_site].mass < wp.float64(0.0):
         return
-    region = sites.ranges[site]
-    screw = block_columns(motion, sites.wrench)[world, region[0], row]
-    if not dynamics.inertia_only:
-        sites.effort[column_index, world] = wp.dot(sites.wrench[site, world], screw)
-        # Material contributions are packed from zero within the block, even
-        # when an incoming joint precedes the strain coordinates.
-        strain = dynamics.site_stiffness_ranges[physical_site]
-        if strain[0] + row < strain[1]:
-            sites.passive_force[column_index, world] = project_strain_force(
-                motion,
-                packed_params,
-                world,
-                motion.targets[physical_site],
-                strain[0] + row,
-                dynamics.mass_sites[physical_site, layout.FRACTION],
-                sites.stress[site, world],
-                sites.weights[site, world],
-            )
-    if has_projection(dynamics, world):
-        return
-    momentum = sites.inertia[site, world] * screw
-    offset = sites.momentum_offsets[site]
-    if offset >= 0:
-        sites.momentum[offset + row, world] = momentum
-    start = region[3] + row * (row + 1) // 2
-    for k in range(row + 1):
-        column = block_columns(motion, sites.wrench)[world, region[0], k]
-        sites.inertia_triangle[start + k, world] = wp.dot(momentum, column)
+    offsets = sites.scratch_offsets[site]
+    stress = Vec6d()
+    weight = wp.float64(0.0)
+    if offsets[1] >= 0 and not dynamics.inertia_only:
+        stress = sites.stress[offsets[1], world]
+        weight = sites.weights[offsets[1], world]
+    _project_site_column(
+        site,
+        physical_site,
+        row,
+        world,
+        packed_params,
+        motion,
+        dynamics,
+        sites,
+        sites.inertia[offsets[0], world],
+        sites.wrench[offsets[0], world],
+        stress,
+        weight,
+    )
 
 
 @wp.kernel(enable_backward=False, module="unique")
@@ -825,7 +900,7 @@ def _make_elimination_kernels(
             local // width,
             local % width,
             row.operands,
-            row.offset,
+            row.configuration_offset,
             row.num_dofs,
             row.motion,
             row.dynamics,
