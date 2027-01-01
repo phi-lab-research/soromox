@@ -15,7 +15,7 @@ from ...scheduling.cuda.ranges import (
     lanes_per_world,
     layout_work_ranges,
 )
-from ..kernels.cuda import batches, tree_batches
+from ..kernels.cuda import batches, independent, tree_batches
 from ..kernels.cuda.dense import dense_threads_per_world
 from ..kernels.cuda.recursive import PACKED_ELIMINATION_KERNELS
 from ..mechanical_properties import MassProperties
@@ -288,6 +288,48 @@ def bind_cuda_assembly(
     )
 
 
+def bind_independent_blocks(
+    group: _MechanicsBuffers,
+) -> tuple[independent.IndependentBlocks, tuple[int, int]]:
+    """Bind parentless block projections and their retained factors.
+
+    Args:
+        group: One recursive workspace, including any shared projection.
+
+    Returns:
+        Device descriptor and the assembly and factorization launch sizes.
+    """
+    stages = group.cuda_recursive_stages
+    sites = stages.projected_sites
+    model = group.layout.model
+    worlds = len(group.layout.world_ids)
+    row = independent.IndependentBlocks()
+    row.operands = group.packed_params
+    row.load_offset = (
+        group.config_start
+        + model.num_generalized_coordinates
+        + model.num_generalized_velocities
+    )
+    row.dynamics = group.dynamics_workspace
+    row.entries = stages.independent_entries
+    row.blocks = group.factors.elimination_blocks
+    row.sources = group.factors.block_sources
+    row.ranges = sites.ranges
+    row.triangles = sites.inertia_triangle
+    row.efforts = sites.effort
+    row.passive = sites.passive_force
+    row.factors = group.factors.local_ldl_factors
+    row.result = group.result
+    row.block_status = stages.block_status_codes
+    row.status = group.status_codes
+    row.panels = stages.panels
+    row.panel_ends = stages.panel_ends
+    return row, (
+        row.entries.size * worlds,
+        stages.panel_threads,
+    )
+
+
 def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | None:
     """Batch tree work by boundary dimension and dependency depth.
 
@@ -303,6 +345,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
     launches = []
     owners = []
     motion_groups = []
+    finishes = []
     for planar in (False, True):
         selected = [
             g
@@ -443,7 +486,40 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 ],
                 [first for first, _ in levels],
             )
-        append(tree_batches.finish_trees_cuda_kernel, counts)
+        finishes.append(
+            (
+                table,
+                [
+                    (0 if stage.sole_independent_block else n,)
+                    for stage, n in zip(stages, counts, strict=True)
+                ],
+            )
+        )
+    direct = [
+        bind_independent_blocks(g)
+        for g in groups
+        if g.cuda_recursive_stages.independent_entries is not None
+    ]
+    if direct:
+        descriptors, sizes = zip(*direct, strict=True)
+        owners.extend(descriptors)
+        packed = wp.array(
+            list(descriptors), dtype=independent.IndependentBlocks, device=device
+        )
+        launches.extend(
+            _stage_launches(
+                packed,
+                (
+                    independent.assemble_independent_groups_cuda_kernel,
+                    independent.solve_independent_groups_cuda_kernel,
+                ),
+                list(sizes),
+            )
+        )
+    for table, counts in finishes:
+        launches.extend(
+            _stage_launches(table, (tree_batches.finish_trees_cuda_kernel,), counts)
+        )
     return CudaMechanicsBatch(
         _motion_launches(motion_groups, device) + tuple(launches),
         0,

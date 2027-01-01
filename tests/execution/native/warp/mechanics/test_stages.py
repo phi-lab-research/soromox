@@ -13,8 +13,10 @@ from soromox.execution.mechanics import layout
 from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics import kernels
+from soromox.execution.warp.mechanics.assembly import DynamicsWorkspace
 from soromox.execution.warp.mechanics.cuda import workspace
 from soromox.execution.warp.mechanics.inertia_solve import EffectiveInertiaFactors
+from soromox.execution.warp.mechanics.kernels.cuda import independent
 from soromox.execution.warp.mechanics.kernels.cuda.dense import dense_threads_per_world
 from soromox.execution.warp.mechanics.kernels.cuda.motion import (
     compose_terminal_motion_cuda_kernel,
@@ -720,4 +722,68 @@ def test_packed_motion_replay(device: str, solver: str) -> None:
                 continue
             np.testing.assert_allclose(
                 out[model].numpy(), expected[model].numpy(), rtol=1e-8, atol=1e-8
+            )
+
+
+@pytest.mark.parametrize("inertia_only", [False, True])
+def test_independent_panels(device: str, inertia_only: bool) -> None:
+    """Check unequal blocks across three panels and isolate a failed pivot.
+
+    Args:
+        device: Warp device used for the CUDA factorization.
+        inertia_only: Retain the factor without consuming the supplied loads.
+    """
+    if device == "cpu":
+        pytest.skip("Cooperative panel factorization requires CUDA")
+    rng = np.random.default_rng(37)
+    widths = (3, 67)
+    worlds = 3
+    total = sum(widths)
+    initial = np.zeros((worlds, total, max(widths)))
+    loads = rng.normal(size=(worlds, total))
+    group = independent.IndependentBlocks()
+    group.blocks = wp.array(
+        [[0, 3, -1, 0, 0, 0], [3, total, -1, 0, 0, 0]], dtype=int, device=device
+    )
+    group.panels = wp.array([[0, 4], [1, 32]], dtype=wp.vec2i, device=device)
+    group.panel_ends = wp.array([31, 127], dtype=int, device=device)
+    group.dynamics = DynamicsWorkspace()
+    group.dynamics.inertia_only = inertia_only
+    group.result = wp.array(loads, dtype=wp.float64, device=device)
+    group.block_status = wp.full((2, worlds), -1, dtype=int, device=device)
+    group.status = wp.zeros(worlds, dtype=int, device=device)
+    for start, width in zip((0, 3), widths, strict=True):
+        a = rng.normal(size=(worlds, width, width))
+        initial[:, start : start + width, :width] = a @ a.transpose(0, 2, 1) + np.eye(
+            width
+        )
+    initial[1, -1, -1] = -1
+    group.factors = wp.array(initial, dtype=wp.float64, device=device)
+    wp.launch(
+        independent.solve_independent_cuda_kernel,
+        dim=128,
+        inputs=[group],
+        device=device,
+        block_dim=32,
+    )
+    np.testing.assert_array_equal(
+        group.block_status.numpy(), [[0, 0, 0], [0, StatusCode.SINGULAR, 0]]
+    )
+    solved = group.result.numpy()
+    if inertia_only:
+        np.testing.assert_array_equal(solved, loads)
+    for start, width in zip((0, 3), widths, strict=True):
+        rows = slice(start, start + width)
+        valid = [0, 2] if start else [0, 1, 2]
+        lower = np.tril(group.factors.numpy()[valid, rows, :width])
+        pivots = np.diagonal(lower, axis1=1, axis2=2)
+        matrix = initial[valid, rows, :width]
+        np.testing.assert_allclose(
+            lower.transpose(0, 2, 1) @ (lower / pivots[..., None]), matrix, atol=1e-11
+        )
+        if not inertia_only:
+            np.testing.assert_allclose(
+                np.einsum("wij,wj->wi", matrix, solved[valid, rows]),
+                loads[valid, rows],
+                atol=1e-11,
             )

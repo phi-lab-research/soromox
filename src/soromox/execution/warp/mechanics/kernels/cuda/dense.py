@@ -1,15 +1,12 @@
 # ruff: noqa: UP018
 """Solve a dense system after all entries have been assembled."""
 
-from pathlib import Path
-
 import warp as wp
 
-from .....status import StatusCode
 from ....scheduling.cuda.ranges import lanes_per_world
+from .panel import PANEL_SOURCE
 
 wp.set_module_options({"enable_backward": False})
-_CHOLESKY = Path(__file__).with_suffix(".cuh").read_text(encoding="utf-8")
 
 
 def dense_threads_per_world(num_dofs: int) -> int:
@@ -25,10 +22,7 @@ def dense_threads_per_world(num_dofs: int) -> int:
     return lanes_per_world(num_dofs)
 
 
-@wp.func_native(
-    f"constexpr int invalid_input = {int(StatusCode.INVALID_INPUT)};\n"
-    f"constexpr int singular = {int(StatusCode.SINGULAR)};\n" + _CHOLESKY
-)
+@wp.func_native(PANEL_SOURCE)
 def factor_dense_cuda(
     world: int,
     packed_params: wp.array2d[wp.float64],

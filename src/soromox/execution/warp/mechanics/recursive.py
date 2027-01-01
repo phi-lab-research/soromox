@@ -375,7 +375,14 @@ def allocate_recursive_factors(
     )
     # Consecutive CUDA lanes factor the same entry in successive worlds.
     # Keep CPU world slices contiguous and expose the same logical indices.
-    if device.is_cuda:
+    if device.is_cuda and block_schedule.independent_blocks.all():
+        # Panel workers read adjacent columns of the reversed triangle.
+        result.local_ldl_factors = wp.empty(
+            (num_worlds, block_schedule.width, num_dofs),
+            dtype=wp.float64,
+            device=device,
+        ).transpose((0, 2, 1))
+    elif device.is_cuda:
         result.local_ldl_factors = wp.empty(
             (num_dofs, block_schedule.width, num_worlds),
             dtype=wp.float64,
