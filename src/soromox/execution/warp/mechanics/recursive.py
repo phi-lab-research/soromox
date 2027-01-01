@@ -472,6 +472,41 @@ def _zero_boundary_inertia(vectors: wp.array2d[Any]) -> Any:
 
 
 @wp.func
+def recover_boundary_acceleration(
+    factors: Any,
+    motion_columns: wp.array3d[Any],
+    world: int,
+    block: int,
+    boundary_vectors: wp.array2d[Any],
+    result: wp.array2d[wp.float64],
+) -> None:
+    """Transport the solved parent acceleration to a block entrance.
+
+    Args:
+        factors: Retained tree factors.
+        motion_columns: Local motion columns.
+        world: Group row.
+        block: Block index.
+        boundary_vectors: Boundary accelerations for this load.
+        result: Recovered parent accelerations.
+
+    Returns:
+        None. Store the acceleration used by all rows of the child.
+    """
+    parent = factors.elimination_blocks[block, 2]
+    boundary_acceleration = _zero_boundary_vector(boundary_vectors)
+    if parent >= 0:
+        attach = factors.elimination_blocks[block, 3]
+        boundary_acceleration = boundary_vectors[world, parent]
+        start = factors.elimination_blocks[parent, 0]
+        for k in range(factors.elimination_blocks[parent, 1] - start):
+            boundary_acceleration += (
+                motion_columns[world, attach, k] * result[world, start + k]
+            )
+    boundary_vectors[world, block] = boundary_acceleration
+
+
+@wp.func
 def recover_block(
     factors: Any,
     motion_columns: wp.array3d[Any],
@@ -494,17 +529,11 @@ def recover_block(
         Numerical status of the local substitution.
     """
     code = int(0)
+    recover_boundary_acceleration(
+        factors, motion_columns, world, block, boundary_vectors, result
+    )
     parent = factors.elimination_blocks[block, 2]
-    boundary_acceleration = _zero_boundary_vector(boundary_vectors)
-    if parent >= 0:
-        attach = factors.elimination_blocks[block, 3]
-        boundary_acceleration = boundary_vectors[world, parent]
-        start = factors.elimination_blocks[parent, 0]
-        for k in range(factors.elimination_blocks[parent, 1] - start):
-            boundary_acceleration += (
-                motion_columns[world, attach, k] * result[world, start + k]
-            )
-    boundary_vectors[world, block] = boundary_acceleration
+    boundary_acceleration = boundary_vectors[world, block]
     first = factors.elimination_blocks[block, 0]
     for j in range(first, factors.elimination_blocks[block, 1]):
         rhs = result[world, j]

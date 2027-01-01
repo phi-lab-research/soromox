@@ -32,6 +32,7 @@ from ...recursive import (
     eliminate_block,
     eval_site_inertia_and_wrench,
     recover_block,
+    recover_boundary_acceleration,
 )
 from ...strain_basis import strain_basis_column
 from .block_elimination import (
@@ -39,6 +40,9 @@ from .block_elimination import (
     FUSED,
     EliminationConfig,
     make_block_elimination_cuda,
+    substitute_child_cuda,
+    sync_recovery_cuda,
+    world_and_lane,
 )
 from .motion import compose_cuda_node_pose, initialize_cuda_motion
 from .projection import eval_cuda_projection_site, resolve_cuda_site_index
@@ -513,6 +517,8 @@ def recover_cuda_branch(
     ranges: wp.array[int],
     branch: int,
     world: int,
+    lane: int,
+    groups: int,
     result: wp.array2d[wp.float64],
     block_status_codes: wp.array2d[int],
 ) -> None:
@@ -525,25 +531,66 @@ def recover_cuda_branch(
         ranges: Half-open offsets for each branch.
         branch: Index of a single serial stretch.
         world: Local world index.
+        lane: Lane within the cooperating group.
+        groups: Interleaved worlds per warp, 32 for scalar substitution.
         result: Reduced loads overwritten with accelerations.
         block_status_codes: Per-block diagnostics from elimination.
 
     Returns:
         None. Record nonfinite substitutions without hiding failed pivots.
     """
+    columns = block_columns(motion_workspace, recursive_factors.boundary_vectors)
     for i in range(ranges[branch], ranges[branch + 1]):
         block = nodes[i]
         parent = recursive_factors.elimination_blocks[block, 2]
-        if parent >= 0:
+        # Scalar eliminate_block leaves every load unsolved, including roots.
+        if groups == 32:
+            if parent >= 0:
+                block_status_codes[block, world] = block_status_codes[parent, world]
+            if block_status_codes[block, world] == 0:
+                block_status_codes[block, world] = recover_block(
+                    recursive_factors,
+                    columns,
+                    world,
+                    block,
+                    recursive_factors.boundary_vectors,
+                    result,
+                )
+            continue
+        # Cooperative elimination already solved independent roots.
+        if parent < 0:
+            continue
+        if lane == 0:
             block_status_codes[block, world] = block_status_codes[parent, world]
+            if block_status_codes[parent, world] == 0:
+                recover_boundary_acceleration(
+                    recursive_factors,
+                    columns,
+                    world,
+                    block,
+                    recursive_factors.boundary_vectors,
+                    result,
+                )
+        sync_recovery_cuda(groups)
         if block_status_codes[block, world] == 0:
-            block_status_codes[block, world] = recover_block(
-                recursive_factors,
-                block_columns(motion_workspace, recursive_factors.boundary_vectors),
+            first = recursive_factors.elimination_blocks[block, 0]
+            stop = recursive_factors.elimination_blocks[block, 1]
+            acceleration = recursive_factors.boundary_vectors[world, block]
+            for j in range(first + lane, stop, 32 // groups):
+                result[world, j] -= wp.dot(
+                    acceleration, recursive_factors.inertia_coupling_columns[world, j]
+                )
+            substitute_child_cuda(
+                recursive_factors.local_ldl_factors,
+                result,
+                block_status_codes,
                 world,
                 block,
-                recursive_factors.boundary_vectors,
-                result,
+                first,
+                stop,
+                lane,
+                groups,
+                _INVALID,
             )
 
 
@@ -571,7 +618,6 @@ def _make_elimination_kernels(
     )
     use_projected_sites = elimination_config.threads_per_group > 1
     groups = elimination_config.groups
-    block_dim = elimination_config.block_dim
     eliminate_projected_block = (
         make_block_elimination_cuda(elimination_config) if use_projected_sites else None
     )
@@ -618,8 +664,7 @@ def _make_elimination_kernels(
         lane = int(0)
         if wp.static(use_projected_sites):
             # Interleave worlds. A padded group exits with all its lanes.
-            lane = (world % block_dim) // groups
-            world = world // block_dim * groups + world % groups
+            world, lane = world_and_lane(world, groups)
             if world >= result.shape[0]:
                 return
         branch = first_branch + task
@@ -693,7 +738,7 @@ def _make_elimination_kernels(
                 block_status_codes[block, world] = code
 
         # No other branch contributes to a root after its inward pass.
-        if lane == 0 and first_branch == 0 and not dynamics_workspace.inertia_only:
+        if first_branch == 0 and not dynamics_workspace.inertia_only:
             recover_cuda_branch(
                 recursive_factors,
                 motion_workspace,
@@ -701,6 +746,8 @@ def _make_elimination_kernels(
                 ranges,
                 branch,
                 world,
+                lane,
+                groups,
                 result,
                 block_status_codes,
             )
@@ -808,6 +855,7 @@ def recover_branches_cuda_kernel(
     nodes: wp.array[int],
     ranges: wp.array[int],
     first_branch: int,
+    groups: int,
     result: wp.array2d[wp.float64],
     block_status_codes: wp.array2d[int],
 ) -> None:
@@ -819,13 +867,17 @@ def recover_branches_cuda_kernel(
         nodes: Block indices in branch order.
         ranges: Half-open offsets for each branch.
         first_branch: First branch in the current level.
+        groups: Interleaved worlds per CUDA warp.
         result: Reduced loads overwritten with accelerations.
         block_status_codes: Per-block diagnostics from elimination.
 
     Returns:
         None. Record nonfinite substitutions without hiding failed pivots.
     """
-    task, world = wp.tid()
+    task, thread = wp.tid()
+    world, lane = world_and_lane(thread, groups)
+    if world >= result.shape[0]:
+        return
     recover_cuda_branch(
         recursive_factors,
         motion_workspace,
@@ -833,6 +885,8 @@ def recover_branches_cuda_kernel(
         ranges,
         first_branch + task,
         world,
+        lane,
+        groups,
         result,
         block_status_codes,
     )

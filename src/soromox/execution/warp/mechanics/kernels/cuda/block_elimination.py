@@ -7,6 +7,7 @@ from typing import ClassVar
 import warp as wp
 
 from .....status import StatusCode
+from ....scheduling.cuda.ranges import aligned_thread_count
 from ...assembly import DynamicsWorkspace
 from ...motion import MotionWorkspace
 from ...recursive import (
@@ -55,7 +56,18 @@ class EliminationConfig:
         """
         if self.threads_per_group == 1:
             return num_worlds
-        return (num_worlds + self.groups - 1) // self.groups * self.block_dim
+        return self.recovery_width(num_worlds)
+
+    def recovery_width(self, num_worlds: int) -> int:
+        """Align each branch to a CUDA warp, including scalar groups.
+
+        Args:
+            num_worlds: Number of worlds sharing this schedule.
+
+        Returns:
+            Padded thread count shared by launch and recovery indexing.
+        """
+        return aligned_thread_count(num_worlds, self.threads_per_group)
 
     def scratch_size(self, width: int) -> int:
         """Reserve overflow for the parent coordinates, one load and the block.
@@ -68,6 +80,26 @@ class EliminationConfig:
         """
         total = width + (4 if self.is_planar else 7)
         return 0 if width <= self.shared_width else total * (total + 1) // 2
+
+
+_WARP_WIDTH = wp.constant(EliminationConfig.block_dim)
+
+
+@wp.func
+def world_and_lane(thread: int, groups: int) -> tuple[int, int]:
+    """Decode interleaved worlds within one branch.
+
+    Args:
+        thread: Local thread index along the padded branch.
+        groups: Number of independent worlds per CUDA warp.
+
+    Returns:
+        World index and cooperating lane within that world.
+    """
+    return (
+        thread // _WARP_WIDTH * groups + thread % groups,
+        thread % _WARP_WIDTH // groups,
+    )
 
 
 FUSED = EliminationConfig(1, 0)
@@ -88,7 +120,12 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
 
     Returns:
         Native function accepting the same factors as the fused inward pass.
+
+    Raises:
+        ValueError: Scalar elimination must leave its root load for recovery.
     """
+    if elimination_config.threads_per_group <= 1:
+        raise ValueError("Native root substitution requires a cooperative group")
     factor_type = (
         PlanarRecursiveFactors
         if elimination_config.is_planar
@@ -104,6 +141,7 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
         f"constexpr int group_size = {elimination_config.threads_per_group};\n"
         f"constexpr int shared_width = {elimination_config.shared_width};\n"
         f"constexpr int groups = {elimination_config.groups};\n"
+        f"constexpr int invalid_code = {int(StatusCode.INVALID_INPUT)};\n"
         f"constexpr int singular = {int(StatusCode.SINGULAR)};\n"
     )
 
@@ -146,3 +184,85 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
         ...
 
     return eliminate_projected_block_cuda
+
+
+@wp.func_native("""
+#ifdef __CUDA_ARCH__
+const int group = threadIdx.x % groups;
+const unsigned mask = (0xffffffffu / ((1u << groups) - 1u)) << group;
+__syncwarp(mask);
+#endif
+""")
+def sync_recovery_cuda(groups: int) -> None:
+    """Synchronize interleaved lanes assigned to one world.
+
+    Args:
+        groups: Concurrent worlds in this CUDA warp.
+
+    Returns:
+        None. Make the parent acceleration and status available to all rows.
+    """
+    ...
+
+
+@wp.func_native("""
+#ifdef __CUDA_ARCH__
+const int group = threadIdx.x % groups;
+const unsigned mask = (0xffffffffu / ((1u << groups) - 1u)) << group;
+const int lanes = 32 / groups;
+__syncwarp(mask);
+// Each lane keeps one row in a register. Earlier panels are already
+// complete in global memory. Broadcast each pivot in coordinate order.
+for (int start = first; start < stop; start += lanes) {
+    const int row = start + lane;
+    double rhs = 0.0;
+    if (row < stop) {
+        rhs = wp::index(result, world, row);
+        for (int k = first; k < start; ++k)
+            rhs -= wp::index(factors, world, row, k-first) * wp::index(result, world, k);
+    }
+    for (int k = start; k < stop && k < start + lanes; ++k) {
+        if (row == k)
+            rhs /= wp::index(factors, world, row, row-first);
+        const double x = __shfl_sync(mask, rhs, group + (k-start)*groups);
+        if (row > k && row < stop)
+            rhs -= wp::index(factors, world, row, k-first) * x;
+    }
+    if (row < stop)
+        wp::index(result, world, row) = rhs;
+    if (__any_sync(mask, !isfinite(rhs)) && lane == 0)
+        wp::index(status, block, world) = invalid_code;
+    __syncwarp(mask);
+}
+#endif
+""")
+def substitute_child_cuda(
+    factors: wp.array3d[wp.float64],
+    result: wp.array2d[wp.float64],
+    status: wp.array2d[int],
+    world: int,
+    block: int,
+    first: int,
+    stop: int,
+    lane: int,
+    groups: int,
+    invalid_code: int,
+) -> None:
+    """Solve a child block cooperatively after subtracting the boundary term.
+
+    Args:
+        factors: Retained reverse LDL factors.
+        result: Reduced loads overwritten by accelerations.
+        status: Diagnostic codes by block and world.
+        world: Local world index.
+        block: Child block index.
+        first: First velocity coordinate.
+        stop: Exclusive upper coordinate index.
+        lane: Lane within this world's group.
+        groups: Number of interleaved worlds per CUDA warp.
+        invalid_code: Status to publish for nonfinite results.
+
+    Returns:
+        None. Finish every panel before the next one reads its coordinates.
+    """
+    ...

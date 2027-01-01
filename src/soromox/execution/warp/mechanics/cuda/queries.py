@@ -318,19 +318,21 @@ def launch_cuda_tree_dynamics(
             device=device,
             block_dim=elimination_config.block_dim,
         )
+    recovery_width = elimination_config.recovery_width(num_worlds)
     # Root branches substitute immediately in the elimination kernel.
     for first_branch, count in recursive_stages.blocks.levels[1:]:
         if group.dynamics_workspace.inertia_only:
             break
         submit.launch(
             tree_kernels.recover_branches_cuda_kernel,
-            dim=(count, num_worlds),
+            dim=(count, recovery_width),
             inputs=[
                 group.factors,
                 group.motion_workspace,
                 recursive_stages.blocks.nodes,
                 recursive_stages.blocks.ranges,
                 first_branch,
+                elimination_config.groups,
                 group.result,
                 recursive_stages.block_status_codes,
             ],
@@ -399,7 +401,8 @@ def try_launch_batched_forward_dynamics(
         transfer.config_start = buffers.config_start
         transfer.operands = buffers.packed_params
         transfer.result = buffers.result
-        transfer.acceleration = outputs[model]
+        if outputs[model] is not buffers.result:
+            transfer.acceleration = outputs[model]
         transfer.world_ids = buffers.world_ids
         transfer.status = buffers.status_codes
         descriptors.append(transfer)

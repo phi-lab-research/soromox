@@ -159,6 +159,26 @@ for (int pivot_row = base + width - 1; pivot_row >= base; --pivot_row) {
     __syncwarp(mask);
 }
 
+// A root has no incoming acceleration. Solve its load before evicting
+// the factored triangle. The factors remain available for further loads.
+if (!has_parent && with_load) {
+    for (int pivot = base; pivot < base + width; ++pivot) {
+        const double x = value(pivot, load) / value(pivot, pivot);
+        if (!isfinite(x)) {
+            publish(invalid_code);
+            return;
+        }
+        for (int row = pivot + 1 + lane; row < base + width; row += group_size)
+            value(row, load) -= value(row, pivot) * x;
+        // Every lane must read the reduced load before it is overwritten.
+        __syncwarp(mask);
+        if (lane == 0)
+            value(pivot, load) = x;
+        __syncwarp(mask);
+    }
+    if (lane == 0)
+        wp::index(factors.boundary_vectors, world, block) = wp::vec_t<boundary_width, double>();
+}
 for (int entry = lane; entry < entries; entry += group_size) {
     const int row = row_of(entry);
     const int col = entry - triangle(row);

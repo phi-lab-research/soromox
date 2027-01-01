@@ -541,7 +541,7 @@ def test_packed_working_state(device: str) -> None:
 
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
 @pytest.mark.parametrize(
-    "method", [smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler()]
+    "method", [smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler(), smx.RK4()]
 )
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 def test_mixed_layout_steps(
@@ -587,7 +587,19 @@ def test_mixed_layout_steps(
         result, status = rollout()
     if device != "cpu":
         kernels = {c.args[0].key for c in calls.call_args_list if c.args}
-        assert "update_velocities_cuda_kernel" in kernels
+        binding = solver_instance._scratch.binding
+        prepared = (
+            binding.layouts[0][1]._scratch.rollout
+            if binding.layouts
+            else binding.rollout
+        )
+        storage = prepared.sequences[0].scratch
+        for stage in storage.stages:
+            for model, group in stage.workspace.groups.items():
+                aliases_result = stage.acceleration[model].ptr == group.result.ptr
+                assert aliases_result == (len(storage.stages) == 1)
+        if not isinstance(method, smx.RK4):
+            assert "update_velocities_cuda_kernel" in kernels
         assert "gather_dynamics_inputs_cuda_kernel" in kernels
         assert "scatter_accelerations_cuda_kernel" in kernels
         assert "commit_trial_states_cuda_kernel" in kernels

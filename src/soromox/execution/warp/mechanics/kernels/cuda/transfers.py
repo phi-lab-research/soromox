@@ -32,7 +32,7 @@ def _make_dynamics_transfer_buffers(field_type: type) -> Any:
             config_start: First configuration column in the packed row.
             operands: Destination of the gather.
             result: Accelerations in the mechanical workspace.
-            acceleration: Destination in the integration stage.
+            acceleration: Stage destination, empty when consuming the solve in place.
             world_ids: Indices in caller order.
             status: Local diagnostic codes.
         """
@@ -107,5 +107,5 @@ def scatter_accelerations_cuda_kernel(
     index, local_world_id = locate_work(ends, wp.tid())
     buffers = layout_buffers[index]
     codes[buffers.world_ids[local_world_id]] = buffers.status[local_world_id]
-    for j in range(buffers.result.shape[1]):
+    for j in range(buffers.acceleration.shape[1]):
         buffers.acceleration[local_world_id, j] = buffers.result[local_world_id, j]

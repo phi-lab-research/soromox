@@ -303,9 +303,20 @@ def allocate_step_storage(
         """Reserve one derivative with shared diagnostics and solve scratch.
 
         Returns:
-            Stage with an independent acceleration for every model.
+            A stage with one acceleration per model, retained until consumed.
         """
-        outputs = {m: wp.empty_like(state[m].v) for m in run.groups}
+        # A single rate is consumed before the next mechanics evaluation.
+        # Higher order stages must retain earlier accelerations for the sum.
+        if (
+            workspace._cuda_batch is not None
+            and isinstance(state, _WorkingState)
+            and integrator.operator.rate_count == 1
+            and not run.has_constraints
+            and run.device.runtime.tape is None
+        ):
+            outputs = {m: workspace.groups[m].result for m in run.groups}
+        else:
+            outputs = {m: wp.empty_like(state[m].v) for m in run.groups}
         return _Stage(
             status,
             validation_codes,

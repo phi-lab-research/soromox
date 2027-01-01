@@ -12,6 +12,7 @@ from soromox import (
 )
 from soromox import model as sm
 from soromox.execution.warp import api
+from soromox.execution.warp.mechanics.kernels.cuda import block_elimination
 from tests.cases.mechanisms import (
     compliant_arm,
     hinged_tree,
@@ -460,3 +461,72 @@ def test_projection_ancestry() -> None:
     inertia = terms.inertia_matrix.numpy()[0]
     assert inertia[2, 3] == inertia[3, 2] == 0.0
     assert np.all(inertia[:2, 3] != 0.0)
+
+
+def test_scalar_root_recovery() -> None:
+    """Keep scalar root substitution exclusively in recover_block."""
+    with pytest.raises(ValueError, match="cooperative group"):
+        block_elimination.make_block_elimination_cuda(block_elimination.FUSED)
+
+
+@pytest.mark.parametrize(("order", "lanes"), [(0, 4), (1, 16), (3, 32)])
+def test_packed_branch_recovery(device: str, order: int, lanes: int) -> None:
+    """Compare interleaved scalar and cooperative branch recovery.
+
+    Args:
+        device: Warp CPU or CUDA device.
+        order: Polynomial degree of the three rod links.
+        lanes: Expected CUDA threads per rod world.
+    """
+    rigid = hinged_tree()
+    trunk, left, right = (uniform_rod(name, 0.2) for name in ("trunk", "left", "right"))
+    rod = (
+        sm.ModelSpec(trunk)
+        .attach(left, parent=trunk.tip)
+        .attach(right, parent=trunk.tip)
+        .build(spatial_discretization=sm.GVS.legendre(order=order))
+    )
+    run = ModelRuntime.from_models(
+        [rigid, rod, rigid, rod, rod],
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    params = run.parameters()
+    state = run.state(params)
+    state[rigid].q.fill_(0.2)
+    state[rigid].v.fill_(0.1)
+    state[rod].v.fill_(0.03)
+    state[rod].q.fill_(0.001)
+    workspace = api.allocate_workspace(run, "forward_dynamics")
+    if run.device.is_cuda:
+        assert workspace._cuda_batch is not None
+        assert (
+            workspace.groups[
+                rigid
+            ].cuda_recursive_stages.elimination_config.threads_per_group
+            == 1
+        )
+        assert (
+            workspace.groups[
+                rod
+            ].cuda_recursive_stages.elimination_config.threads_per_group
+            == lanes
+        )
+    result = run.forward_dynamics(params, state, workspace=workspace)
+    for model, ids in run.groups.items():
+        dense = model.prepare(
+            backend="warp",
+            device=device,
+            dtype="float64",
+            num_worlds=len(ids),
+            forward_dynamics_solver="dense",
+        )
+        physical = dense.parameters()
+        local = dense.state(physical, q=state[model].q, v=state[model].v)
+        expected = dense.forward_dynamics(physical, local).numpy()
+        assert np.all(np.abs(expected[:, 0]) > 1e-8)
+        np.testing.assert_allclose(
+            result[model].numpy(), expected, atol=1e-8, rtol=1e-8
+        )

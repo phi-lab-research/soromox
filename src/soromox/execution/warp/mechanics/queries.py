@@ -463,6 +463,8 @@ def _launch_packed(
             continue
         source = group.result[:, output_offset : output_offset + width]
         target = dest.reshape((num_worlds, width))
+        if dest is group.result:
+            continue
         if dest.dtype == wp.float64:
             submit.copy(target, source)
         else:
