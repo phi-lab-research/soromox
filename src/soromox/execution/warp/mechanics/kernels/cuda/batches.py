@@ -11,6 +11,7 @@ from .motion import (
     compose_motion_column_cuda,
     compose_motion_cuda,
     evaluate_increment_cuda,
+    evaluate_strain_column_cuda,
 )
 from .projection import CudaSiteContributions, project_site
 
@@ -223,3 +224,22 @@ def export_terms_groups_cuda_kernel(
     export_terms_cuda(
         local, group.dynamics.terms, group.sites.loads, group.result, group.status
     )
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def evaluate_groups_columns_cuda_kernel(
+    rows: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Evaluate variable strain directions across packed groups.
+
+    Args:
+        rows: Packed layouts.
+        ends: Inclusive final worker per layout.
+
+    Returns:
+        None. Write one local column per worker.
+    """
+    index, local = locate_work(ends, wp.tid())
+    row = rows[index]
+    count = row.operands.shape[0]
+    evaluate_strain_column_cuda(row.motion, row.operands, local // count, local % count)

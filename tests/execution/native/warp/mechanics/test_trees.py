@@ -303,7 +303,7 @@ def test_block_site_projection(device: str) -> None:
     has_parent = sites.boundary_offsets.numpy()[:, 0] >= 0
     assert has_parent.any() and not has_parent.all()
     assert sites.inertia.shape == sites.wrench.shape == (sum(has_parent), 3)
-    assert sites.momentum.shape == (sum(widths[has_parent]), 3)
+    assert sites.momentum.shape == (sum(widths), 3)
     assert sites.effort.shape == (sum(widths), 3)
     assert sites.inertia_triangle.shape == (sum(widths * (widths + 1) // 2), 3)
     assert group.dynamics_workspace.site_inertia_corrections is None
@@ -312,6 +312,7 @@ def test_block_site_projection(device: str) -> None:
     reference = run.forward_dynamics(params, state, workspace=work).numpy().copy()
     # Every evaluation must refresh the projected loads before elimination.
     sites.effort.fill_(float("nan"))
+    sites.momentum.fill_(float("nan"))
     sites.passive_force.fill_(float("nan"))
     sites.inertia_triangle.fill_(float("nan"))
     actual = run.forward_dynamics(params, state, workspace=work)

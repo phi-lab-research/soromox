@@ -12,6 +12,7 @@ from ..math.spatial import (
     planar_components,
     spatial_components,
 )
+from .magnus import Samples
 from .strain_basis import StrainBasisTable
 
 
@@ -50,10 +51,32 @@ class PlanarMotion:
 
 
 @wp.struct
-class MotionWorkspace:
-    """Device traversal shared by the dense and recursive evaluations.
+class StrainIncrement:
+    """Shared input for all velocity columns of one variable strain increment.
 
     Attributes:
+        samples: Gauss strains and material interval.
+        xi: Exponential coordinates.
+        coefficients: Left Jacobian coefficients, with a spare planar component.
+    """
+
+    samples: Samples
+    xi: Vec6d
+    coefficients: wp.vec4d
+
+
+@wp.struct
+class MotionWorkspace:
+    """Traversal and motion storage for dense and recursive solves on CPU and CUDA.
+
+    Both devices use the same poses and velocity columns. CUDA also stages
+    variable strain increments for parallel evaluation of the columns.
+    Serial traversal uses empty arrays for those tasks and increments.
+
+    Attributes:
+        strain_columns: CUDA tasks with node, global coordinate and increment slot.
+        strain_slots: Shared increment slot per node, negative for serial columns.
+        strain_increments: Variable strain geometry by slot and world.
         steps: Parent indices, motion kinds and local coordinate slices.
         reference_abscissas: Reference endpoints in meters or link fractions, indexed by world and node.
         strain_basis: Shared strain component maps and mode values.
@@ -68,6 +91,9 @@ class MotionWorkspace:
         root_displacements: Removed translation in mount axes for closure frames.
     """
 
+    strain_columns: wp.array[wp.vec3i]
+    strain_slots: wp.array[int]
+    strain_increments: wp.array2d[StrainIncrement]
     steps: wp.array2d[wp.float64]
     reference_abscissas: wp.array2d[wp.float64]
     strain_basis: StrainBasisTable

@@ -3,6 +3,7 @@
 import warp as wp
 
 from ...mechanics import traversal
+from ..math.spatial import Vec6d
 from .magnus import Samples
 from .strain_basis import StrainBasisTable, strain_basis_column
 
@@ -16,7 +17,9 @@ def eval_link_motion(
     node: int,
     offset: int,
     coordinate: wp.float64,
-) -> tuple[Samples, bool]:
+    velocity_offset: int,
+    compute_rates: bool,
+) -> tuple[Samples, Vec6d, Vec6d, bool]:
     """Clip a backbone interval and evaluate its strain samples.
 
     Args:
@@ -27,10 +30,12 @@ def eval_link_motion(
         node: Current step.
         offset: First configuration column.
         coordinate: Endpoint in meters or fractions.
+        velocity_offset: First velocity column in the packed state.
+        compute_rates: Accumulate rates with the same basis samples as strain.
 
     Returns:
         Interval length in meters, sample locations and strains in a Samples
-        record, then the domain validity flag. Constant strain uses only
+        record, both strain rates and the domain validity flag. Constant strain uses only
         the left strain. Variable strain uses both Gauss points.
     """
     field = int(steps[node, traversal.FIELD])
@@ -40,6 +45,8 @@ def eval_link_motion(
         end = coordinate / length
     lo = steps[node, traversal.LOWER]
     span = wp.clamp(end, lo, steps[node, traversal.UPPER]) - lo
+    left_rate = Vec6d()
+    right_rate = Vec6d()
     samples = Samples()
     samples.length = length * span
     samples.first = lo + span * wp.float64(0.21132486540518713)
@@ -51,47 +58,27 @@ def eval_link_motion(
         or samples.left[1] != wp.float64(0.0)
         or samples.left[5] != wp.float64(0.0)
     ):
-        return samples, False
-    if int(steps[node, traversal.IS_VARIABLE_STRAIN]) == 0:
-        for k in range(
-            int(steps[node, traversal.START]), int(steps[node, traversal.STOP])
-        ):
-            samples.left += (
-                strain_basis_column(
-                    steps,
-                    strain_basis,
-                    local_world_id,
-                    length,
-                    node,
-                    k,
-                    samples.first,
-                    traversal.LEFT,
-                )
-                * packed_params[local_world_id, offset + k]
-            )
-        return samples, length > wp.float64(0.0) and end >= wp.float64(
-            0.0
-        ) and end <= wp.float64(1.0)
-    samples.right = samples.left
+        return samples, left_rate, right_rate, False
+    variable = int(steps[node, traversal.IS_VARIABLE_STRAIN]) != 0
+    if variable:
+        samples.right = samples.left
     for k in range(int(steps[node, traversal.START]), int(steps[node, traversal.STOP])):
         q = packed_params[local_world_id, offset + k]
-        samples.left = (
-            samples.left
-            + strain_basis_column(
-                steps,
-                strain_basis,
-                local_world_id,
-                length,
-                node,
-                k,
-                samples.first,
-                traversal.LEFT,
-            )
-            * q
+        left = strain_basis_column(
+            steps,
+            strain_basis,
+            local_world_id,
+            length,
+            node,
+            k,
+            samples.first,
+            traversal.LEFT,
         )
-        samples.right = (
-            samples.right
-            + strain_basis_column(
+        samples.left += left * q
+        if compute_rates:
+            left_rate += left * packed_params[local_world_id, velocity_offset + k]
+        if variable:
+            right = strain_basis_column(
                 steps,
                 strain_basis,
                 local_world_id,
@@ -101,8 +88,10 @@ def eval_link_motion(
                 samples.second,
                 traversal.RIGHT,
             )
-            * q
-        )
-    return samples, length > wp.float64(0.0) and end >= wp.float64(
-        0.0
-    ) and end <= wp.float64(1.0)
+            samples.right += right * q
+            if compute_rates:
+                right_rate += right * packed_params[local_world_id, velocity_offset + k]
+    valid = (
+        length > wp.float64(0.0) and end >= wp.float64(0.0) and end <= wp.float64(1.0)
+    )
+    return samples, left_rate, right_rate, valid

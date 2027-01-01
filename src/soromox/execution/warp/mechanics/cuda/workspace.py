@@ -210,7 +210,7 @@ def _allocate_cuda_block_sites(
     """
     ranges = np.zeros((num_sites, 4), dtype=np.int32)
     boundary_offsets = np.full((num_sites, 2), -1, dtype=np.int32)
-    boundary_sites = boundary_columns = 0
+    boundary_sites = 0
     columns = entries = 0
     elimination_offsets = []
     scratch_size = 0
@@ -222,9 +222,9 @@ def _allocate_cuda_block_sites(
             if site >= 0:
                 ranges[site] = node, width, columns, entries
                 if parent >= 0:
-                    boundary_offsets[site] = boundary_sites, boundary_columns
+                    boundary_offsets[site, 0] = boundary_sites
                     boundary_sites += 1
-                    boundary_columns += width
+                boundary_offsets[site, 1] = columns
                 columns += width
                 entries += width * (width + 1) // 2
     is_planar = elimination_config.is_planar
@@ -240,9 +240,7 @@ def _allocate_cuda_block_sites(
         device=device,
     )
     sites.wrench = wp.empty((boundary_sites, num_worlds), dtype=vector, device=device)
-    sites.momentum = wp.empty(
-        (boundary_columns, num_worlds), dtype=vector, device=device
-    )
+    sites.momentum = wp.empty((columns, num_worlds), dtype=vector, device=device)
     sites.effort = wp.empty((columns, num_worlds), dtype=wp.float64, device=device)
     sites.passive_force = wp.empty_like(sites.effort)
     sites.inertia_triangle = wp.empty(
