@@ -5,7 +5,6 @@ from ..math.lie_algebra.jacobian_coefficients import (
 )
 from ..math.lie_algebra.se3 import (
     SPATIAL_DIM,
-    _ad_action,
     _adjoint_inverse_action,
     _adjoint_inverse_entry,
     _adjoint_inverse_transpose_action,
@@ -14,6 +13,9 @@ from ..math.lie_algebra.se3 import (
     _reduced_action,
     _reduced_weights,
     _translation,
+)
+from ..math.lie_algebra.se3 import (
+    bracket as _ad_action,
 )
 from ..math.lie_algebra.se3 import (
     exp as _exponential_transform,
