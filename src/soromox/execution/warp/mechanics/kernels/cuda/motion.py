@@ -12,7 +12,12 @@ from ...assembly import (
     initialize_armature_and_passive_terms,
     match_projection,
 )
-from ...kinematics import active_columns, eval_increment
+from ...kinematics import (
+    active_columns,
+    eval_increment,
+    sample_strain_column,
+    strain_increment_velocity_column,
+)
 from ...mechanical_properties import update_cached_params
 from ...motion import (
     Motion,
@@ -352,3 +357,52 @@ def compose_motion_columns_cuda_kernel(motion_workspace: MotionWorkspace) -> Non
     """
     world, column_index = wp.tid()
     compose_motion_column_cuda(world, column_index, motion_workspace)
+
+
+@wp.func
+def evaluate_strain_column_cuda(
+    motion: MotionWorkspace, packed: wp.array2d[wp.float64], task: int, world: int
+) -> None:
+    """Evaluate a disjoint local velocity column from shared Magnus samples.
+
+    Args:
+        motion: Traversal and column storage.
+        packed: Physical parameters in local world order.
+        task: Index into the variable strain column table.
+        world: Local world index.
+
+    Returns:
+        None. Store the column before composing parent motion.
+    """
+    item = motion.strain_columns[task]
+    node = item[0]
+    j = item[1]
+    data = motion.strain_increments[item[2], world]
+    left, right = sample_strain_column(
+        motion, packed, world, node, j, data.samples, False
+    )
+    planar = int(motion.steps[node, traversal.IS_PLANAR]) == 1
+    c = data.coefficients
+    column = strain_increment_velocity_column(
+        data.samples, data.xi, left, right, False, planar, wp.vec3d(c[0], c[1], c[2]), c
+    )
+    if motion.recursive:
+        j -= int(motion.steps[node, traversal.START])
+    store_column(motion, world, node, j, column)
+
+
+@wp.kernel
+def evaluate_strain_columns_cuda_kernel(
+    motion: MotionWorkspace, packed: wp.array2d[wp.float64]
+) -> None:
+    """Evaluate independent velocity columns across the group's worlds.
+
+    Args:
+        motion: Shared motion workspace.
+        packed: World parameters.
+
+    Returns:
+        None. Launch over active strain columns and worlds.
+    """
+    task, world = wp.tid()
+    evaluate_strain_column_cuda(motion, packed, task, world)

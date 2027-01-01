@@ -70,6 +70,9 @@ def bind_cuda_assembly(
         sizes.append(
             (
                 stages.valid.size,
+                row.motion.strain_columns.size * count
+                if row.motion.strain_columns is not None
+                else 0,
                 count,
                 model.num_generalized_velocities * count,
                 stages.sites.loads.shape[0] * count,
@@ -80,6 +83,7 @@ def bind_cuda_assembly(
     table = wp.array(descriptors, dtype=batches.AssemblyGroup, device=device)
     kernels = (
         batches.evaluate_increments_groups_cuda_kernel,
+        batches.evaluate_groups_columns_cuda_kernel,
         batches.compose_poses_groups_cuda_kernel,
         batches.compose_columns_groups_cuda_kernel,
         batches.project_groups_cuda_kernel,
@@ -194,6 +198,15 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             tree_batches.increment_trees_cuda_kernel,
             [stage.valid.size for stage in stages],
         )
+        append(
+            tree_batches.evaluate_trees_columns_cuda_kernel,
+            [
+                row.motion.strain_columns.size * count
+                if row.motion.strain_columns is not None
+                else 0
+                for row, count in zip(rows, counts, strict=True)
+            ],
+        )
         append(tree_batches.initialize_trees_cuda_kernel, counts)
         for depth in range(max(len(stage.motion.levels) for stage in stages)):
             levels = [
@@ -215,6 +228,15 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 if s.projected_sites.ranges is not None
                 else 0
                 for n, s in zip(counts, stages, strict=True)
+            ],
+        )
+        append(
+            tree_batches.project_tree_rows_cuda_kernel,
+            [
+                s.projected_sites.ranges.shape[0] * n * r.motion.motion_columns.shape[2]
+                if s.projected_sites.ranges is not None
+                else 0
+                for r, n, s in zip(rows, counts, stages, strict=True)
             ],
         )
         depths = range(max(len(stage.blocks.levels) for stage in stages))

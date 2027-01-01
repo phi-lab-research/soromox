@@ -49,7 +49,7 @@ from .cuda.workspace import (
     use_cuda_projection,
 )
 from .mechanical_properties import DynamicsWorkspace, MassProperties, SectionProperties
-from .motion import Motion, MotionWorkspace, PlanarMotion
+from .motion import Motion, MotionWorkspace, PlanarMotion, StrainIncrement
 from .recursive import (
     PlanarRecursiveFactors,
     SpatialRecursiveFactors,
@@ -884,6 +884,37 @@ def _allocate_workspace(
             ):
                 cuda_frame_valid = wp.empty(
                     (len(steps) - 1, num_worlds), dtype=int, device=device
+                )
+        if (
+            cuda_dense_stages is not None
+            or cuda_recursive_stages is not None
+            or cuda_frame_valid is not None
+        ):
+            steps = motion_traversal.steps
+            nodes = np.flatnonzero(
+                (steps[:, traversal.IS_VARIABLE_STRAIN] > 0)
+                & (steps[:, traversal.STOP] > steps[:, traversal.START])
+                & (steps[:, traversal.KIND] == traversal.BACKBONE)
+            )
+            if len(nodes):
+                slots = np.full(len(steps), -1, dtype=np.int32)
+                slots[nodes] = np.arange(len(nodes))
+                tasks = [
+                    (node, j, slots[node])
+                    for node in nodes
+                    for j in range(
+                        int(steps[node, traversal.START]),
+                        int(steps[node, traversal.STOP]),
+                    )
+                ]
+                motion_workspace.strain_slots = wp.array(
+                    slots, dtype=int, device=device
+                )
+                motion_workspace.strain_columns = wp.array(
+                    np.asarray(tasks, dtype=np.int32), dtype=wp.vec3i, device=device
+                )
+                motion_workspace.strain_increments = wp.empty(
+                    (len(nodes), num_worlds), dtype=StrainIncrement, device=device
                 )
         groups[model] = _MechanicsBuffers(
             layout,

@@ -8,6 +8,7 @@ from .. import kernels
 from ..kernels.cuda import recursive as tree_kernels
 from ..kernels.cuda.assembly import export_terms_cuda_kernel
 from ..kernels.cuda.dense import dense_threads_per_world
+from ..kernels.cuda.motion import evaluate_strain_columns_cuda_kernel
 from ..workspace import _MechanicsBuffers
 
 
@@ -45,6 +46,15 @@ def launch_cuda_increments(
         device=group.packed_params.device,
         block_dim=32,
     )
+    motion = group.motion_workspace
+    if motion.strain_columns is not None:
+        submit.launch(
+            evaluate_strain_columns_cuda_kernel,
+            dim=(motion.strain_columns.size, valid.shape[1]),
+            inputs=[motion, group.packed_params],
+            device=group.packed_params.device,
+            block_dim=32,
+        )
 
 
 def launch_cuda_dense_motion(
@@ -261,6 +271,17 @@ def launch_cuda_tree_dynamics(
             tree_kernels.project_block_sites_cuda_kernel,
             dim=(sites.ranges.shape[0], num_worlds),
             inputs=[*motion, group.dynamics_workspace, sites],
+            device=device,
+            block_dim=32,
+        )
+        submit.launch(
+            tree_kernels.project_inertia_rows_cuda_kernel,
+            dim=(
+                sites.ranges.shape[0],
+                group.motion_workspace.motion_columns.shape[2],
+                num_worlds,
+            ),
+            inputs=[group.motion_workspace, group.dynamics_workspace, sites],
             device=device,
             block_dim=32,
         )

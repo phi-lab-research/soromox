@@ -13,12 +13,13 @@ from ...recursive import (
     SpatialBlockSiteContributions,
     SpatialRecursiveFactors,
 )
-from .motion import evaluate_increment_cuda
+from .motion import evaluate_increment_cuda, evaluate_strain_column_cuda
 from .recursive import (
     compose_branches_cuda,
     finish_tree_cuda,
     initialize_tree_cuda,
     project_block_sites_cuda,
+    project_inertia_row_cuda,
     recover_cuda_branch,
 )
 
@@ -203,6 +204,32 @@ def project_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
 
 
 @wp.kernel(enable_backward=False, module="unique")
+def project_tree_rows_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
+    """Assemble independent triangle rows across compatible tree layouts.
+
+    Args:
+        rows: Device views in layout order.
+        ends: Inclusive last worker index per layout.
+
+    Returns:
+        None. Write directly into each group's packed site triangles.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = rows[index]
+    count = group.operands.shape[0]
+    width = group.motion.motion_columns.shape[2]
+    job = local // count
+    project_inertia_row_cuda(
+        job // width,
+        job % width,
+        local % count,
+        group.motion,
+        group.dynamics,
+        group.sites,
+    )
+
+
+@wp.kernel(enable_backward=False, module="unique")
 def recover_trees_cuda_kernel(
     rows: wp.array[Any], ends: wp.array[int], starts: wp.array[int]
 ) -> None:
@@ -245,3 +272,22 @@ def finish_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
     index, local = locate_work(ends, wp.tid())
     row = rows[index]
     finish_tree_cuda(local, row.block_status, row.result, row.status)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def evaluate_trees_columns_cuda_kernel(
+    rows: wp.array[Any], ends: wp.array[int]
+) -> None:
+    """Evaluate variable strain directions across packed trees.
+
+    Args:
+        rows: Packed layouts.
+        ends: Inclusive final worker per layout.
+
+    Returns:
+        None. Write one local column per worker.
+    """
+    index, local = locate_work(ends, wp.tid())
+    row = rows[index]
+    count = row.operands.shape[0]
+    evaluate_strain_column_cuda(row.motion, row.operands, local // count, local % count)

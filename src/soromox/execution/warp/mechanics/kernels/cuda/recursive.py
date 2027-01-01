@@ -380,16 +380,62 @@ def project_block_sites_cuda(
         if reuse:
             continue
         momentum = inertia * screw
-        if boundary[1] >= 0:
-            sites.momentum[boundary[1] + a, world] = momentum
-        row = site_range[3] + a * (a + 1) // 2
-        for k in range(a + 1):
-            sites.inertia_triangle[row + k, world] = wp.dot(
-                momentum,
-                boundary_column(
-                    motion_workspace.motion_columns[world, node, k], sites.wrench
-                ),
-            )
+        sites.momentum[boundary[1] + a, world] = momentum
+
+
+@wp.func
+def project_inertia_row_cuda(
+    site: int,
+    row: int,
+    world: int,
+    motion: MotionWorkspace,
+    dynamics: DynamicsWorkspace,
+    sites: Any,
+) -> None:
+    """Contract one momentum column with its lower triangle of motion columns.
+
+    Args:
+        site: Packed projection site.
+        row: Local coordinate in the owning block.
+        world: Local world.
+        motion: World motion at the site's last moving node.
+        dynamics: Projection reuse flags and mass indices.
+        sites: Per-site momentum columns and packed triangle.
+
+    Returns:
+        None. Each worker owns a disjoint range of triangle entries.
+    """
+    region = sites.ranges[site]
+    if row >= region[1] or has_projection(dynamics, world):
+        return
+    physical_site = resolve_cuda_site_index(dynamics, site)
+    if dynamics.masses[world, physical_site].mass < wp.float64(0.0):
+        return
+    momentum = sites.momentum[sites.boundary_offsets[site][1] + row, world]
+    start = region[3] + row * (row + 1) // 2
+    for k in range(row + 1):
+        column = boundary_column(
+            motion.motion_columns[world, region[0], k], sites.wrench
+        )
+        sites.inertia_triangle[start + k, world] = wp.dot(momentum, column)
+
+
+@wp.kernel(enable_backward=False, module="unique")
+def project_inertia_rows_cuda_kernel(
+    motion: MotionWorkspace, dynamics: DynamicsWorkspace, sites: Any
+) -> None:
+    """Form the packed inertia triangles of a homogeneous CUDA group.
+
+    Args:
+        motion: Composed motion and local columns.
+        dynamics: World projection metadata.
+        sites: Shared momentum and destination triangles.
+
+    Returns:
+        None. Launch over sites, local rows and worlds.
+    """
+    site, row, world = wp.tid()
+    project_inertia_row_cuda(site, row, world, motion, dynamics, sites)
 
 
 @wp.kernel(enable_backward=False, module="unique")

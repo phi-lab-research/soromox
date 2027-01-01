@@ -272,10 +272,10 @@ def _boundary_types(vector: type, matrix: type) -> tuple[Any, Any]:
         Attributes:
             ranges: Motion node, block width, column offset and triangle offset per site.
                 A zero width marks a fixed site handled during initialization.
-            boundary_offsets: Spatial load and column offsets, both negative at a root.
+            boundary_offsets: Boundary load and momentum offsets. Root loads have no boundary slot.
             inertia: Spatial inertia about the root reference point for sites with a parent.
             wrench: Applied wrench minus inertial bias at the root reference point.
-            momentum: Spatial momentum columns passed to a parent.
+            momentum: Momentum columns shared by triangle rows and parent coupling.
             effort: Wrench projected onto each local motion column.
             passive_force: Material compensation in strain column order.
             inertia_triangle: Packed lower triangle of the local inertia contribution.
