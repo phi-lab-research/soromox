@@ -112,6 +112,25 @@ def update_configurations_cuda_kernel(
     buffers.next_time[local_world_id, 0] = buffers.time[local_world_id, 0] + dt
 
 
+def _supports_additive_update(state: State) -> bool:
+    """Check every motion before using direct componentwise integration.
+
+    Args:
+        state: Working state grouped by model.
+
+    Returns:
+        True when every velocity updates one coordinate by addition and
+        there are no actuator states to integrate.
+    """
+    additive = ("fixed", "revolute", "prismatic", "screw", "compound", "planar")
+    return all(
+        state[model].q.shape[1] == state[model].v.shape[1] > 0
+        and not state._leaves[model, None, "actuator_state"].size
+        and all(joint.kind in additive for joint in model.spec.joints)
+        for model in state.runtime.groups
+    )
+
+
 def can_commit_euler(state: State) -> bool:
     """Check whether a private rollout can consume the solve directly.
 
@@ -128,12 +147,7 @@ def can_commit_euler(state: State) -> bool:
         and not run.has_constraints
         and run.device.runtime.tape is None
         and not run.device.is_capturing
-        and all(
-            model.spec.root_joint.kind != "free"
-            and model.num_generalized_velocities
-            and not state._leaves[model, None, "actuator_state"].size
-            for model in run.groups
-        )
+        and _supports_additive_update(state)
     )
 
 
@@ -264,12 +278,7 @@ def try_fused_euler_step_cuda(
         Whether one launch produced every trial field. Floating bases,
         zero velocity layouts and actuator memory use the separate updates.
     """
-    if not can_batch_layouts(state) or any(
-        model.spec.root_joint.kind == "free"
-        or not model.num_generalized_velocities
-        or state._leaves[model, None, "actuator_state"].size
-        for model in state.runtime.groups
-    ):
+    if not can_batch_layouts(state) or not _supports_additive_update(state):
         return False
     return try_launch_partitioned_step(state, updated, rate, dt, combine=True)
 

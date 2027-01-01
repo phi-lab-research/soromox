@@ -21,6 +21,7 @@ from ..scheduling.cpu.capture import can_capture_cpu, capture_step, cpu_rollout
 from ..scheduling.cpu.partitions import WorldPartition, world_ranges
 from ..scheduling.cpu.workers import run_world_ranges
 from ..scheduling.cuda.streams import current_stream
+from ..scheduling.queries import retain_for_capture
 from ..status import WarpStatus
 from .acceptance import commit_trial_state_kernel
 from .cuda.partitioned import (
@@ -58,6 +59,7 @@ class _StepStorage:
     stages: tuple[_Stage, ...]
     trials: tuple[State, ...]
     world_ids: dict
+    packed_euler: bool
 
 
 class _WorkingState(State):
@@ -278,7 +280,12 @@ def commit(
 
 
 def allocate_step_storage(
-    integrator: Any, state: State, status: WarpStatus, validation_codes: wp.array
+    integrator: Any,
+    state: State,
+    status: WarpStatus,
+    validation_codes: wp.array,
+    *,
+    rollout: bool = False,
 ) -> _StepStorage:
     """Allocate one set of trial and stage buffers for sequential launches.
 
@@ -287,12 +294,20 @@ def allocate_step_storage(
         state: State layout.
         status: Sticky diagnostics.
         validation_codes: Temporary validation results.
+        rollout: Allow direct commit into alternating private state buffers.
 
     Returns:
         Private integration scratch with shared mechanical workspace.
     """
     run = integrator.runtime
     workspace = allocate_step_workspace(integrator)
+
+    packed_euler = (
+        rollout
+        and type(integrator.operator) in (SemiImplicitEuler, LinearlyImplicitEuler)
+        and workspace._cuda_batch is not None
+        and can_commit_euler(state)
+    )
 
     def empty_state() -> State:
         """Allocate independent state fields.
@@ -331,11 +346,14 @@ def allocate_step_storage(
 
     return _StepStorage(
         tuple(stage() for _ in range(integrator.operator.rate_count)),
-        tuple(empty_state() for _ in range(integrator.operator.trial_count)),
+        ()
+        if packed_euler
+        else tuple(empty_state() for _ in range(integrator.operator.trial_count)),
         {
             m: wp.array(rows, dtype=int, device=run.device)
             for m, rows in run.groups.items()
         },
+        packed_euler,
     )
 
 
@@ -412,7 +430,7 @@ class _StepSequence:
         if run.has_constraints:
             self.tables.frame_configurations = {}
         self.scratch = allocate_step_storage(
-            integrator, self.states[0], self.status, self.validation_codes
+            integrator, self.states[0], self.status, self.validation_codes, rollout=True
         )
         if (
             run.has_constraints
@@ -440,13 +458,7 @@ class _StepSequence:
                     stage.workspace = bound
         self.steps = []
         self.capture_cpu = capture_cpu
-        workspace = self.scratch.stages[0].workspace
-        packed_euler = (
-            type(integrator.operator) in (SemiImplicitEuler, LinearlyImplicitEuler)
-            and workspace._cuda_batch is not None
-            and can_commit_euler(self.states[0])
-        )
-        self.has_entry_step = run.has_constraints or packed_euler
+        self.has_entry_step = run.has_constraints
         # The first constrained step keeps the caller input for rollback.
         # Subsequent CPU steps commit into the same private buffer. CUDA
         # and tape recordings retain independent alternating destinations.
@@ -460,9 +472,8 @@ class _StepSequence:
             source = self.states[source_index]
             with submit.prepare(self.tables) as calls:
                 commit_euler = None
-                if packed_euler:
+                if self.scratch.packed_euler:
                     self.tables.local_solve_codes = {}
-                    self.tables.reuse_physical_fields = bool(self.steps)
                     commit_euler = partial(
                         commit_euler_cuda, world_ids=self.scratch.world_ids
                     )
@@ -547,6 +558,8 @@ class _StepSequence:
         Returns:
             None. Write samples and update private state buffers.
         """
+        if count and self.tables.pack_physical_fields:
+            run_sequence(self.tables.pack_physical_fields)
         step = 0
         for slot, stop in enumerate((*ids, count)):
             if self.capture_cpu:
@@ -847,7 +860,11 @@ def rollout(
     )
     with guard:
         private_cpu = can_capture_cpu(run.device)
-        if private_cpu:
+        recording_tape = run.device.runtime.tape is not None
+        if recording_tape:
+            # Tape preparation may require different kernels and output aliases.
+            binding = None
+        elif private_cpu:
             binding = scratch.cpu_bindings.get(controlled)
         else:
             key = (current_stream(run.device), controlled)
@@ -855,12 +872,18 @@ def rollout(
         fresh = binding is None
         if fresh:
             binding = _RolloutBinding(integrator, params, state, control)
+        if run.device.is_capturing:
+            # Transfer the warmed binding to the graph. Later eager calls must
+            # never refresh the descriptor tables referenced by this capture.
+            if not fresh:
+                scratch.key, scratch.binding = None, None
+            retain_for_capture(run.device, binding, params, state, control, valid)
         result = _execute_rollout(
             binding, integrator, params, state, control, count, ids, valid
         )
         # Grouped execution records each layout on first use. Publish only
         # after every layout has finished recording successfully.
-        if fresh:
+        if fresh and not (recording_tape or run.device.is_capturing):
             if private_cpu:
                 scratch.cpu_bindings[controlled] = binding
             else:

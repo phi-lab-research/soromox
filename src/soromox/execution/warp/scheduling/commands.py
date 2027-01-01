@@ -50,7 +50,7 @@ class FieldTables:
         self._fixed = fixed
         # Private additive Euler steps consume solver diagnostics in local order.
         self.local_solve_codes: dict | None = None
-        self.reuse_physical_fields = False
+        self.pack_physical_fields: list[Callable] = []
         self.keep_alive: list[Any] = []
         self.tables: dict[Callable, wp.array] = {}
         self.sources: dict[Callable, Data] = {}

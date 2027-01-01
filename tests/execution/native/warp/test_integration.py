@@ -742,3 +742,108 @@ def test_implicit_material_edits(device: str, solver: str, tree: bool) -> None:
             4 * dynamics.material_inertia_corrections.numpy(),
             rtol=1e-12,
         )
+
+
+@pytest.mark.parametrize("controlled", [False, True])
+def test_rollout_capture_ownership(device: str, controlled: bool) -> None:
+    """Alternate two captured rollouts and eager calls on one integrator.
+
+    Args:
+        device: Device for CUDA replay.
+        controlled: Include a filtered actuator and independent command buffers.
+    """
+    if device == "cpu":
+        pytest.skip("Graph ownership requires CUDA")
+    rod = bending_rod(rolling=False, order=1)
+    other = rotor() if controlled else bending_rod(rolling=False, plane=None)
+    run = smx.ModelRuntime.from_models(
+        [rod, other, rod], backend="warp", device=device, dtype="float64"
+    )
+    solver = run.integrator(smx.LinearlyImplicitEuler(), dt=1e-5)
+    params = [run.parameters() for _ in range(2)]
+    inputs = [run.control() if controlled else None for _ in params]
+    state = run.state(params[0])
+    state[rod].q.fill_(0.02)
+
+    def evaluate(index: int) -> tuple:
+        """Run the selected operand set.
+
+        Args:
+            index: Parameter and control pair to use.
+
+        Returns:
+            Saved trajectory and diagnostics.
+        """
+        return solver.rollout(
+            params[index], state, inputs[index], duration=3e-5, errors="return"
+        )
+
+    captures = []
+    for i in range(2):
+        params[i][rod.spec.root].length.fill_(0.15 + 0.04 * i)
+        if controlled:
+            inputs[i][other.spec.actuators[0]].u.fill_(1 + i)
+        evaluate(i)[1].raise_if_failed()
+        with wp.ScopedCapture(device=device) as capture:
+            result, status = evaluate(i)
+        captures.append((capture.graph, result, status))
+    params[0][rod.spec.root].length.fill_(0.23)
+    if controlled:
+        inputs[0][other.spec.actuators[0]].u.fill_(4)
+    for i in (1, 0, 1):
+        expected, diagnostics = evaluate(i)
+        diagnostics.raise_if_failed()
+        evaluate(1 - i)[1].raise_if_failed()
+        graph, result, status = captures[i]
+        wp.capture_launch(graph)
+        status.raise_if_failed()
+        for key, field in expected.state._leaves.items():
+            if field.size:
+                np.testing.assert_array_equal(
+                    result.state._leaves[key].numpy(), field.numpy()
+                )
+
+
+def test_euler_recording_modes(device: str) -> None:
+    """Keep ordinary commands independent of tape preparation and solve fallback.
+
+    Args:
+        device: Device for packed Euler steps.
+    """
+    if device == "cpu":
+        pytest.skip("Packed Euler steps require CUDA")
+    rod = bending_rod(rolling=False)
+    other = bending_rod(rolling=False, plane=None, order=2)
+    run = smx.ModelRuntime.from_models([rod, other], backend="warp", device=device)
+    params = run.parameters()
+    state = run.state(params)
+    state[rod].v.fill_(0.01)
+    solver = run.integrator(smx.SemiImplicitEuler(), dt=1e-5)
+    with wp.Tape():
+        recorded = solver.rollout(params, state, duration=2e-5)
+    expected = solver.rollout(params, state, duration=2e-5)
+    binding = solver._scratch.binding
+    seq = binding.rollout.sequences[0]
+    assert seq.scratch.packed_euler and not seq.scratch.trials
+    assert len(seq.steps) == 2
+    assert len(seq.tables.pack_physical_fields) == 1
+    with wp.Tape():
+        repeated = solver.rollout(params, state, duration=2e-5)
+    assert solver._scratch.binding is binding
+    for actual in (recorded, repeated):
+        np.testing.assert_allclose(
+            actual.state[rod].v.numpy(), expected.state[rod].v.numpy()
+        )
+
+    params[rod.spec.root].length.fill_(-1)
+    fallback = run.integrator(smx.SemiImplicitEuler(), dt=1e-5)
+    with patch.object(
+        queries, "try_launch_batched_forward_dynamics", return_value=False
+    ):
+        result, status = fallback.rollout(params, state, duration=2e-5, errors="return")
+    np.testing.assert_array_equal(np.flatnonzero(status.code.numpy()), [0])
+    assert status.operation.numpy()[0] == OPERATION_IDS["forward_dynamics"]
+    np.testing.assert_array_equal(result.times[rod].numpy(), 0)
+    np.testing.assert_array_equal(
+        result.continuation.state[rod].v.numpy(), state[rod].v.numpy()
+    )

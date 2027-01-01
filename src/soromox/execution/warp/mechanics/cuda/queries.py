@@ -467,7 +467,7 @@ def launch_packed_dynamics(
         )
     tables = submit.current_tables()
     local_codes = tables.local_solve_codes if loads is not None else None
-    reuse_fields = local_codes is not None and tables.reuse_physical_fields
+    reuse_fields = local_codes is not None
     descriptors = []
     sizes = []
     counts = []
@@ -502,13 +502,28 @@ def launch_packed_dynamics(
         )
 
     table = bind_layout_descriptors(descriptor, descriptors, device)
+    if reuse_fields and not tables.pack_physical_fields:
+        # Both alternating steps consume the same physical rows. Refresh them
+        # once at rollout entry, including on every captured replay.
+        with submit.prepare(tables) as packing:
+            launch_layout_batch(
+                transfers.gather_dynamics_inputs_cuda_kernel,
+                table,
+                [row.fields.size * row.world_ids.size for row in descriptors],
+                device,
+                False,
+                True,
+                False,
+            )
+        tables.pack_physical_fields = packing
     launch_layout_batch(
         transfers.gather_dynamics_inputs_cuda_kernel,
         table,
         sizes,
         device,
         loads is not None,
-        reuse_fields,
+        not reuse_fields,
+        True,
     )
     for kernel, size, inputs in launches:
         submit.launch(kernel, dim=size, inputs=inputs, device=device, block_dim=32)
