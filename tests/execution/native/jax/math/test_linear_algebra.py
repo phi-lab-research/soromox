@@ -8,7 +8,9 @@ import pytest
 from soromox.execution.jax.math.linear_algebra import (
     cholesky_solve,
     factor_block,
+    implicit_solve,
     solve_block,
+    solve_block_stages,
 )
 
 
@@ -39,7 +41,9 @@ def test_local_factors(width: int) -> None:
     loads = rng.normal(size=(width, 7))
     factor = jax.jit(factor_block)(jnp.asarray(matrix))
     solve = jax.jit(solve_block)
-    actual = solve(factor, jnp.asarray(loads))
+    forward, actual = jax.jit(solve_block_stages)(factor, jnp.asarray(loads))
+    np.testing.assert_allclose(factor @ forward, loads, atol=2e-6)
+    np.testing.assert_allclose(forward.T @ forward, loads.T @ actual, atol=3e-6)
     np.testing.assert_allclose(matrix @ np.asarray(actual), loads, atol=2e-6)
     np.testing.assert_allclose(
         solve(factor, jnp.asarray(loads[:, -1])), actual[:, -1], atol=2e-6
@@ -60,3 +64,13 @@ def test_local_pivots(width: int) -> None:
     np.testing.assert_array_equal(
         jnp.isfinite(values).all(axis=1), [False, False, True]
     )
+
+
+def test_implicit_solve_pivots() -> None:
+    """Apply the same pivot check when differentiating a single precision solve."""
+    matrix = jnp.array([[1, 1], [1, 1 + jnp.finfo(jnp.float32).eps]], dtype=jnp.float32)
+    rhs = jnp.ones(2, dtype=matrix.dtype)
+    solve = jax.jit(implicit_solve)
+    assert jnp.isnan(solve(matrix, rhs)).all()
+    value, _ = jax.jvp(solve, (matrix, rhs), (jnp.zeros_like(matrix), rhs))
+    assert jnp.isnan(value).all()

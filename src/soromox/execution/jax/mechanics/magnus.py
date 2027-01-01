@@ -3,6 +3,8 @@
 import jax.numpy as jnp
 from jax import Array
 
+from ..math.lie_algebra import se3
+
 
 def increment(length: Array, left: Array, right: Array) -> Array:
     """Apply the fourth order two point Magnus rule.
@@ -15,10 +17,41 @@ def increment(length: Array, left: Array, right: Array) -> Array:
     Returns:
         Exponential coordinates of each relative pose.
     """
-    a, b = left[:, :3], right[:, :3]
-    bracket = jnp.concatenate(
-        (jnp.cross(a, b), jnp.cross(a, right[:, 3:]) + jnp.cross(left[:, 3:], b)),
-        axis=1,
-    )
     h = length[:, None]
-    return h * (left + right) / 2 + (3**0.5 / 12) * h * h * bracket
+    return h * (left + right) / 2 + (3**0.5 / 12) * h * h * se3.bracket(left, right)
+
+
+def increment_rates(
+    length: Array,
+    left: Array,
+    right: Array,
+    left_rates: Array,
+    right_rates: Array,
+    *,
+    compute_bias: bool,
+) -> tuple[Array, Array]:
+    """Apply the bilinear product rule to the Magnus commutator.
+
+    Args:
+        length: Clipped interval lengths.
+        left: First Gauss strains.
+        right: Second Gauss strains.
+        left_rates: First Gauss strain columns with optional velocity last.
+        right_rates: Second Gauss strain columns in the same order.
+        compute_bias: Compute the quadratic term along the last column.
+
+    Returns:
+        Increment columns and second time derivative at constant velocity.
+    """
+    h = length[:, None, None]
+    factor = 3**0.5 / 12 * h * h
+    columns = h * (left_rates + right_rates) / 2 + factor * (
+        se3.bracket(left_rates, right[..., None])
+        + se3.bracket(left[..., None], right_rates)
+    )
+    bias = (
+        2 * factor[..., 0] * se3.bracket(left_rates[..., -1], right_rates[..., -1])
+        if compute_bias
+        else jnp.zeros_like(left)
+    )
+    return columns, bias

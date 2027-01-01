@@ -35,6 +35,27 @@ def _substitute_columns(
     return jnp.concatenate((primary, secondary), axis=1)
 
 
+def _checked_cholesky(matrix: Array) -> tuple[Array, Array]:
+    """Factor a symmetric matrix and detect unresolved pivots.
+
+    Args:
+        matrix: Square coefficient matrix for one world.
+
+    Returns:
+        Lower triangle and failure flag. Failed worlds use an identity factor.
+    """
+    factor = jnp.linalg.cholesky(matrix)
+    singular = ~jnp.isfinite(factor).all()
+    if matrix.dtype == jnp.float32:
+        # A pivot within the rounding error of scaling and subtraction
+        # cannot distinguish a dependent coordinate from a positive one.
+        singular |= jnp.any(
+            jnp.diag(factor) ** 2 <= 2 * jnp.finfo(matrix.dtype).eps * jnp.diag(matrix)
+        )
+    safe = jnp.where(singular, jnp.eye(matrix.shape[0], dtype=matrix.dtype), factor)
+    return safe, singular
+
+
 def cholesky_solve(
     matrix: Array, rhs: Array, solve_additional_loads: Array | None = None
 ) -> tuple[Array, Array]:
@@ -49,9 +70,7 @@ def cholesky_solve(
         Solution and a scalar failure flag. A failed factorization substitutes
         the identity before the triangular solves so the caller can mask the row.
     """
-    factor = jnp.linalg.cholesky(matrix)
-    singular = ~jnp.isfinite(factor).all()
-    safe = jnp.where(singular, jnp.eye(matrix.shape[0], dtype=rhs.dtype), factor)
+    safe, singular = _checked_cholesky(matrix)
     return _substitute_columns(safe, rhs, solve_additional_loads), singular
 
 
@@ -69,7 +88,8 @@ def implicit_solve(
     Returns:
         Accelerations with the same shape as the loads.
     """
-    return cholesky_solve(matrix, rhs, solve_additional_loads)[0]
+    result, singular = cholesky_solve(matrix, rhs, solve_additional_loads)
+    return jnp.where(singular, jnp.nan, result)
 
 
 @implicit_solve.defjvp
@@ -88,8 +108,10 @@ def _solve_jvp(
     """
     matrix, rhs, solve_additional_loads = primals
     dm, dr, _ = tangents
-    factor = jnp.linalg.cholesky(matrix)
-    a = _substitute_columns(factor, rhs, solve_additional_loads)
+    factor, singular = _checked_cholesky(matrix)
+    a = jnp.where(
+        singular, jnp.nan, _substitute_columns(factor, rhs, solve_additional_loads)
+    )
     return a, _substitute_columns(factor, dr - dm @ a, solve_additional_loads)
 
 
@@ -134,21 +156,42 @@ def solve_block(factor: Array, rhs: Array) -> Array:
     Returns:
         Solution with the same shape as the right hand side.
     """
+    return solve_block_stages(factor, rhs)[1]
+
+
+def solve_block_stages(factor: Array, rhs: Array) -> tuple[Array, Array]:
+    """Solve both triangular systems and expose the forward substitution.
+
+    Args:
+        factor: Lower Cholesky factor L of the local kinetic block.
+        rhs: One generalized load or a matrix of load columns.
+
+    Returns:
+        The forward substitution L⁻¹ rhs and the full solution (L Lᵀ)⁻¹ rhs.
+    """
     if factor.shape[0] > 3:
-        return jax.scipy.linalg.cho_solve((factor, True), rhs)
+        forward = jax.scipy.linalg.solve_triangular(factor, rhs, lower=True)
+        solved = jax.scipy.linalg.solve_triangular(
+            factor, forward, lower=True, trans="T"
+        )
+        return forward, solved
     first = rhs[0] / factor[0, 0]
     if factor.shape[0] == 1:
-        return (first / factor[0, 0])[None]
+        return first[None], (first / factor[0, 0])[None]
     second = (rhs[1] - factor[1, 0] * first) / factor[1, 1]
+    forward = (first, second)
     tail = ()
     if factor.shape[0] == 3:
         last = (rhs[2] - factor[2, 0] * first - factor[2, 1] * second) / factor[2, 2]
+        forward += (last,)
         third = last / factor[2, 2]
         second -= factor[2, 1] * third
         first -= factor[2, 0] * third
         tail = (third,)
     second /= factor[1, 1]
-    return jnp.stack(((first - factor[1, 0] * second) / factor[0, 0], second, *tail))
+    return jnp.stack(forward), jnp.stack(
+        ((first - factor[1, 0] * second) / factor[0, 0], second, *tail)
+    )
 
 
 _Loads = TypeVar("_Loads")

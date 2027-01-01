@@ -2,13 +2,12 @@
 
 from functools import partial
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
 from ...mechanics import traversal
-from .magnus import increment
+from .magnus import increment, increment_rates
 from .strain_basis import eval_strain_delta
 
 
@@ -20,8 +19,9 @@ def eval_link_motion(
     reference_abscissas: Array,
     *,
     directions: Array | None = None,
+    compute_bias: bool = False,
     metric_intervals: tuple[np.ndarray, Array] | None = None,
-) -> tuple[tuple[Array, ...], tuple[Array, ...], Array]:
+) -> tuple[tuple[Array, ...], tuple[Array, ...], tuple[Array, ...], Array]:
     """Clip the last interval to each requested reference coordinate.
 
     Args:
@@ -31,10 +31,11 @@ def eval_link_motion(
         q: Configuration.
         reference_abscissas: Endpoints in meters or link fractions.
         directions: Optional compressed velocity columns in coordinate order.
+        compute_bias: Compute the convective acceleration for the final velocity column.
         metric_intervals: Sample rows and their lower bounds after length normalization.
 
     Returns:
-        Increments and optional direction columns per strain group, and
+        Increments and optional direction columns and bias per strain group, and
         a scalar validity flag. Constant strain
         integrates over the clipped length. Variable strain uses the two
         Gauss points of the clipped interval.
@@ -60,6 +61,7 @@ def eval_link_motion(
 
     increments = []
     columns = []
+    biases = []
     for group in motion_traversal.motion_groups.strain:
         indices = group.indices
         rows = motion_traversal.steps[indices]
@@ -67,6 +69,17 @@ def eval_link_motion(
         distance = length[indices] * width
         initial = reference[indices]
 
+        # Share a constant basis across all samples of the same strain cell.
+        uniform = (
+            not group.variable
+            and np.all(rows[:, traversal.START] == rows[0, traversal.START])
+            and np.all(rows[:, traversal.STOP] == rows[0, traversal.STOP])
+            and np.all(rows[:, traversal.FIELD] == rows[0, traversal.FIELD])
+            and not motion_traversal.strain_basis.samples.shape[1]
+        )
+        if uniform:
+            rows = rows[:1]
+            start = start[:1]
         strain = partial(
             eval_strain_delta, motion_traversal, rows, packed_params=packed_params
         )
@@ -78,21 +91,22 @@ def eval_link_motion(
                     strain(start, q=directions, slot=traversal.END)
                     * distance[:, None, None]
                 )
+                biases.append(jnp.zeros_like(initial))
             continue
         first = start + width * (0.5 - 3**0.5 / 6)
         second = start + width * (0.5 + 3**0.5 / 6)
         left = initial + strain(first, q=q, slot=traversal.LEFT)
         right = initial + strain(second, q=q, slot=traversal.RIGHT)
-        if directions is None:
-            increments.append(increment(distance, left, right))
-        else:
-            # Linearize the bracket once, independently of the basis width.
-            value, push = jax.linearize(partial(increment, distance), left, right)
-            increments.append(value)
-            columns.append(
-                jax.vmap(push, in_axes=-1, out_axes=-1)(
-                    strain(first, q=directions, slot=traversal.LEFT),
-                    strain(second, q=directions, slot=traversal.RIGHT),
-                )
+        increments.append(increment(distance, left, right))
+        if directions is not None:
+            rates, bias = increment_rates(
+                distance,
+                left,
+                right,
+                strain(first, q=directions, slot=traversal.LEFT),
+                strain(second, q=directions, slot=traversal.RIGHT),
+                compute_bias=compute_bias,
             )
-    return tuple(increments), tuple(columns), valid
+            columns.append(rates)
+            biases.append(bias)
+    return tuple(increments), tuple(columns), tuple(biases), valid

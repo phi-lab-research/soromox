@@ -310,3 +310,41 @@ def test_cubic_chain_precision(solver: str) -> None:
         difference = endpoint("float32") - reference
     error = np.linalg.norm(difference, axis=1) / np.linalg.norm(reference, axis=1)
     assert np.max(error) < (0.002 if solver == "dense" else 0.0003)
+
+
+@pytest.mark.parametrize("force", [0.0, 1.0])
+def test_dependent_coordinates(force: float) -> None:
+    """Distinguish a dependent slider from a nearby nonsingular configuration.
+
+    Args:
+        force: Applied hinge torque.
+    """
+    yaw = sm.JointSpec.revolute("yaw", axis=(0, 0, 1))
+    slide = sm.JointSpec.prismatic("slide", axis=(0, 1, 0))
+    root = sm.JointSpec.compound("mount", motions=(yaw, slide))
+    body = sm.LinkSpec(
+        "payload",
+        mass=1.0,
+        com=(37 / 64, 0.0, 0.0),
+        inertia_com=sm.diagonal_inertia(0.0, 0.0, 0.0),
+    )
+    run = (
+        sm.ModelSpec(body, root_joint=root, gravity=(0, 0, 0))
+        .build()
+        .prepare(
+            backend="jax",
+            dtype="float32",
+            num_worlds=2,
+            forward_dynamics_solver="dense",
+        )
+    )
+    params = run.parameters()
+    state = run.state(params, q=jnp.array([[0.0, 0.0], [0.0, 0.01]], dtype=jnp.float32))
+    load = jnp.array([[force, 0.0]], dtype=jnp.float32)
+    acceleration, status = jax.jit(run.forward_dynamics, static_argnames=("errors",))(
+        params, state, external_force=load, errors="return"
+    )
+    np.testing.assert_array_equal(status.code, [StatusCode.SINGULAR, StatusCode.OK])
+    assert np.isnan(acceleration[0]).all()
+    matrix = run.inertia_matrix(params, state)
+    np.testing.assert_allclose(matrix[1] @ acceleration[1], load[0], atol=1e-3)
