@@ -318,13 +318,14 @@ def launch_cuda_tree_dynamics(
             device=device,
             block_dim=elimination_config.block_dim,
         )
+    recovery_width = elimination_config.recovery_width(num_worlds)
     # Root branches substitute immediately in the elimination kernel.
     for first_branch, count in recursive_stages.blocks.levels[1:]:
         if group.dynamics_workspace.inertia_only:
             break
         submit.launch(
             tree_kernels.recover_branches_cuda_kernel,
-            dim=(count, launch_width),
+            dim=(count, recovery_width),
             inputs=[
                 group.factors,
                 group.motion_workspace,

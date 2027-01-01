@@ -42,6 +42,7 @@ from .block_elimination import (
     make_block_elimination_cuda,
     substitute_child_cuda,
     sync_recovery_cuda,
+    world_and_lane,
 )
 from .motion import compose_cuda_node_pose, initialize_cuda_motion
 from .projection import eval_cuda_projection_site, resolve_cuda_site_index
@@ -616,7 +617,6 @@ def _make_elimination_kernels(
     )
     use_projected_sites = elimination_config.threads_per_group > 1
     groups = elimination_config.groups
-    block_dim = elimination_config.block_dim
     eliminate_projected_block = (
         make_block_elimination_cuda(elimination_config) if use_projected_sites else None
     )
@@ -663,8 +663,7 @@ def _make_elimination_kernels(
         lane = int(0)
         if wp.static(use_projected_sites):
             # Interleave worlds. A padded group exits with all its lanes.
-            lane = (world % block_dim) // groups
-            world = world // block_dim * groups + world % groups
+            world, lane = world_and_lane(world, groups)
             if world >= result.shape[0]:
                 return
         branch = first_branch + task
@@ -866,8 +865,8 @@ def recover_branches_cuda_kernel(
         motion_workspace: Local motion columns.
         nodes: Block indices in branch order.
         ranges: Half-open offsets for each branch.
-        groups: Interleaved worlds per CUDA warp.
         first_branch: First branch in the current level.
+        groups: Interleaved worlds per CUDA warp.
         result: Reduced loads overwritten with accelerations.
         block_status_codes: Per-block diagnostics from elimination.
 
@@ -875,8 +874,7 @@ def recover_branches_cuda_kernel(
         None. Record nonfinite substitutions without hiding failed pivots.
     """
     task, thread = wp.tid()
-    lane = thread % 32 // groups
-    world = thread // 32 * groups + thread % groups
+    world, lane = world_and_lane(thread, groups)
     if world >= result.shape[0]:
         return
     recover_cuda_branch(

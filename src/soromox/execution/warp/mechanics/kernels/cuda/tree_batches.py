@@ -13,6 +13,7 @@ from ...recursive import (
     SpatialBlockSiteContributions,
     SpatialRecursiveFactors,
 )
+from .block_elimination import world_and_lane
 from .motion import evaluate_increment_cuda, evaluate_strain_column_cuda
 from .recursive import (
     compose_branches_cuda,
@@ -53,7 +54,8 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
             blocks: Elimination blocks in branch order.
             block_ranges: Half-open elimination ranges.
             motion_width: Cooperative lanes per branch and world.
-            elimination_width: Padded lanes per branch.
+            elimination_width: Threads per branch during elimination.
+            recovery_width: Warp aligned threads per branch during recovery.
             recovery_groups: Interleaved worlds per CUDA warp.
             sites: Distributed mass projections.
             factors: Local factorizations.
@@ -76,6 +78,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
         block_ranges: wp.array[int]
         motion_width: int
         elimination_width: int
+        recovery_width: int
         recovery_groups: int
         sites: sites_type
         factors: factors_type
@@ -247,12 +250,9 @@ def recover_trees_cuda_kernel(
     """
     index, local = locate_work(ends, wp.tid())
     row = rows[index]
-    # Pad scalar layouts too so the next group starts at a warp boundary.
-    count = (row.elimination_width + 31) // 32 * 32
-    thread = local % count
+    count = row.recovery_width
     groups = row.recovery_groups
-    lane = thread % 32 // groups
-    world = thread // 32 * groups + thread % groups
+    world, lane = world_and_lane(local % count, groups)
     if world >= row.operands.shape[0]:
         return
     recover_cuda_branch(

@@ -160,6 +160,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             )
             row.recovery_groups = stage.elimination_config.groups
             row.elimination_width = stage.elimination_config.launch_width(count)
+            row.recovery_width = stage.elimination_config.recovery_width(count)
             row.sites = stage.projected_sites
             row.factors = group.factors
             row.result = group.result
@@ -268,7 +269,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             append(
                 tree_batches.recover_trees_cuda_kernel,
                 [
-                    aligned_thread_count(r.elimination_width, 1) * size
+                    r.recovery_width * size
                     for r, (_, size) in zip(rows, levels, strict=True)
                 ],
                 [first for first, _ in levels],

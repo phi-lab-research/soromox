@@ -7,6 +7,7 @@ from typing import ClassVar
 import warp as wp
 
 from .....status import StatusCode
+from ....scheduling.cuda.ranges import aligned_thread_count
 from ...assembly import DynamicsWorkspace
 from ...motion import MotionWorkspace
 from ...recursive import (
@@ -55,7 +56,18 @@ class EliminationConfig:
         """
         if self.threads_per_group == 1:
             return num_worlds
-        return (num_worlds + self.groups - 1) // self.groups * self.block_dim
+        return self.recovery_width(num_worlds)
+
+    def recovery_width(self, num_worlds: int) -> int:
+        """Align each branch to a CUDA warp, including scalar groups.
+
+        Args:
+            num_worlds: Number of worlds sharing this schedule.
+
+        Returns:
+            Padded thread count shared by launch and recovery indexing.
+        """
+        return aligned_thread_count(num_worlds, self.threads_per_group)
 
     def scratch_size(self, width: int) -> int:
         """Reserve overflow for the parent coordinates, one load and the block.
@@ -68,6 +80,26 @@ class EliminationConfig:
         """
         total = width + (4 if self.is_planar else 7)
         return 0 if width <= self.shared_width else total * (total + 1) // 2
+
+
+_WARP_WIDTH = wp.constant(EliminationConfig.block_dim)
+
+
+@wp.func
+def world_and_lane(thread: int, groups: int) -> tuple[int, int]:
+    """Decode interleaved worlds within one branch.
+
+    Args:
+        thread: Local thread index along the padded branch.
+        groups: Number of independent worlds per CUDA warp.
+
+    Returns:
+        World index and cooperating lane within that world.
+    """
+    return (
+        thread // _WARP_WIDTH * groups + thread % groups,
+        thread % _WARP_WIDTH // groups,
+    )
 
 
 FUSED = EliminationConfig(1, 0)
