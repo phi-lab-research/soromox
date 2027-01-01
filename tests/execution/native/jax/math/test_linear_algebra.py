@@ -7,6 +7,7 @@ import pytest
 
 from soromox.execution.jax.math.linear_algebra import (
     cholesky_solve,
+    factor_and_solve_block,
     factor_block,
     implicit_solve,
     solve_block,
@@ -74,3 +75,30 @@ def test_implicit_solve_pivots() -> None:
     assert jnp.isnan(solve(matrix, rhs)).all()
     value, _ = jax.jvp(solve, (matrix, rhs), (jnp.zeros_like(matrix), rhs))
     assert jnp.isnan(value).all()
+
+
+@pytest.mark.parametrize("width", [3, 4, 5, 6, 12])
+def test_combined_block_substitution(width: int) -> None:
+    """Check factors, load residuals and isolation of one invalid world.
+
+    Args:
+        width: Number of coordinates in the local block.
+    """
+    rng = np.random.default_rng(12)
+    axes = np.linalg.qr(rng.normal(size=(width, width)))[0]
+    matrix = (axes * np.geomspace(1.0, 1.0e-6, width)) @ axes.T
+    loads = rng.normal(size=(width, 7))
+    with jax.enable_x64(True):
+        factor, forward, result = jax.jit(
+            jax.vmap(factor_and_solve_block, in_axes=(0, None))
+        )(jnp.asarray(np.stack([matrix, -matrix])), jnp.asarray(loads))
+        np.testing.assert_allclose(factor[0] @ factor[0].T, matrix, atol=1e-13)
+        np.testing.assert_allclose(factor[0] @ forward[0], loads, atol=1e-11)
+        np.testing.assert_allclose(
+            matrix @ np.asarray(result[0]), loads, rtol=1.0e-9, atol=1.0e-9
+        )
+        assert not np.isfinite(result[1]).all()
+        _, _, vector = jax.jit(factor_and_solve_block)(
+            jnp.asarray(matrix), jnp.asarray(loads[:, 0])
+        )
+        np.testing.assert_allclose(vector, result[0, :, 0], rtol=1e-9, atol=1e-9)

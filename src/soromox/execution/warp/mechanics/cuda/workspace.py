@@ -29,8 +29,8 @@ class CudaDenseStages:
         sites: Mass contributions projected independently for each site.
         term_count: Width of the requested matrix, vector or combined output when flattened.
         num_inertia_tiles: Lower triangle work items per world.
-        traversal: Static mass traversal used to bind component ranges.
         assembly_size: Number of inertia tiles and load entries per world.
+        traversal: Static mass traversal used to bind component ranges.
     """
 
     valid: wp.array
@@ -210,6 +210,7 @@ class CudaRecursiveStages:
         block_status_codes: Block diagnostics per world.
         elimination_config: CUDA launch and storage settings for branch elimination.
         projected_sites: Per-site scratch for the inward pass, empty for rigid trees.
+        traversal: Motion rows used for shared sampled contractions.
     """
 
     motion: _CudaBranchSchedule
@@ -220,6 +221,7 @@ class CudaRecursiveStages:
     block_status_codes: wp.array
     elimination_config: EliminationConfig
     projected_sites: SpatialBlockSiteContributions | PlanarBlockSiteContributions
+    traversal: traversal.Traversal
 
 
 def _allocate_cuda_block_sites(
@@ -355,4 +357,5 @@ def allocate_cuda_tree_stages(
             if use_planar_storage
             else SpatialBlockSiteContributions()
         ),
+        motion_traversal,
     )

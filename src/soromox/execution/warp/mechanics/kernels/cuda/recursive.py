@@ -34,7 +34,6 @@ from ...recursive import (
     recover_block,
     recover_boundary_acceleration,
 )
-from ...strain_basis import strain_basis_column
 from .block_elimination import (
     COOPERATIVE,
     FUSED,
@@ -45,7 +44,11 @@ from .block_elimination import (
     world_and_lane,
 )
 from .motion import compose_cuda_node_pose, initialize_cuda_motion
-from .projection import eval_cuda_projection_site, resolve_cuda_site_index
+from .projection import (
+    eval_cuda_projection_site,
+    project_strain_force,
+    resolve_cuda_site_index,
+)
 
 wp.set_module_options({"enable_backward": False})
 _INVALID = wp.constant(int(StatusCode.INVALID_INPUT))
@@ -379,20 +382,17 @@ def project_block_sites_cuda(
     for j in range(strain_range[0], strain_range[1]):
         if dynamics_workspace.inertia_only:
             break
-        column = strain_basis_column(
-            motion_workspace.steps,
-            motion_workspace.strain_basis,
-            world,
-            packed_params[
-                world, int(motion_workspace.steps[material_node, traversal.FIELD])
-            ],
-            material_node,
-            j,
-            fraction,
-            traversal.END,
-        )
-        sites.passive_force[site_range[2] + j - strain_range[0], world] = ds * wp.dot(
-            column, stress
+        sites.passive_force[site_range[2] + j - strain_range[0], world] = (
+            project_strain_force(
+                motion_workspace,
+                packed_params,
+                world,
+                material_node,
+                j,
+                fraction,
+                stress,
+                ds,
+            )
         )
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]

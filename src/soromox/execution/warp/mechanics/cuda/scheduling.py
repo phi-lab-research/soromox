@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import warp as wp
@@ -27,8 +27,8 @@ class CudaMechanicsBatch:
 
     Attributes:
         launches: Kernel, work count and bound inputs for each stage.
-        owners: Host descriptors retaining indirect CUDA allocations.
         num_terms: Total requested entries over all dense worlds.
+        owners: Host descriptors retaining indirect CUDA allocations.
     """
 
     launches: tuple[tuple[wp.Kernel, int, list], ...]
@@ -75,15 +75,12 @@ def _bind_site_columns(
 
 
 def _bind_strain_components(
-    row: batches.AssemblyGroup,
-    motion: traversal.Traversal,
-    count: int,
-    device: wp.Device,
+    row: Any, motion: traversal.Traversal, count: int, device: wp.Device
 ) -> int:
-    """Share sampled strain evaluation across worlds.
+    """Share sampled strain evaluation across dense and recursive schedules.
 
     Args:
-        row: Dense layout descriptor.
+        row: Dense or tree layout descriptor.
         motion: Traversal in the same order as the device samples.
         count: Local world count.
         device: Device owning all coefficient tables.
@@ -230,6 +227,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
         return None
     device = groups[0].packed_params.device
     launches = []
+    owners = []
     for planar in (False, True):
         selected = [
             g
@@ -244,6 +242,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
         rows = []
         stages = []
         counts = []
+        component_counts = []
         for group in selected:
             stage = group.cuda_recursive_stages
             model = group.layout.model
@@ -276,9 +275,13 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row.result = group.result
             row.block_status = stage.block_status_codes
             row.status = group.status_codes
+            component_counts.append(
+                _bind_strain_components(row, stage.traversal, count, device)
+            )
             rows.append(row)
             stages.append(stage)
             counts.append(count)
+        owners.extend(rows)
         table = wp.array(rows, dtype=dtype, device=device)
 
         def append(
@@ -309,6 +312,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 inputs.append(wp.array(starts, dtype=int, device=device))
             launches.append((kernel, sum(sizes), inputs))
 
+        append(batches.contract_strain_components_cuda_kernel, component_counts)
         append(
             tree_batches.increment_trees_cuda_kernel,
             [stage.valid.size for stage in stages],
@@ -385,4 +389,4 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 [first for first, _ in levels],
             )
         append(tree_batches.finish_trees_cuda_kernel, counts)
-    return CudaMechanicsBatch(tuple(launches), 0)
+    return CudaMechanicsBatch(tuple(launches), 0, tuple(owners))

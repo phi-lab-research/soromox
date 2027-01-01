@@ -150,7 +150,21 @@ class StateUpdates(Protocol):
         """
         ...
 
-    def kick(self, state: Any, rate: tuple, dt: float, *, out: Any) -> Any:
+    def partitioned_step(self, state: Any, rate: Any, dt: float, *, out: Any) -> Any:
+        """Advance velocity and memory, then retract with the new velocity.
+
+        Args:
+            state: Accepted state.
+            rate: Coupled derivative at the start of the interval.
+            dt: Step duration in seconds.
+            out: Optional private trial storage.
+
+        Returns:
+            Complete trial state.
+        """
+        ...
+
+    def kick(self, state: Any, rate: Any, dt: float, *, out: Any) -> Any:
         """Update velocity and continuous memory.
 
         Args:

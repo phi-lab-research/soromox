@@ -1,5 +1,5 @@
 # ruff: noqa: UP018
-"""Independent mass site contributions for dense forward dynamics."""
+"""Mass site contributions shared by dense and recursive CUDA assembly."""
 
 import warp as wp
 
@@ -169,6 +169,45 @@ def project_site(
 
 
 @wp.func
+def project_strain_force(
+    motion: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
+    world: int,
+    node: int,
+    coordinate: int,
+    fraction: wp.float64,
+    stress: Vec6d,
+    ds: wp.float64,
+) -> wp.float64:
+    """Project the material wrench onto a strain coordinate at one mass site.
+
+    Args:
+        motion: Traversal and strain basis.
+        packed_params: Physical fields for all worlds.
+        world: Local world index.
+        node: Material node at the sample.
+        coordinate: Generalized velocity column.
+        fraction: Normalized material abscissa.
+        stress: Material wrench per unit length.
+        ds: Quadrature weight in length units.
+
+    Returns:
+        Contribution to the passive force.
+    """
+    column = strain_basis_column(
+        motion.steps,
+        motion.strain_basis,
+        world,
+        packed_params[world, int(motion.steps[node, traversal.FIELD])],
+        node,
+        coordinate,
+        fraction,
+        traversal.END,
+    )
+    return ds * wp.dot(column, stress)
+
+
+@wp.func
 def project_columns(
     site: int,
     world: int,
@@ -272,20 +311,8 @@ def project_columns(
         stop = int(motion_workspace.steps[node, traversal.STOP])
         fraction = dynamics_workspace.mass_sites[physical_site, layout.FRACTION]
         for j in range(wp.max(first, begin), wp.min(stop, end)):
-            strain_column = strain_basis_column(
-                motion_workspace.steps,
-                motion_workspace.strain_basis,
-                world,
-                packed_params[
-                    world, int(motion_workspace.steps[node, traversal.FIELD])
-                ],
-                node,
-                j,
-                fraction,
-                traversal.END,
-            )
-            sites.loads[site, world, 2 * num_dofs + j] = ds * wp.dot(
-                strain_column, stress
+            sites.loads[site, world, 2 * num_dofs + j] = project_strain_force(
+                motion_workspace, packed_params, world, node, j, fraction, stress, ds
             )
 
 

@@ -552,8 +552,8 @@ def test_mixed_layout_steps(
     Args:
         device: Warp CPU or CUDA device.
         solver: Inertia solver to exercise.
-        dtype: Public state precision.
         method: Explicit or implicit treatment of passive loads.
+        dtype: Public state precision.
     """
     rod = bending_rod(rolling=False, order=2, plane=None)
     tree = mixed_rod_tree()
@@ -600,6 +600,8 @@ def test_mixed_layout_steps(
                 assert aliases_result == (len(storage.stages) == 1)
         if not isinstance(method, smx.RK4):
             assert "update_velocities_cuda_kernel" in kernels
+            assert "update_configurations_cuda_kernel" not in kernels
+        assert "contract_strain_components_cuda_kernel" in kernels
         assert "gather_dynamics_inputs_cuda_kernel" in kernels
         assert "scatter_accelerations_cuda_kernel" in kernels
         assert "commit_trial_states_cuda_kernel" in kernels

@@ -27,7 +27,7 @@ def test_factor_reuse() -> None:
             )
         )
         with patch.object(
-            recursive, "factor_block", wraps=recursive.factor_block
+            recursive, "factor_and_solve_block", wraps=recursive.factor_and_solve_block
         ) as factor:
             run = model.prepare(
                 backend="jax",
@@ -56,27 +56,29 @@ def test_inward_pass() -> None:
     )
     params = run.parameters()
     state = run.state(params)
-    solve_block_stages = recursive.solve_block_stages
+    factor_and_solve_block = recursive.factor_and_solve_block
 
-    def checked_solve(factor: jax.Array, rhs: jax.Array) -> tuple[jax.Array, jax.Array]:
+    def checked_solve(
+        matrix: jax.Array, rhs: jax.Array
+    ) -> tuple[jax.Array, jax.Array, jax.Array]:
         """Check the precision policy during tracing, including on CPU.
 
         Args:
-            factor: Local Cholesky factor.
+            matrix: Local inertia.
             rhs: Combined coupling and load columns.
 
         Returns:
-            Forward substitution and solution of the local equations.
+            Cholesky factor, forward substitution and solution of the local equations.
         """
         assert jax.config.jax_default_matmul_precision == "highest"
-        return solve_block_stages(factor, rhs)
+        return factor_and_solve_block(matrix, rhs)
 
     with (
         jax.default_matmul_precision("tensorfloat32"),
         patch.object(
             motion, "eval_relative_motion", wraps=motion.eval_relative_motion
         ) as traversal,
-        patch.object(recursive, "solve_block_stages", wraps=checked_solve) as solve,
+        patch.object(recursive, "factor_and_solve_block", wraps=checked_solve) as solve,
         patch.object(jnp.linalg, "cholesky", side_effect=AssertionError),
     ):
         jax.eval_shape(

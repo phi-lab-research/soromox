@@ -53,16 +53,24 @@ def update_velocities_cuda_kernel(
         dt: Integration step in seconds.
 
     Returns:
-        None. Store a single updated velocity component per thread.
+        None. Write velocity and, for additive retractions, configuration and time.
     """
     index, local = locate_work(ends, wp.tid())
     buffers = layout_buffers[index]
     width = buffers.v.shape[1]
     local_world_id = local // width
     col = local % width
-    buffers.next_v[local_world_id, col] = (
+    velocity = (
         buffers.v[local_world_id, col] + dt * buffers.acceleration[local_world_id, col]
     )
+
+    buffers.next_v[local_world_id, col] = velocity
+    if buffers.next_q.shape[0] > 0:
+        buffers.next_q[local_world_id, col] = (
+            buffers.q[local_world_id, col] + dt * velocity
+        )
+        if col == 0:
+            buffers.next_time[local_world_id, 0] = buffers.time[local_world_id, 0] + dt
 
 
 @wp.kernel(enable_backward=False)
@@ -95,8 +103,38 @@ def update_configurations_cuda_kernel(
     buffers.next_time[local_world_id, 0] = buffers.time[local_world_id, 0] + dt
 
 
+def try_fused_euler_step_cuda(
+    state: State, updated: State, rate: StateDerivative, dt: float
+) -> bool:
+    """Fuse velocity and position when each coordinate retracts by addition.
+
+    Args:
+        state: Accepted states in the packed step.
+        updated: Private trial buffers.
+        rate: Coupled state derivative at the start of the step.
+        dt: Integration duration.
+
+    Returns:
+        Whether one launch produced every trial field. Floating bases,
+        zero velocity layouts and actuator memory use the separate updates.
+    """
+    if not can_batch_layouts(state) or any(
+        model.spec.root_joint.kind == "free"
+        or not model.num_generalized_velocities
+        or state._leaves[model, None, "actuator_state"].size
+        for model in state.runtime.groups
+    ):
+        return False
+    return try_launch_partitioned_step(state, updated, rate, dt, combine=True)
+
+
 def try_launch_partitioned_step(
-    state: State, updated: State, rate: StateDerivative | None, dt: float
+    state: State,
+    updated: State,
+    rate: StateDerivative | None,
+    dt: float,
+    *,
+    combine: bool = False,
 ) -> bool:
     """Bind private rollout buffers before graph capture.
 
@@ -105,6 +143,7 @@ def try_launch_partitioned_step(
         updated: Trial storage shared between kick and drift.
         rate: Coupled rates for the kick, or None for the drift.
         dt: Integration step in seconds.
+        combine: Retract additive coordinates in the velocity kernel.
 
     Returns:
         Whether a packed launch owns this velocity or configuration update.
@@ -118,12 +157,13 @@ def try_launch_partitioned_step(
         buffers = _PartitionedStepBuffers()
         buffers.v = state[model].v
         buffers.next_v = updated[model].v
-        if rate is None:
+        if rate is None or combine:
             buffers.q = state[model].q
             buffers.time = state._leaves[model, None, "time"]
             buffers.next_q = updated[model].q
             buffers.next_time = updated._leaves[model, None, "time"]
             buffers.free = model.spec.root_joint.kind == "free"
+        if rate is None:
             sizes.append(buffers.v.shape[0])
         else:
             buffers.acceleration = rate.v_dot[model]
