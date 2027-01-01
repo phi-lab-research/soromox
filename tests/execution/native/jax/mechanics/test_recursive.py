@@ -161,3 +161,44 @@ def test_spatial_inertia_contraction() -> None:
         ).sum(1)
         np.testing.assert_allclose(value, expected, atol=1e-12)
         np.testing.assert_allclose(derivative, 2 * expected + gram.sum(1), atol=1e-12)
+
+
+@pytest.mark.parametrize("count", [1, 3, 8])
+def test_composite_inertia_triangle(count: int) -> None:
+    """Compare block assembly with full velocity maps at every body.
+
+    Args:
+        count: Number of serial blocks.
+    """
+    rng = np.random.default_rng(42)
+    width = 3
+    boundary = 6
+    size = width + boundary
+    dofs = width * count
+    factors = rng.normal(size=(count, size, size))
+    blocks = factors.transpose(0, 2, 1) @ factors + np.eye(size)
+    maps = rng.normal(scale=0.15, size=(count, boundary, size))
+    loads = rng.normal(size=(count, size))
+    extra = rng.normal(size=(2, dofs))
+    matrix = np.zeros((dofs, dofs))
+    force = np.zeros(dofs)
+    previous = np.zeros((size, dofs))
+    for i in range(count):
+        current = np.vstack(
+            (maps[i] @ previous, np.eye(dofs)[i * width : (i + 1) * width])
+        )
+        matrix += current.T @ blocks[i] @ current
+        force += current.T @ loads[i]
+        previous = current
+    with jax.enable_x64(True):
+        actual, failed = recursive.solve_composite_inertia(
+            jnp.asarray(blocks),
+            jnp.asarray(loads),
+            jnp.asarray(maps),
+            jnp.asarray(extra),
+            None,
+        )
+        assert not failed
+        np.testing.assert_allclose(
+            matrix @ actual, np.column_stack((force, extra.T)), atol=1e-11
+        )

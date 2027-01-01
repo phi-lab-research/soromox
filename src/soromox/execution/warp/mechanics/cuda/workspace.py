@@ -91,6 +91,12 @@ def allocate_cuda_dense_stages(
     force_only = name in ("coriolis_force", "gravity_force")
     # Adjacent threads handle adjacent worlds at the same site and column.
     # Expose the same (site, world, column) indexing to every consumer.
+    if not force_only:
+        ranges, indices = traversal.inertia_site_ranges(
+            motion_traversal, num_dofs, tile_width=2
+        )
+        sites.site_ranges = wp.array(ranges, dtype=wp.vec3i, device=device)
+        sites.site_indices = wp.array(indices, dtype=int, device=device)
     if use_planar_storage and not force_only:
         sites.planar_columns = wp.empty(
             (num_sites, num_dofs, num_worlds), dtype=wp.vec3d, device=device

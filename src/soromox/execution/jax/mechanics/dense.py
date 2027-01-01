@@ -2,6 +2,7 @@
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from ...mechanics import DynamicsTerms
@@ -137,14 +138,17 @@ def solve_composite_inertia(
     _, maps = jax.lax.scan(
         propagate, root, (transport[1:], jnp.arange(count - 1) * width)
     )
-    lower = rows[1:, :, :boundary] @ maps
-    triangle = jnp.pad(lower.reshape(-1, num_dofs), ((width, 0), (0, 0)))
-    indices = jnp.arange(num_dofs).reshape(count, width)
-    matrix = (
-        (triangle + triangle.T)
-        .at[indices[:, :, None], indices[:, None, :]]
-        .set(rows[:, :, boundary:])
-    )
+    # Multiply only strict lower blocks. The static permutation assembles
+    # both triangles without unrolling the chain in the traced program.
+    lower_row, lower_column = np.tril_indices(count, -1)
+    incoming = maps.reshape(count - 1, boundary, count, width).transpose(0, 2, 1, 3)
+    lower = rows[lower_row, :, :boundary] @ incoming[lower_row - 1, lower_column]
+    blocks_by_index = jnp.concatenate((rows[:, :, boundary:], lower, lower.mT))
+    order = np.diag(np.arange(count, dtype=np.int32))
+    indices = np.arange(len(lower_row), dtype=np.int32) + count
+    order[lower_row, lower_column] = indices
+    order[lower_column, lower_row] = indices + len(indices)
+    matrix = blocks_by_index[order].transpose(0, 2, 1, 3).reshape(num_dofs, num_dofs)
     force = rhs.reshape(num_dofs)
     if additional_loads is not None:
         force = jnp.column_stack((force, additional_loads.T))
