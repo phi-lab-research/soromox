@@ -9,8 +9,9 @@ import warp as wp
 from soromox import ModelRuntime
 from soromox import model as sm
 from soromox.execution import UnsupportedQueryError
+from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
-from tests.cases.mechanisms import compliant_arm, filtered_flexor
+from tests.cases.mechanisms import bending_rod, compliant_arm, filtered_flexor
 from tests.execution.mechanical_cases import MECHANICAL_CASES
 from tests.execution.native.forward_execution import check_forward_execution
 
@@ -92,3 +93,38 @@ def test_forward_execution(
         solver: Forward dynamics solver.
     """
     check_forward_execution(monkeypatch, "warp", solver, device)
+
+
+def test_force_output_overflow(device: str) -> None:
+    """Reject a force outside single precision and mask the complete world.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    run = bending_rod(rolling=True, order=1).prepare(
+        backend="warp", device=device, dtype="float32", num_worlds=2
+    )
+    params = run.parameters()
+    state = run.state(
+        params,
+        q=wp.full((2, 3), 0.2, dtype=wp.float32, device=device),
+        v=wp.array([[1.0] * 3, [1e24] * 3], dtype=wp.float32, device=device),
+    )
+    for query in (run.dynamics_terms, run.coriolis_force):
+        result, status = query(params, state, errors="return")
+        np.testing.assert_array_equal(
+            status.code.numpy(), [0, StatusCode.INVALID_INPUT]
+        )
+        fields = (
+            (
+                result.inertia_matrix,
+                result.coriolis_force,
+                result.passive_force,
+                result.gravity_force,
+            )
+            if hasattr(result, "inertia_matrix")
+            else (result,)
+        )
+        for field in fields:
+            assert np.isfinite(field.numpy()[0]).all()
+            assert np.isnan(field.numpy()[1]).all()

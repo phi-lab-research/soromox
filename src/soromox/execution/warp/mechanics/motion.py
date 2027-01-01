@@ -74,6 +74,8 @@ class MotionWorkspace:
     Serial traversal uses empty arrays for those tasks and increments.
 
     Attributes:
+        active_dof_ranges: Active column count and optional index offset per node.
+        active_velocity_dofs: Column indices for paths with gaps in velocity order.
         strain_columns: CUDA tasks with node, global coordinate and increment slot.
         strain_slots: Shared increment slot per node, negative for serial columns.
         strain_increments: Variable strain geometry by slot and world.
@@ -91,6 +93,8 @@ class MotionWorkspace:
         root_displacements: Removed translation in mount axes for closure frames.
     """
 
+    active_dof_ranges: wp.array[wp.vec2i]
+    active_velocity_dofs: wp.array[int]
     strain_columns: wp.array[wp.vec3i]
     strain_slots: wp.array[int]
     strain_increments: wp.array2d[StrainIncrement]

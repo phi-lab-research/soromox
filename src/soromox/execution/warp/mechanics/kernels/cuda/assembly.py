@@ -1,5 +1,7 @@
 """Deterministic assembly across quadrature and attachment sites."""
 
+from typing import Any
+
 import warp as wp
 
 from .....status import StatusCode
@@ -235,62 +237,65 @@ def _any_invalid(flag: int) -> int:
     ...
 
 
-@wp.func
-def export_terms_cuda(
-    index: int,
+@wp.kernel
+def export_terms_cuda_kernel(
     terms: wp.array2d[wp.float64],
     loads: wp.array3d[wp.float64],
-    result: wp.array2d[wp.float64],
+    world_ids: wp.array[int],
     status_codes: wp.array[int],
+    global_status_codes: wp.array[int],
+    primary: wp.array2d[Any],
+    coriolis_force: wp.array2d[Any],
+    gravity_force: wp.array2d[Any],
+    passive_force: wp.array2d[Any],
 ) -> None:
-    """Check assembled terms without factoring the physical inertia.
+    """Validate one world per warp and write into the four caller buffers.
 
     Args:
-        index: Flat lane index across worlds.
-        terms: Assembled equations in generalized velocity order.
-        loads: Contributions with a negative mass sentinel for invalid sites.
-        result: Contiguous output rows for the selected query.
-        status_codes: Motion and material diagnostics per world.
+        terms: Packed double precision equations.
+        loads: Site contributions with negative mass for invalid inputs.
+        world_ids: Caller indices for this layout.
+        status_codes: Motion and material diagnostics in local order.
+        global_status_codes: Scratch codes in caller order.
+        primary: Flattened inertia or the single requested term.
+        coriolis_force: Velocity dependent force destination.
+        gravity_force: Gravity compensation destination.
+        passive_force: Passive load destination.
 
     Returns:
-        None. Each warp masks all outputs of a failed world.
+        None. Mask the entire result of any failed world.
     """
-
+    index = wp.tid()
     world = index // 32
     lane = index % 32
+    offset = primary.shape[1]
     status = status_codes[world]
     invalid = int(0)  # noqa: UP018
     for site in range(lane, loads.shape[0], 32):
         if loads[site, world, loads.shape[2] - 1] < wp.float64(0.0):
             invalid = 1
-    for j in range(lane, result.shape[1], 32):
-        if not wp.isfinite(terms[world, j]):
+    for j in range(lane, terms.shape[1], 32):
+        if not wp.isfinite(type(primary[world, 0])(terms[world, j])):
             invalid = 1
     if _any_invalid(invalid) != 0:
         status = _INVALID_INPUT
     if lane == 0:
         status_codes[world] = status
-    for j in range(lane, result.shape[1], 32):
-        result[world, j] = wp.where(status == 0, terms[world, j], wp.float64(wp.nan))
-
-
-@wp.kernel
-def export_terms_cuda_kernel(
-    terms: wp.array2d[wp.float64],
-    loads: wp.array3d[wp.float64],
-    result: wp.array2d[wp.float64],
-    status_codes: wp.array[int],
-) -> None:
-    """Check assembled terms without factoring the physical inertia.
-
-    Args:
-        terms: Assembled equations in generalized velocity order.
-        loads: Contributions with a negative mass sentinel for invalid sites.
-        result: Contiguous output rows for the selected query.
-        status_codes: Motion and material diagnostics per world.
-
-    Returns:
-        None. Each warp masks all outputs of a failed world.
-    """
-    index = wp.tid()
-    export_terms_cuda(index, terms, loads, result, status_codes)
+        global_status_codes[world_ids[world]] = status
+    missing = wp.float64(wp.nan)
+    for j in range(lane, offset, 32):
+        value = wp.where(status == 0, terms[world, j], missing)
+        primary[world, j] = type(primary[world, j])(value)
+    if offset == terms.shape[1]:
+        return
+    width = coriolis_force.shape[1]
+    for j in range(lane, width, 32):
+        coriolis_force[world, j] = type(coriolis_force[world, j])(
+            wp.where(status == 0, terms[world, offset + j], missing)
+        )
+        gravity_force[world, j] = type(gravity_force[world, j])(
+            wp.where(status == 0, terms[world, offset + width + j], missing)
+        )
+        passive_force[world, j] = type(passive_force[world, j])(
+            wp.where(status == 0, terms[world, offset + 2 * width + j], missing)
+        )

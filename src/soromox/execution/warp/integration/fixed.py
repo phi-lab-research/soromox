@@ -21,6 +21,8 @@ from ..scheduling.cpu.partitions import WorldPartition, world_ranges
 from ..scheduling.cpu.workers import run_world_ranges
 from ..scheduling.cuda.streams import current_stream
 from ..status import WarpStatus
+from .acceptance import commit_trial_state_kernel
+from .cuda.partitioned import try_commit_trial_states
 
 
 @dataclass
@@ -51,105 +53,6 @@ class _StepStorage:
     stages: tuple[_Stage, ...]
     trials: tuple[State, ...]
     world_ids: dict
-
-
-@wp.func
-def _finite_row(values: wp.array2d[Any], row: int, single_precision: bool) -> bool:
-    """Check one continuous field before accepting the proposal.
-
-    Args:
-        values: Proposed state field.
-        row: Model-local world index.
-        single_precision: Require the result to fit in the public float32 state.
-
-    Returns:
-        Whether all entries are finite.
-    """
-    for column in range(values.shape[1]):  # noqa: SIM110 - Warp requires an explicit device loop.
-        if not wp.isfinite(values[row, column]) or (
-            single_precision and not wp.isfinite(wp.float32(values[row, column]))
-        ):
-            return False
-    return True
-
-
-@wp.func
-def _copy_row(values: wp.array2d[Any], out: wp.array2d[Any], row: int) -> None:
-    """Copy one complete field for an accepted or rolled back world.
-
-    Args:
-        values: Selected field.
-        out: Independent destination.
-        row: Model-local world index.
-    """
-    for column in range(values.shape[1]):
-        out[row, column] = values[row, column]
-
-
-@wp.kernel
-def _commit_kernel(
-    world_ids: wp.array[int],
-    status_codes: wp.array[int],
-    single_precision: bool,
-    projected_configuration: wp.array2d[wp.float64],
-    q: wp.array2d[Any],
-    v: wp.array2d[Any],
-    actuator_state: wp.array2d[Any],
-    time: wp.array2d[Any],
-    trial_q: wp.array2d[Any],
-    trial_v: wp.array2d[Any],
-    trial_actuator_state: wp.array2d[Any],
-    trial_time: wp.array2d[Any],
-    out_q: wp.array2d[Any],
-    out_v: wp.array2d[Any],
-    out_actuator_state: wp.array2d[Any],
-    out_time: wp.array2d[Any],
-    validation_codes: wp.array[int],
-) -> None:
-    """Check the complete proposal and commit one world atomically.
-
-    Args:
-        world_ids: Local to global row map.
-        status_codes: Earlier failures in global order.
-        single_precision: Reject values that would overflow the public state.
-        projected_configuration: Optional keys for the next physical inertia lookup.
-        q: Last accepted configuration.
-        v: Last accepted velocity.
-        actuator_state: Last accepted actuator values.
-        time: Last accepted clock.
-        trial_q: Proposed configuration.
-        trial_v: Proposed velocity.
-        trial_actuator_state: Proposed actuator values.
-        trial_time: Proposed clock.
-        out_q: Next configuration.
-        out_v: Next velocity.
-        out_actuator_state: Next actuator values.
-        out_time: Next clock.
-        validation_codes: Validation results in global order.
-    """
-    row = wp.tid()
-    world = world_ids[row]
-    valid = (
-        _finite_row(trial_q, row, single_precision)
-        and _finite_row(trial_v, row, single_precision)
-        and _finite_row(trial_actuator_state, row, single_precision)
-        and _finite_row(trial_time, row, single_precision)
-    )
-    validation_codes[world] = wp.where(valid, 0, 1)
-    if valid and status_codes[world] == 0:
-        _copy_row(trial_q, out_q, row)
-        _copy_row(trial_v, out_v, row)
-        _copy_row(trial_actuator_state, out_actuator_state, row)
-        _copy_row(trial_time, out_time, row)
-    else:
-        # Projection published the trial configuration before validation.
-        # Use the same invalid key as a consumed entry, only for this row.
-        if projected_configuration.shape[1] > 0:
-            projected_configuration[row, 0] = wp.float64(wp.nan)
-        _copy_row(q, out_q, row)
-        _copy_row(v, out_v, row)
-        _copy_row(actuator_state, out_actuator_state, row)
-        _copy_row(time, out_time, row)
 
 
 class _WorkingState(State):
@@ -244,7 +147,7 @@ def copy_state(
 
 
 @wp.kernel
-def _save_kernel(x: wp.array2d[Any], slot: int, history: wp.array3d[Any]):
+def _save_kernel(x: wp.array2d[Any], slot: int, history: wp.array3d[Any]) -> None:
     """Save one field at an accepted endpoint.
 
     Args:
@@ -257,7 +160,7 @@ def _save_kernel(x: wp.array2d[Any], slot: int, history: wp.array3d[Any]):
 
 
 @wp.kernel
-def _valid_kernel(validation_codes: wp.array[int], valid: wp.array[bool]):
+def _valid_kernel(validation_codes: wp.array[int], valid: wp.array[bool]) -> None:
     """Mark successful endpoints.
 
     Args:
@@ -284,7 +187,14 @@ def _resume_kernel(
         validation_codes[w] = 1
 
 
-def commit(state, proposal, status, out, *, scratch=None):
+def commit(
+    state: State,
+    proposal: State,
+    status: WarpStatus,
+    out: State | None,
+    *,
+    scratch: _StepStorage | None = None,
+) -> tuple[State, WarpStatus]:
     """Validate all fields before committing any world.
 
     Args:
@@ -325,6 +235,15 @@ def commit(state, proposal, status, out, *, scratch=None):
         if projected is not None
         else None
     )
+    if (
+        scratch is not None
+        and configuration is None
+        and try_commit_trial_states(
+            state, proposal, out, scratch.world_ids, status.code, validation_codes
+        )
+    ):
+        status.record(validation_codes, OPERATION_IDS["fixed_step"])
+        return out, status
     for model, ids in run.groups.items():
         rows = (
             wp.array(ids, dtype=int, device=run.device)
@@ -337,7 +256,7 @@ def commit(state, proposal, status, out, *, scratch=None):
             for key in ("q", "v", "actuator_state", "time")
         ]
         submit.launch(
-            _commit_kernel,
+            commit_trial_state_kernel,
             len(ids),
             inputs=[
                 rows,

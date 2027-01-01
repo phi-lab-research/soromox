@@ -443,3 +443,20 @@ def test_inertia_rank(device: str, solver: str) -> None:
             forward_dynamics_solver=solver,
         )
     )
+
+
+def test_projection_ancestry() -> None:
+    """Skip the sibling's column while projecting the hinged tool on CPU."""
+    model = mixed_tree()
+    run = model.prepare(backend="warp", device="cpu", dtype="float64")
+    work = api.allocate_workspace(run, "dynamics_terms")
+    motion = work.groups[model].motion_workspace
+    # The two trunk modes affect both branches. Only the tool needs the
+    # noncontiguous third path, skipping the finger's deformation mode.
+    np.testing.assert_array_equal(motion.ancestor_columns.numpy(), [0, 1, 3])
+    params = run.parameters()
+    state = run.state(params)
+    terms = run.dynamics_terms(params, state, workspace=work)
+    inertia = terms.inertia_matrix.numpy()[0]
+    assert inertia[2, 3] == inertia[3, 2] == 0.0
+    assert np.all(inertia[:2, 3] != 0.0)

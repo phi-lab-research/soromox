@@ -28,14 +28,17 @@ from .cuda.queries import (
     launch_cuda_dense_motion,
     launch_cuda_tree_dynamics,
     launch_cuda_tree_motion,
+    try_launch_batched_forward_dynamics,
 )
 from .dynamics_terms import evaluate_dynamics_term_kernel
 from .kernels.cpu.coordinate_impedance import forward_dynamics_with_impedance_cpu_kernel
 from .kernels.cpu.motion import evaluate_projection_motion_cpu_kernel
+from .kernels.cuda.assembly import export_terms_cuda_kernel
 from .kernels.cuda.coordinate_impedance import (
     solve_impedance_directions_cuda_kernel,
     solve_impedance_efforts_cuda_kernel,
 )
+from .kernels.operands import validate_float32_output_kernel
 from .strain import evaluate_strain_kernel
 from .workspace import (
     Workspace,
@@ -142,6 +145,32 @@ def launch_mechanics(
     else:
         if not assembled:
             launch_pack_operands(group, params, state, generalized_input)
+        if (
+            group.cuda_dense_stages is not None
+            and operation_id != OPERATION_IDS["forward_dynamics"]
+        ):
+            first, *forces = _arrays(output)
+            primary = first.reshape((num_worlds, prod(first.shape[1:])))
+            # Single component queries use only the primary slot.
+            if not forces:
+                forces = [primary] * 3
+            _launch_packed(
+                group, operation_id, None, params.runtime, assembled=assembled
+            )
+            submit.launch(
+                export_terms_cuda_kernel,
+                dim=num_worlds * 32,
+                inputs=[
+                    group.dynamics_workspace.terms,
+                    group.cuda_dense_stages.sites.loads,
+                    group.world_ids,
+                    group.status_codes,
+                ],
+                outputs=[global_status_codes, primary, *forces],
+                device=device,
+                block_dim=32,
+            )
+            return
         _launch_packed(group, operation_id, output, params.runtime, assembled=assembled)
         if operation_id == OPERATION_IDS["forward_dynamics"] and group.result.size:
             observer = observe_solve.get()
@@ -418,8 +447,16 @@ def _launch_packed(
         )
     if output is None:
         return
+    destinations = _arrays(output)
+    if destinations[0].dtype == wp.float32:
+        submit.launch(
+            validate_float32_output_kernel,
+            dim=num_worlds,
+            inputs=[group.result, group.status_codes],
+            device=device,
+        )
     output_offset = 0
-    for dest in _arrays(output):
+    for dest in destinations:
         width = prod(dest.shape[1:])
         if not width:
             continue
@@ -662,6 +699,21 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
         """
         batch = workspace._cuda_batch
         if batch is not None:
+            if (
+                name == "forward_dynamics"
+                and observe_solve.get() is None
+                and try_launch_batched_forward_dynamics(
+                    workspace.groups,
+                    params,
+                    state,
+                    generalized_input,
+                    outputs,
+                    workspace.status_codes,
+                    batch.launches,
+                )
+            ):
+                status.record(workspace.status_codes, operation_id)
+                return
             for group in workspace.groups.values():
                 if isinstance(group, _MechanicsBuffers) and (
                     group.cuda_dense_stages is not None

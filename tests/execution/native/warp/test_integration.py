@@ -543,14 +543,16 @@ def test_packed_working_state(device: str) -> None:
 @pytest.mark.parametrize(
     "method", [smx.SemiImplicitEuler(), smx.LinearlyImplicitEuler()]
 )
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
 def test_mixed_layout_steps(
-    device: str, solver: str, method: smx.IntegrationMethod
+    device: str, solver: str, method: smx.IntegrationMethod, dtype: str
 ) -> None:
     """Compare different widths and branch depths in an interleaved rollout.
 
     Args:
         device: Warp CPU or CUDA device.
         solver: Inertia solver to exercise.
+        dtype: Public state precision.
         method: Explicit or implicit treatment of passive loads.
     """
     rod = bending_rod(rolling=False, order=2, plane=None)
@@ -559,7 +561,7 @@ def test_mixed_layout_steps(
     options = {
         "backend": "warp",
         "device": device,
-        "dtype": "float64",
+        "dtype": dtype,
         "forward_dynamics_solver": solver,
     }
     second = bending_rod(rolling=False, order=2, plane=None)
@@ -585,7 +587,11 @@ def test_mixed_layout_steps(
         result, status = rollout()
     if device != "cpu":
         kernels = {c.args[0].key for c in calls.call_args_list if c.args}
-        assert "kick_groups_cuda_kernel" in kernels
+        assert "update_velocities_cuda_kernel" in kernels
+        assert "gather_dynamics_inputs_cuda_kernel" in kernels
+        assert "scatter_accelerations_cuda_kernel" in kernels
+        assert "commit_trial_states_cuda_kernel" in kernels
+        assert "project_actuation_kernel" not in kernels
         assert (
             "compose_trees_cuda_kernel"
             if solver == "recursive"

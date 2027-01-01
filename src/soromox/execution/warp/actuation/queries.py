@@ -662,7 +662,6 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
         Evaluator with editable physical fields and commands.
     """
     device = runtime.device
-    dtype = getattr(wp, runtime.dtype)
     ids = runtime.groups[model]
     world_ids = wp.array(ids, dtype=int, device=device)
     num_worlds, num_dofs, num_efforts = (
@@ -670,7 +669,7 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
         model.num_generalized_velocities,
         model.num_efforts,
     )
-    zero_load = wp.zeros((1, num_dofs), dtype=dtype, device=device)
+    zero_load = wp.zeros((1, num_dofs), dtype=wp.float64, device=device)
     if num_efforts:
         host = layout.actuation_layout(model)
         checks = layout.span_outlet_checks(model)
@@ -897,6 +896,9 @@ def _bind_group(runtime: ModelRuntime, model: Model) -> Callable:
                     ],
                     device=device,
                 )
+        if stage is not None and not num_efforts and external_force is None:
+            # A private stage can broadcast a single zero row to the solve.
+            return terms._replace(generalized_force=zero_load)
         load = external_force
         if load is None:
             load = zero_load
@@ -941,6 +943,8 @@ def resolve(runtime: ModelRuntime) -> Callable:
         if len(runtime.groups) == 1
         else None
     )
+
+    has_efforts = any(model.num_efforts for model in runtime.groups)
 
     def evaluate(
         params: Parameters,
@@ -991,7 +995,8 @@ def resolve(runtime: ModelRuntime) -> Callable:
         else:
             status = stage.status
             status_codes = stage.validation_codes
-            submit.zero(status_codes)
+            if has_efforts or external_force is not None:
+                submit.zero(status_codes)
         groups = {
             model: launch(
                 params,
@@ -1005,7 +1010,8 @@ def resolve(runtime: ModelRuntime) -> Callable:
             )
             for model, launch in launchers.items()
         }
-        status.record(status_codes, OPERATION_IDS["actuation"])
+        if stage is None or has_efforts or external_force is not None:
+            status.record(status_codes, OPERATION_IDS["actuation"])
         return groups, status
 
     return evaluate

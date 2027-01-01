@@ -77,7 +77,7 @@ def bind_cuda_assembly(
                 model.num_generalized_velocities * count,
                 stages.sites.loads.shape[0] * count,
                 stages.assembly_size * count,
-                aligned_thread_count(count, width) if solve else count * 32,
+                aligned_thread_count(count, width) if solve else 0,
             )
         )
     table = wp.array(descriptors, dtype=batches.AssemblyGroup, device=device)
@@ -88,9 +88,7 @@ def bind_cuda_assembly(
         batches.compose_columns_groups_cuda_kernel,
         batches.project_groups_cuda_kernel,
         batches.assemble_groups_cuda_kernel,
-        batches.solve_dense_groups_cuda_kernel
-        if solve
-        else batches.export_terms_groups_cuda_kernel,
+        batches.solve_dense_groups_cuda_kernel,
     )
     totals = np.cumsum(sizes, axis=0)
     launches = tuple(
