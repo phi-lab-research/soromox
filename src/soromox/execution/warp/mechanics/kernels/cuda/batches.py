@@ -2,10 +2,13 @@
 
 import warp as wp
 
+from .....mechanics import traversal
+from ....math.spatial import Vec6d
 from ....scheduling.cuda.ranges import locate_work
 from ...assembly import DynamicsWorkspace
+from ...mechanical_properties import MassProperties
 from ...motion import MotionWorkspace
-from .assembly import assemble_tile_or_force
+from .assembly import assemble_tile_or_force, validate_term
 from .dense import factor_dense_cuda
 from .motion import (
     compose_motion_column_cuda,
@@ -14,7 +17,12 @@ from .motion import (
     evaluate_increment_cuda,
     evaluate_strain_column_cuda,
 )
-from .projection import CudaSiteContributions, project_site
+from .projection import (
+    CudaSiteContributions,
+    eval_cuda_projection_site,
+    project_columns,
+    resolve_cuda_site_index,
+)
 
 wp.set_module_options({"enable_backward": False})
 
@@ -33,6 +41,13 @@ class AssemblyGroup:
         valid: Validity per motion increment.
         status: Diagnostic codes per world.
         result: Output terms or accelerations.
+        site_columns: Active site and velocity pairs for sparse paths.
+        bodies: Mass properties evaluated once per site and world.
+        stress: Material stress at each site.
+        weights: Physical quadrature weights.
+        column_ranges: Index range for each node and strain component.
+        column_indices: Ordered nonzero basis column indices.
+        contractions: Two strains, two rates and one endpoint deviation.
         lanes: Cooperative solve width per world.
     """
 
@@ -46,6 +61,13 @@ class AssemblyGroup:
     status: wp.array[int]
     result: wp.array2d[wp.float64]
     lanes: int
+    site_columns: wp.array[wp.vec2i]
+    bodies: wp.array2d[MassProperties]
+    stress: wp.array2d[Vec6d]
+    weights: wp.array2d[wp.float64]
+    column_ranges: wp.array2d[wp.vec2i]
+    column_indices: wp.array[int]
+    contractions: wp.array4d[wp.float64]
 
 
 @wp.kernel
@@ -64,16 +86,126 @@ def project_groups_cuda_kernel(
     index, local = locate_work(ends, wp.tid())
     group = groups[index]
     count = group.operands.shape[0]
-    project_site(
-        local // count,
-        local % count,
+    site = local // count
+    world = local % count
+    physical = resolve_cuda_site_index(group.dynamics, site)
+    group.motion.strain_basis.contractions = group.contractions
+    body, stress, weight = eval_cuda_projection_site(
+        group.dynamics,
+        group.motion,
         group.operands,
+        world,
         group.offset,
+        group.num_dofs,
+        physical,
+    )
+    group.sites.loads[site, world, group.sites.loads.shape[2] - 1] = body.mass
+    if body.mass < wp.float64(0.0):
+        validate_term(group.sites, world, wp.float64(wp.nan))
+    if group.sites.planar_inertia.shape[0] > 0:
+        group.sites.planar_inertia[site, world] = body.inertia_com[2, 2]
+    group.bodies[site, world] = body
+    group.stress[site, world] = stress
+    group.weights[site, world] = weight
+
+
+@wp.kernel
+def project_columns_groups_cuda_kernel(
+    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Project each site across independent motion columns.
+
+    Args:
+        groups: Dense assembly descriptors.
+        ends: Inclusive column work limits.
+
+    Returns:
+        None. One thread owns each site, column and world.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    count = group.operands.shape[0]
+    site = local // count // group.num_dofs
+    column = (local // count) % group.num_dofs
+    if group.site_columns.shape[0] > 0:
+        pair = group.site_columns[local // count]
+        site = pair[0]
+        column = pair[1]
+    world = local % count
+    project_columns(
+        site,
+        world,
+        group.operands,
         group.num_dofs,
         group.motion,
         group.dynamics,
         group.sites,
+        resolve_cuda_site_index(group.dynamics, site),
+        group.bodies[site, world],
+        group.stress[site, world],
+        group.weights[site, world],
+        column,
+        column + 1,
     )
+
+
+@wp.kernel
+def contract_strain_components_cuda_kernel(
+    groups: wp.array[AssemblyGroup], ends: wp.array[int]
+) -> None:
+    """Contract tabulated modes in their original order within each component.
+
+    Args:
+        groups: Packed layouts with sampled strain.
+        ends: Inclusive end of component work for each layout.
+
+    Returns:
+        None. Store Magnus samples, rates and the implicit endpoint deviation.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    count = group.operands.shape[0]
+    world = local % count
+    component = local // count % 6
+    node = 1 + local // count // 6
+    steps = group.motion.steps
+    start = int(steps[node, traversal.SAMPLE_START])
+    if start < 0:
+        return
+    basis = group.motion.strain_basis
+    span = group.column_ranges[node, component]
+    field = int(steps[node, traversal.FIELD])
+    length = group.operands[world, field]
+    shift = start - int(steps[node, traversal.START])
+    row = world % basis.samples.shape[0]
+    left = group.operands[world, field + 1 + component]
+    right = left
+    left_rate = wp.float64(0.0)
+    right_rate = wp.float64(0.0)
+    deviation = wp.float64(0.0)
+    for i in range(span[0], span[1]):
+        column = group.column_indices[i]
+        a = basis.samples[row, column + shift, traversal.LEFT]
+        b = basis.samples[row, column + shift, traversal.RIGHT]
+        endpoint = basis.samples[row, column + shift, traversal.END]
+        if component < 3 and steps[node, traversal.NORMALIZE] != wp.float64(0.0):
+            a = a / length
+            b = b / length
+            endpoint = endpoint / length
+        q = group.operands[world, group.offset + column]
+        v = group.operands[world, group.offset + group.num_dofs + column]
+        left += a * q
+        right += b * q
+        left_rate += a * v
+        right_rate += b * v
+        if group.dynamics.dt > wp.float64(0.0):
+            q += group.dynamics.dt * v
+        deviation += endpoint * q
+    group.contractions[node, component, 0, world] = left
+    group.contractions[node, component, 1, world] = right
+    group.contractions[node, component, 2, world] = left_rate
+    group.contractions[node, component, 3, world] = right_rate
+    group.contractions[node, component, 4, world] = deviation
 
 
 @wp.kernel
@@ -117,6 +249,7 @@ def evaluate_increments_groups_cuda_kernel(
     index, local = locate_work(ends, wp.tid())
     group = groups[index]
     count = group.operands.shape[0]
+    group.motion.strain_basis.contractions = group.contractions
     evaluate_increment_cuda(
         local // count,
         local % count,

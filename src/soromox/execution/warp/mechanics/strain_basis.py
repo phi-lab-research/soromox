@@ -14,12 +14,14 @@ class StrainBasisTable:
     Attributes:
         components: Spatial component of each generalized strain coordinate.
         coefficients: Rows combining elementary modes in ascending Legendre order.
+        contractions: Optional packed left, right, rate and endpoint values by component.
         samples: Custom mode values by shared or local world, column and site.
     """
 
     components: wp.array[int]
     coefficients: wp.array2d[wp.float64]
     samples: wp.array3d[wp.float64]
+    contractions: wp.array4d[wp.float64]
 
 
 @wp.func

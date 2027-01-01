@@ -163,12 +163,15 @@ def compose_cuda_node_pose(
 
 
 @wp.func
-def initialize_motion_root(motion_workspace: MotionWorkspace, world: int) -> None:
+def initialize_motion_root(
+    motion_workspace: MotionWorkspace, world: int, clear_columns: bool = True
+) -> None:
     """Set the world pose to identity and clear its velocity columns.
 
     Args:
         motion_workspace: Reusable motion buffers.
         world: Local world index.
+        clear_columns: Clear here unless column workers own the root.
 
     Returns:
         None. Initialize node zero before composing local increments.
@@ -176,8 +179,9 @@ def initialize_motion_root(motion_workspace: MotionWorkspace, world: int) -> Non
     root = SpatialMotion()
     root.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
     store_motion(motion_workspace, world, 0, root)
-    for j in range(column_count(motion_workspace)):
-        store_column(motion_workspace, world, 0, j, Vec6d())
+    if clear_columns:
+        for j in range(column_count(motion_workspace)):
+            store_column(motion_workspace, world, 0, j, Vec6d())
 
 
 @wp.func
@@ -189,6 +193,7 @@ def initialize_cuda_motion(
     dynamics_workspace: DynamicsWorkspace,
     valid: wp.array2d[int],
     world: int,
+    clear_columns: bool = True,
 ) -> bool:
     """Initialize a world before composing its motion increments.
 
@@ -200,11 +205,12 @@ def initialize_cuda_motion(
         dynamics_workspace: Joint and effort buffers.
         valid: Validity of each local increment.
         world: Group row.
+        clear_columns: Clear the root here for a recursive sweep.
 
     Returns:
         Whether the inputs, joint parameters and increments are valid.
     """
-    initialize_motion_root(motion_workspace, world)
+    initialize_motion_root(motion_workspace, world, clear_columns)
     match_projection(
         dynamics_workspace, packed_params, world, configuration_offset, num_dofs
     )
@@ -287,20 +293,30 @@ def compose_motion_cuda(
         dynamics_workspace,
         valid,
         world,
+        False,
     )
     count = (
         motion_workspace.steps.shape[0] - 1 - motion_workspace.terminal_nodes.shape[0]
     )
+    compute_bias = (
+        not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only
+    )
+    previous = int(0)
+    base = SpatialMotion()
+    base.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
     for index in range(count):
         node = index + 1
         if motion_workspace.terminal_nodes.shape[0] > 0:
             node = motion_workspace.internal_nodes[index]
-        _compose_pose(
-            motion_workspace,
-            world,
-            node,
-            not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
-        )
+        if motion_workspace.planar_poses.shape[0] > 0:
+            _compose_pose(motion_workspace, world, node, compute_bias)
+        else:
+            parent = int(motion_workspace.steps[node, traversal.PARENT])
+            if parent != previous:
+                base = motion_workspace.poses[world, parent]
+            base = compose(base, motion_workspace.poses[world, node], compute_bias)
+            motion_workspace.poses[world, node] = base
+            previous = node
     # Refresh each rigid aggregate once before parallel site projection.
     if update_cached_params(dynamics_workspace, packed_params, world):
         for site in range(dynamics_workspace.rigid_group_sizes.shape[0]):
@@ -408,6 +424,7 @@ def compose_motion_column_cuda(
         None. One thread owns a column throughout the tree in parent order.
     """
 
+    store_column(motion_workspace, world, 0, column_index, Vec6d())
     count = (
         motion_workspace.steps.shape[0] - 1 - motion_workspace.terminal_nodes.shape[0]
     )

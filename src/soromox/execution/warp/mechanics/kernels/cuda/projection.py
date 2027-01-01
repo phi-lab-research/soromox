@@ -91,6 +91,8 @@ class CudaSiteContributions:
         moments: Inertia times each angular column, omitted for force queries.
         site_ranges: First site, count and lookup offset per tile row or lower triangle tile.
         site_indices: Ordered common descendants for tiles with gaps.
+        validation_codes: Optional diagnostics for packed terms.
+        single_precision: Check that values fit in the destination precision.
         loads: Per-site effort contributions and mass in kilograms.
     """
 
@@ -101,6 +103,8 @@ class CudaSiteContributions:
     site_ranges: wp.array[wp.vec3i]
     site_indices: wp.array[int]
     loads: wp.array3d[wp.float64]
+    validation_codes: wp.array[int]
+    single_precision: bool
 
 
 @wp.func
@@ -143,6 +147,63 @@ def project_site(
         physical_site,
     )
     sites.loads[site, world, sites.loads.shape[2] - 1] = body.mass
+    if sites.planar_inertia.shape[0] > 0 and not has_projection(
+        dynamics_workspace, world
+    ):
+        sites.planar_inertia[site, world] = body.inertia_com[2, 2]
+    project_columns(
+        site,
+        world,
+        packed_params,
+        num_dofs,
+        motion_workspace,
+        dynamics_workspace,
+        sites,
+        physical_site,
+        body,
+        stress,
+        ds,
+        0,
+        num_dofs,
+    )
+
+
+@wp.func
+def project_columns(
+    site: int,
+    world: int,
+    packed_params: wp.array2d[wp.float64],
+    num_dofs: int,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
+    sites: CudaSiteContributions,
+    physical_site: int,
+    body: MassProperties,
+    stress: Vec6d,
+    ds: wp.float64,
+    begin: int,
+    end: int,
+) -> None:
+    """Project a disjoint interval of generalized velocities at one site.
+
+    Args:
+        site: Packed site row.
+        world: Local world.
+        packed_params: Physical fields and state.
+        num_dofs: Velocity width.
+        motion_workspace: Motion at this configuration.
+        dynamics_workspace: Mechanics and quadrature tables.
+        sites: Per-site contributions.
+        physical_site: Original row before rigid aggregation.
+        body: Site mass and inertia.
+        stress: Material wrench density.
+        ds: Integration weight.
+        begin: First owned column.
+        end: Exclusive column limit.
+
+    Returns:
+        None. Write only the owned columns.
+    """
     node = motion_workspace.targets[physical_site]
     gravity = wp.vec3d(
         packed_params[world, 0], packed_params[world, 1], packed_params[world, 2]
@@ -156,9 +217,7 @@ def project_site(
             body,
             not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
         )
-        if not dynamics_workspace.force_only and not reuse:
-            sites.planar_inertia[site, world] = body.inertia_com[2, 2]
-        for dof in range(num_dofs):
+        for dof in range(begin, end):
             velocity = point_column(
                 motion_workspace.planar_columns[world, node, dof], center
             )
@@ -182,7 +241,7 @@ def project_site(
             body,
             not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only,
         )
-        for j in range(num_dofs):
+        for j in range(begin, end):
             column = point_column(
                 load_column(motion_workspace, world, node, j), position
             )
@@ -212,7 +271,7 @@ def project_site(
         first = int(motion_workspace.steps[node, traversal.START])
         stop = int(motion_workspace.steps[node, traversal.STOP])
         fraction = dynamics_workspace.mass_sites[physical_site, layout.FRACTION]
-        for j in range(first, stop):
+        for j in range(wp.max(first, begin), wp.min(stop, end)):
             strain_column = strain_basis_column(
                 motion_workspace.steps,
                 motion_workspace.strain_basis,

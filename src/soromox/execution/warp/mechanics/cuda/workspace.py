@@ -29,6 +29,7 @@ class CudaDenseStages:
         sites: Mass contributions projected independently for each site.
         term_count: Width of the requested matrix, vector or combined output when flattened.
         num_inertia_tiles: Lower triangle work items per world.
+        traversal: Static mass traversal used to bind component ranges.
         assembly_size: Number of inertia tiles and load entries per world.
     """
 
@@ -39,6 +40,7 @@ class CudaDenseStages:
     term_count: int
     num_inertia_tiles: int
     assembly_size: int
+    traversal: traversal.Traversal
 
 
 def use_cuda_projection(num_dofs: int, motion_traversal: traversal.Traversal) -> bool:
@@ -136,7 +138,9 @@ def allocate_cuda_dense_stages(
     count = num_loads if force_only else num_dofs**2 + num_loads
     side = (num_dofs + 1) // 2
     tiles = 0 if force_only else side * (side + 1) // 2
-    return CudaDenseStages(valid, sites, count, tiles, tiles + num_loads)
+    return CudaDenseStages(
+        valid, sites, count, tiles, tiles + num_loads, motion_traversal
+    )
 
 
 @dataclass(frozen=True)

@@ -8,10 +8,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import warp as wp
 
+from ....mechanics import traversal
+from ...math.spatial import Vec6d
 from ...scheduling.cuda.ranges import aligned_thread_count, lanes_per_world
 from ..kernels.cuda import batches, tree_batches
 from ..kernels.cuda.dense import dense_threads_per_world
 from ..kernels.cuda.recursive import PACKED_ELIMINATION_KERNELS
+from ..mechanical_properties import MassProperties
 from ..motion import motion_columns as allocated_columns
 
 if TYPE_CHECKING:
@@ -24,21 +27,62 @@ class CudaMechanicsBatch:
 
     Attributes:
         launches: Kernel, work count and bound inputs for each stage.
+        owners: Host descriptors retaining indirect CUDA allocations.
         num_terms: Total requested entries over all dense worlds.
     """
 
     launches: tuple[tuple[wp.Kernel, int, list], ...]
     num_terms: int
+    owners: tuple = ()
+
+
+def _bind_site_columns(
+    row: batches.AssemblyGroup, motion: traversal.Traversal, device: wp.Device
+) -> int:
+    """Bind only columns on each mass site's ancestor path.
+
+    Args:
+        row: Packed assembly buffers.
+        motion: Traversal with rigid site aggregates already applied.
+        device: Owning CUDA device.
+
+    Returns:
+        Number of site and velocity pairs per world.
+    """
+    ranges, indices = traversal.active_velocity_dofs_by_node(motion)
+    paths = ranges[motion.targets]
+    if np.all(paths[:, 0] == row.num_dofs):
+        return len(paths) * row.num_dofs
+    pairs = []
+    for site, (count, offset) in enumerate(paths):
+        columns = range(count) if offset < 0 else indices[offset : offset + count]
+        pairs.extend((site, column) for column in columns)
+    row.site_columns = wp.array(
+        np.asarray(pairs, dtype=np.int32).reshape(-1, 2), dtype=wp.vec2i, device=device
+    )
+    # Tiles straddling two branches and full force reductions also read
+    # unreachable entries. These remain zero for the layout's lifetime.
+    for array in (
+        row.sites.loads,
+        row.sites.columns,
+        row.sites.moments,
+        row.sites.planar_columns,
+        row.sites.planar_inertia,
+    ):
+        if array is not None:
+            array.zero_()
+    return len(pairs)
 
 
 def bind_cuda_assembly(
-    groups: list[_MechanicsBuffers], solve: bool
+    groups: list[_MechanicsBuffers], solve: bool, terms_dtype: str | None = None
 ) -> CudaMechanicsBatch | None:
     """Bind dense work by stage, keeping cooperative systems warp aligned.
 
     Args:
         groups: Dense CUDA workspaces in runtime order.
         solve: Factor the inertia for forward dynamics.
+        terms_dtype: Public precision when exporting all terms.
 
     Returns:
         Prebound launches, or None for an independent layout.
@@ -48,7 +92,14 @@ def bind_cuda_assembly(
     device = groups[0].packed_params.device
     descriptors = []
     sizes = []
-    for group in groups:
+    for group in sorted(
+        groups,
+        key=lambda g: (
+            g.motion_workspace.planar_poses is None,
+            g.motion_workspace.steps.shape[0],
+            g.layout.model.num_generalized_velocities,
+        ),
+    ):
         model = group.layout.model
         stages = group.cuda_dense_stages
         assert stages is not None
@@ -60,16 +111,46 @@ def bind_cuda_assembly(
         )
         row.motion = group.motion_workspace
         row.dynamics = group.dynamics_workspace
+        if terms_dtype is not None:
+            stages.sites.validation_codes = group.status_codes
+            stages.sites.single_precision = terms_dtype == "float32"
         row.sites = stages.sites
         row.valid = stages.valid
         row.status = group.status_codes
         row.result = group.result
         width = dense_threads_per_world(model.num_generalized_velocities)
         row.lanes = width
-        descriptors.append(row)
         count = len(group.layout.world_ids)
+        shape = (row.sites.loads.shape[0], count)
+        row.bodies = wp.empty(shape, dtype=MassProperties, device=device)
+        row.stress = wp.empty(shape, dtype=Vec6d, device=device)
+        row.weights = wp.empty(shape, dtype=wp.float64, device=device)
+        motion = stages.traversal
+        site_columns = _bind_site_columns(row, motion, device)
+        sampled = np.flatnonzero(motion.steps[:, traversal.SAMPLE_START] >= 0)
+        if sampled.size:
+            components = np.asarray(motion.strain_basis.components)
+            ranges = np.zeros((len(motion.steps), 6, 2), dtype=np.int32)
+            columns = []
+            for node in sampled:
+                first, stop = motion.steps[
+                    node, [traversal.START, traversal.STOP]
+                ].astype(int)
+                for component in range(6):
+                    begin = len(columns)
+                    columns.extend(
+                        first + np.flatnonzero(components[first:stop] == component)
+                    )
+                    ranges[node, component] = begin, len(columns)
+            row.column_indices = wp.array(columns, dtype=int, device=device)
+            row.column_ranges = wp.array(ranges, dtype=wp.vec2i, device=device)
+            row.contractions = wp.empty(
+                (len(motion.steps), 6, 5, count), dtype=wp.float64, device=device
+            )
+        descriptors.append(row)
         sizes.append(
             (
+                stages.valid.size * 6 if sampled.size else 0,
                 stages.valid.size,
                 row.motion.strain_columns.size * count
                 if row.motion.strain_columns is not None
@@ -80,18 +161,21 @@ def bind_cuda_assembly(
                 if row.motion.terminal_nodes is not None
                 else 0,
                 stages.sites.loads.shape[0] * count,
+                site_columns * count,
                 stages.assembly_size * count,
                 aligned_thread_count(count, width) if solve else 0,
             )
         )
     table = wp.array(descriptors, dtype=batches.AssemblyGroup, device=device)
     kernels = (
+        batches.contract_strain_components_cuda_kernel,
         batches.evaluate_increments_groups_cuda_kernel,
         batches.evaluate_groups_columns_cuda_kernel,
         batches.compose_poses_groups_cuda_kernel,
         batches.compose_columns_groups_cuda_kernel,
         batches.compose_terminal_groups_cuda_kernel,
         batches.project_groups_cuda_kernel,
+        batches.project_columns_groups_cuda_kernel,
         batches.assemble_groups_cuda_kernel,
         batches.solve_dense_groups_cuda_kernel,
     )
@@ -104,6 +188,7 @@ def bind_cuda_assembly(
     return CudaMechanicsBatch(
         launches,
         sum(g.cuda_dense_stages.term_count * len(g.layout.world_ids) for g in groups),
+        tuple(descriptors),
     )
 
 
