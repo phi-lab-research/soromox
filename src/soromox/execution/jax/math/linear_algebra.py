@@ -70,6 +70,11 @@ def cholesky_solve(
         Solution and a scalar failure flag. A failed factorization substitutes
         the identity before the triangular solves so the caller can mask the row.
     """
+    if matrix.shape == (1, 1) and rhs.ndim == 1 and matrix.dtype == jnp.float64:
+        pivot = matrix[0, 0]
+        valid = (pivot > 0) & jnp.isfinite(pivot)
+        root = jnp.sqrt(jnp.where(valid, pivot, 1.0))
+        return (rhs / root) / root, ~valid
     safe, singular = _checked_cholesky(matrix)
     return _substitute_columns(safe, rhs, solve_additional_loads), singular
 

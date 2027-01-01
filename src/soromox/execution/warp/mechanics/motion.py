@@ -1,6 +1,8 @@
 # ruff: noqa: UP018
 """Store and transport spatial and planar motion for Warp mechanics."""
 
+from typing import Any
+
 import warp as wp
 
 from ...mechanics import traversal
@@ -309,3 +311,36 @@ def column_count(workspace: MotionWorkspace) -> int:
         Width of the allocated column array.
     """
     return workspace.planar_columns.shape[2] + workspace.motion_columns.shape[2]
+
+
+def motion_columns(workspace: MotionWorkspace) -> wp.array:
+    """Select the allocated column array when binding a launch.
+
+    Args:
+        workspace: Motion buffers of the group.
+
+    Returns:
+        Planar or spatial columns in the group's layout.
+    """
+    return (
+        workspace.planar_columns
+        if workspace.planar_columns is not None
+        else workspace.motion_columns
+    )
+
+
+@wp.func
+def block_columns(workspace: MotionWorkspace, vectors: wp.array2d[Any]) -> Any:
+    """Select motion columns with the same axes as a recursive block.
+
+    Args:
+        workspace: Motion buffers for this model.
+        vectors: Typed boundary storage.
+
+    Returns:
+        Local velocity columns with three or six components.
+    """
+    if wp.static(len(vectors.dtype) == 3):
+        return workspace.planar_columns
+    else:
+        return workspace.motion_columns

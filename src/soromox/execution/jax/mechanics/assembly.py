@@ -193,12 +193,13 @@ def assemble(
         retained_columns=None if physical_inertia is None else physical_inertia.columns,
     )
     valid &= ok
-    angular, linear = J[:, :3], J[:, 3:]
-    gravity = -jnp.einsum("s,sin,i->n", mass, linear, packed_params[:3])
+    angular_size = 1 if dynamics_layout.supports_planar_inertia else 3
+    angular, linear = J[:, :angular_size], J[:, angular_size:]
+    gravity = -jnp.einsum("s,sin,i->n", mass, linear, packed_params[: linear.shape[1]])
     if name == "static_residual":
         return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid
     if dynamics_layout.supports_planar_inertia:
-        angular_z, linear_xy = angular[:, 2], linear[:, :2]
+        angular_z, linear_xy = angular[:, 0], linear
         inertia_zz = inertia[:, 2, 2]
         if physical_inertia is None:
             matrix += project_planar_inertia(angular_z, linear_xy, inertia_zz, mass)
@@ -206,8 +207,8 @@ def assemble(
             coriolis = project_planar_wrench(
                 angular_z,
                 linear_xy,
-                inertia_zz * acceleration[:, 2],
-                mass[:, None] * acceleration[:, 3:5],
+                inertia_zz * acceleration[:, 0],
+                mass[:, None] * acceleration[:, 1:],
             )
     elif name != "gravity_force":
         rotation = frames[:, :3, :3]

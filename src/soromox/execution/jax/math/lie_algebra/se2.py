@@ -91,3 +91,18 @@ def exp_motion(xi: Array, directions: Array, acceleration: Array | None) -> Arra
             )[None]
         )
     return jnp.concatenate(rows)
+
+
+def bracket(left: Array, right: Array) -> Array:
+    """Evaluate the planar Lie bracket over trailing direction axes.
+
+    Args:
+        left: Angular z and linear xy components on axis one.
+        right: Components broadcastable against left.
+
+    Returns:
+        Planar commutator with vanishing rotation.
+    """
+    x = left[:, 2] * right[:, 0] - left[:, 0] * right[:, 2]
+    y = left[:, 0] * right[:, 1] - left[:, 1] * right[:, 0]
+    return jnp.stack((jnp.zeros_like(x), x, y), axis=1)

@@ -28,7 +28,7 @@ from .inertia import (
     project_spatial_inertia,
 )
 from .mechanical_properties import mechanical_properties
-from .motion import attachment_motion_maps, eval_motion
+from .motion import attachment_motion_maps, eval_motion, planar_attachment_map
 
 
 # Reduced precision products can turn a positive Schur complement into a
@@ -140,15 +140,6 @@ def eval_recursive_dynamics(
     selected = block_schedule.sources[:, 1] >= 0
     owners = owners[selected]
     targets, sites = block_schedule.sources[selected, :2].T
-    angular, linear = attachment_motion_maps(
-        positions, columns, anchors[owners], targets, centers=poses[sites, :3, 3]
-    )
-    if not boundary_width:
-        angular, linear = angular[:, :, 6:], linear[:, :, 6:]
-    elif planar:
-        # Retain all local strain coordinates, irrespective of basis order.
-        angular = jnp.concatenate((angular[:, :, 2:5], angular[:, :, 6:]), axis=2)
-        linear = jnp.concatenate((linear[:, :, 2:5], linear[:, :, 6:]), axis=2)
     # Each block owns a contiguous run of sites. Equal runs can be
     # contracted in one batched operation without a matrix for each site.
     site_counts = np.bincount(owners, minlength=count)
@@ -156,12 +147,25 @@ def eval_recursive_dynamics(
     if planar:
         num_groups = count if uniform_site_counts else len(sites)
         sites_per_group = int(site_counts[0]) if uniform_site_counts else 1
-        num_columns = angular.shape[-1]
-        angular_z = angular[:, 2].reshape(num_groups, sites_per_group, num_columns)
-        linear_xy = linear[:, :2].reshape(num_groups, sites_per_group, 2, num_columns)
+        maps = planar_attachment_map(
+            positions,
+            columns,
+            anchors[owners],
+            targets,
+            centers=poses[sites],
+            incoming=bool(boundary_width),
+        )
+        num_columns = maps.shape[-1]
+        angular_z = maps[:, 0].reshape(num_groups, sites_per_group, num_columns)
+        linear_xy = maps[:, 1:].reshape(num_groups, sites_per_group, 2, num_columns)
         inertia_zz = inertia[sites, 2, 2].reshape(num_groups, sites_per_group)
         site_mass = mass[sites].reshape(num_groups, sites_per_group)
     else:
+        angular, linear = attachment_motion_maps(
+            positions, columns, anchors[owners], targets, centers=poses[sites, :3, 3]
+        )
+        if not boundary_width:
+            angular, linear = angular[:, :, 6:], linear[:, :, 6:]
         rotation = poses[:, :3, :3]
         tensor = small_matrix_product(
             small_matrix_product(rotation, inertia), rotation.mT
@@ -209,14 +213,13 @@ def eval_recursive_dynamics(
     # A root has no incoming velocity. Give it its own anchor so the unused
     # map never reads the last block through a negative parent index.
     parent_anchors = anchors[np.where(parents < 0, np.arange(count), parents)]
-    transport = jnp.concatenate(
-        attachment_motion_maps(positions, columns, parent_anchors, anchors), axis=1
-    )
     if not boundary_width:
-        transport = transport[:, :0, 6:]
+        transport = jnp.zeros((count, 0, columns.shape[-1]), dtype=q.dtype)
     elif planar:
+        transport = planar_attachment_map(positions, columns, parent_anchors, anchors)
+    else:
         transport = jnp.concatenate(
-            (transport[:, 2:5, 2:5], transport[:, 2:5, 6:]), axis=2
+            attachment_motion_maps(positions, columns, parent_anchors, anchors), axis=1
         )
     parents = jnp.asarray(parents)
 
@@ -241,7 +244,7 @@ def eval_recursive_dynamics(
         if planar:
             # Rotation about z leaves Izz invariant. The gyroscopic term has
             # no z component, including for non-diagonal center inertias.
-            moment_z = inertia_zz * angular_bias_acceleration[sites, 2].reshape(
+            moment_z = inertia_zz * angular_bias_acceleration[sites, 0].reshape(
                 num_groups, sites_per_group
             )
             force_xy = site_mass[..., None] * (

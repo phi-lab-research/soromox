@@ -682,14 +682,14 @@ def eval_planar_increments(
         reference_abscissas,
         directions=directions,
         local_columns=local_columns,
+        planar=True,
         compute_bias=compute_bias,
     )
     xi = jnp.concatenate(increments)
-    valid &= jnp.all(xi[:, jnp.array([0, 1, 5])] == 0)
     local = jax.vmap(se2.exp_motion)(
-        xi[:, 2:5],
-        jnp.concatenate(rates)[:, 2:5],
-        jnp.concatenate(biases)[:, 2:5] if compute_bias else None,
+        xi,
+        jnp.concatenate(rates),
+        jnp.concatenate(biases) if compute_bias else None,
     )
     mounts = jnp.pad(
         jnp.asarray(fixed, dtype=q.dtype)[:, None],

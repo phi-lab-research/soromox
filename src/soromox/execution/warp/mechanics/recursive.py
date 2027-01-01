@@ -8,21 +8,25 @@ import warp as wp
 from ...mechanics import traversal
 from ...mechanics.blocks import BlockSchedule
 from ...status import OPERATION_IDS, StatusCode
-from ..math.spatial import Mat6, Vec6d, angular_part, linear_part, planar_components
+from ..math.spatial import Mat6, Vec6d, angular_part, linear_part
 from .assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
     initialize_armature_and_passive_terms,
     match_projection,
+    planar_point_dynamics,
     point_dynamics,
 )
 from .kinematics import active_columns, eval_frame_motion
 from .mechanical_properties import update_cached_params
 from .motion import (
     MotionWorkspace,
+    block_columns,
+    column_count,
     load_motion,
     point_column,
     spatial_vector,
+    store_column,
 )
 
 wp.set_module_options({"enable_backward": False})
@@ -434,23 +438,6 @@ def spatial_inertia(position: wp.vec3d, tensor: wp.mat33d, mass: wp.float64) -> 
 
 
 @wp.func
-def boundary_column(column: Vec6d, vectors: wp.array2d[Any]) -> Any:
-    """Restrict a local motion column to the boundary axes.
-
-    Args:
-        column: Motion in spatial angular and linear order.
-        vectors: Typed boundary storage selecting the axes at compile time.
-
-    Returns:
-        The three planar or six spatial components.
-    """
-    if wp.static(len(vectors.dtype) == 3):
-        return planar_components(column)
-    else:
-        return column
-
-
-@wp.func
 def _zero_boundary_vector(vectors: wp.array2d[Any]) -> Any:
     """Construct a zero boundary vector.
 
@@ -485,7 +472,7 @@ def _zero_boundary_inertia(vectors: wp.array2d[Any]) -> Any:
 @wp.func
 def recover_block(
     factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     world: int,
     block: int,
     boundary_vectors: wp.array2d[Any],
@@ -513,8 +500,7 @@ def recover_block(
         start = factors.elimination_blocks[parent, 0]
         for k in range(factors.elimination_blocks[parent, 1] - start):
             boundary_acceleration += (
-                boundary_column(motion_columns[world, attach, k], boundary_vectors)
-                * result[world, start + k]
+                motion_columns[world, attach, k] * result[world, start + k]
             )
     boundary_vectors[world, block] = boundary_acceleration
     first = factors.elimination_blocks[block, 0]
@@ -535,7 +521,7 @@ def recover_block(
 @wp.func
 def _recover_accelerations(
     factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     world: int,
     boundary_vectors: wp.array2d[Any],
     result: wp.array2d[wp.float64],
@@ -566,7 +552,7 @@ def _recover_accelerations(
 @wp.func
 def solve_recursive_load(
     factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     world: int,
     boundary_vectors: wp.array2d[Any],
     result: wp.array2d[wp.float64],
@@ -602,9 +588,7 @@ def solve_recursive_load(
                 for a in range(width):
                     result[world, first + a] += wp.dot(
                         force,
-                        boundary_column(
-                            motion_columns[world, node, a], boundary_vectors
-                        ),
+                        motion_columns[world, node, a],
                     )
         for step in range(width):
             a = width - 1 - step
@@ -626,7 +610,7 @@ def solve_recursive_load(
 @wp.kernel(enable_backward=False, module="unique")
 def solve_recursive_load_kernel(
     factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     generalized_load: wp.array2d[Any],
     result: wp.array2d[wp.float64],
 ) -> None:
@@ -669,6 +653,7 @@ def accumulate_columns(
     Returns:
         None. Update the columns of the destination node in place.
     """
+    columns = block_columns(motion_workspace, factors.boundary_vectors)
     node = factors.column_prefixes[prefix_index, 0]
     prev = factors.column_prefixes[prefix_index, 1]
     shift = factors.column_prefixes[prefix_index, 2]
@@ -677,16 +662,14 @@ def accumulate_columns(
     # columns backwards in storage order to preserve overlapping inputs.
     for step in range(local_width):
         a = local_width - 1 - step
-        col = motion_workspace.motion_columns[world, node, a]
+        col = columns[world, node, a]
         if shift == 0 or int(motion_workspace.steps[prev, traversal.START]) == int(
             motion_workspace.steps[node, traversal.START]
         ):
-            col += motion_workspace.motion_columns[world, prev, shift + a]
-        motion_workspace.motion_columns[world, node, shift + a] = col
+            col += columns[world, prev, shift + a]
+        columns[world, node, shift + a] = col
     for k in range(shift):
-        motion_workspace.motion_columns[world, node, k] = (
-            motion_workspace.motion_columns[world, prev, k]
-        )
+        columns[world, node, k] = columns[world, prev, k]
 
 
 @wp.func
@@ -712,24 +695,26 @@ def eval_site_inertia_and_wrench(
         Spatial inertia and gravity wrench minus the bias wrench.
     """
     mass = dynamics_workspace.masses[world, site]
-    position, tensor, acc, moment = point_dynamics(
-        dynamics_workspace,
-        motion_workspace,
-        world,
-        motion_workspace.targets[site],
-        mass,
-        not dynamics_workspace.inertia_only,
-    )
-    force = wp.vec3d()
-    if not dynamics_workspace.inertia_only:
-        force = mass.mass * (gravity - acc)
     if wp.static(len(vectors.dtype) == 3):
+        position, bias = planar_point_dynamics(
+            motion_workspace,
+            world,
+            motion_workspace.targets[site],
+            mass,
+            not dynamics_workspace.inertia_only,
+        )
+        force = wp.vec2d()
+        if not dynamics_workspace.inertia_only:
+            force = wp.vec2d(
+                mass.mass * gravity[0] - bias[1], mass.mass * gravity[1] - bias[2]
+            )
+        torque = bias[0]
         x = position[0]
         y = position[1]
         m = mass.mass
         zero = wp.float64(0.0)
         inertia = wp.mat33d(
-            tensor[2, 2] + m * (x * x + y * y),
+            mass.inertia_com[2, 2] + m * (x * x + y * y),
             -m * y,
             m * x,
             -m * y,
@@ -740,9 +725,20 @@ def eval_site_inertia_and_wrench(
             m,
         )
         return inertia, wp.vec3d(
-            x * force[1] - y * force[0] - moment[2], force[0], force[1]
+            x * force[1] - y * force[0] - torque, force[0], force[1]
         )
     else:
+        position, tensor, acc, moment = point_dynamics(
+            dynamics_workspace,
+            motion_workspace,
+            world,
+            motion_workspace.targets[site],
+            mass,
+            not dynamics_workspace.inertia_only,
+        )
+        force = wp.vec3d()
+        if not dynamics_workspace.inertia_only:
+            force = mass.mass * (gravity - acc)
         return spatial_inertia(position, tensor, mass.mass), spatial_vector(
             wp.cross(position, force) - moment, force
         )
@@ -875,10 +871,9 @@ def eliminate_block(
             boundary_wrench += force
         for a in range(width):
             j = first + a
-            screw = boundary_column(
-                motion_workspace.motion_columns[world, node, a],
-                factors.boundary_vectors,
-            )
+            screw = block_columns(motion_workspace, factors.boundary_vectors)[
+                world, node, a
+            ]
             momentum = site_inertia * screw
             if parent >= 0:
                 factors.inertia_coupling_columns[world, j] += momentum
@@ -887,10 +882,9 @@ def eliminate_block(
             for k in range(a + 1):
                 factors.local_ldl_factors[world, j, k] += wp.dot(
                     momentum,
-                    boundary_column(
-                        motion_workspace.motion_columns[world, node, k],
-                        factors.boundary_vectors,
-                    ),
+                    block_columns(motion_workspace, factors.boundary_vectors)[
+                        world, node, k
+                    ],
                 )
     # Reverse scalar LDL^T within the block. Preserve factors for recovery.
     for step in range(width):
@@ -944,8 +938,8 @@ def _clear_column_padding(motion_workspace: MotionWorkspace, world: int) -> None
     """
     for node in range(1, motion_workspace.steps.shape[0]):
         start, stop = active_columns(motion_workspace, node)
-        for col_index in range(stop - start, motion_workspace.motion_columns.shape[2]):
-            motion_workspace.motion_columns[world, node, col_index] = Vec6d()
+        for col_index in range(stop - start, column_count(motion_workspace)):
+            store_column(motion_workspace, world, node, col_index, Vec6d())
 
 
 @wp.func
@@ -1019,7 +1013,7 @@ def solve_recursive_dynamics(
     if code == 0 and not dynamics_workspace.inertia_only:
         code = _recover_accelerations(
             factors,
-            motion_workspace.motion_columns,
+            block_columns(motion_workspace, factors.boundary_vectors),
             world,
             factors.boundary_vectors,
             result,

@@ -10,7 +10,7 @@ from ...coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     _solve_impedance_efforts,
 )
-from ...motion import MotionWorkspace
+from ...motion import MotionWorkspace, block_columns
 from ...recursive import (
     solve_recursive_dynamics,
 )
@@ -65,7 +65,7 @@ def forward_dynamics_with_impedance_cpu_kernel(
         world,
         impedance_workspace,
         factors,
-        motion_workspace.motion_columns,
+        block_columns(motion_workspace, factors.boundary_vectors),
         packed_params,
         configuration_offset,
         dynamics_workspace.dt,

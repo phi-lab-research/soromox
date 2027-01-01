@@ -688,7 +688,13 @@ def _allocate_workspace(
             else None
         )
         dynamics_workspace = None
+        compact = False
         if isinstance(description, offsets.DynamicsLayout):
+            compact = (
+                description.supports_planar_inertia
+                and not description.closure_nodes
+                and (not recursive or recursive_forward)
+            )
             if name == "forward_dynamics" and implicit_integrator is None:
                 description.validate_inertia_rank(num_dofs)
             motion_traversal = description.motion_traversal
@@ -776,7 +782,12 @@ def _allocate_workspace(
                 and use_cuda_projection(num_dofs, motion_traversal)
             ):
                 cuda_dense_stages = allocate_cuda_dense_stages(
-                    num_worlds, num_dofs, description.mass_traversal, device, name
+                    num_worlds,
+                    num_dofs,
+                    description.mass_traversal,
+                    device,
+                    name,
+                    compact=compact,
                 )
                 dynamics_workspace.inertia_only = name == "inertia_matrix"
                 dynamics_workspace.force_only = name in (
@@ -822,13 +833,14 @@ def _allocate_workspace(
                         else None,
                         num_worlds,
                         device,
+                        compact=compact,
                     )
                 factors = allocate_recursive_factors(
                     block_schedule,
                     num_worlds,
                     num_dofs,
                     device,
-                    is_planar=motion_traversal.is_planar,
+                    is_planar=compact,
                 )
             elif recursive:
                 terms_width = 4 * num_dofs
@@ -857,9 +869,7 @@ def _allocate_workspace(
             device,
             name != "forward_kinematics",
             recursive=recursive,
-            is_planar=isinstance(description, offsets.DynamicsLayout)
-            and description.supports_planar_inertia
-            and not description.closure_nodes,
+            is_planar=compact,
             restore_origin=recursive_forward and bool(description.closure_nodes),
         )
         if (
@@ -998,7 +1008,7 @@ def _allocate_workspace(
                 num_worlds,
                 factors.elimination_blocks.shape[0],
                 device,
-                is_planar=motion_traversal.is_planar,
+                is_planar=compact,
             )
             if impedance_decomposition is not None
             else None,
@@ -1123,9 +1133,7 @@ def allocate_motion_workspace(
         )
     else:
         motion_workspace.poses = wp.empty(shape, dtype=Motion, device=device)
-    # Recursive elimination consumes compact local blocks of spatial columns
-    # directly, including from native CUDA. Only dense columns span all DOFs.
-    if is_planar and not recursive:
+    if is_planar:
         motion_workspace.planar_columns = wp.empty(
             columns, dtype=wp.vec3d, device=device
         )

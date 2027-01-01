@@ -85,6 +85,24 @@ def _store_inertia_entry(
 
 
 @wp.func
+def _planar_inertia_contribution(
+    a: wp.vec3d, b: wp.vec3d, inertia: wp.float64, mass: wp.float64
+) -> wp.float64:
+    """Contract two planar point columns against the site inertia.
+
+    Args:
+        a: Row velocity.
+        b: Column velocity.
+        inertia: Moment about the z axis through the center.
+        mass: Site mass.
+
+    Returns:
+        Entry of the generalized inertia.
+    """
+    return mass * (a[1] * b[1] + a[2] * b[2]) + a[0] * inertia * b[0]
+
+
+@wp.func
 def _site_inertia_contribution(
     first: Vec6d, second: Vec6d, moment: wp.vec3d, mass: wp.float64
 ) -> wp.float64:
@@ -170,6 +188,17 @@ def assemble_tile_or_force(
         next_column = wp.min(column + 1, num_dofs - 1)
         for site in range(sites.loads.shape[0]):
             mass = sites.loads[site, world, sites.loads.shape[2] - 1]
+            if sites.planar_columns.shape[0] > 0:
+                a = sites.planar_columns[site, world, row]
+                b = sites.planar_columns[site, world, next_row]
+                c = sites.planar_columns[site, world, column]
+                d = sites.planar_columns[site, world, next_column]
+                izz = sites.planar_inertia[site, world]
+                inertia_00 += _planar_inertia_contribution(a, c, izz, mass)
+                inertia_01 += _planar_inertia_contribution(a, d, izz, mass)
+                inertia_10 += _planar_inertia_contribution(b, c, izz, mass)
+                inertia_11 += _planar_inertia_contribution(b, d, izz, mass)
+                continue
             first = sites.columns[site, world, row]
             second = sites.columns[site, world, next_row]
             left = sites.columns[site, world, column]

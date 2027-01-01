@@ -171,7 +171,7 @@ def _solve_impedance_efforts(
     world: int,
     impedance_workspace: CoordinateImpedanceWorkspace,
     recursive_factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     dt: wp.float64,
@@ -291,7 +291,7 @@ def apply_impedance_acceleration_correction(
 @wp.kernel
 def solve_impedance_load_kernel(
     recursive_factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     factors: CoordinateImpedanceFactors,
     generalized_load: wp.array2d[Any],
     result: wp.array2d[wp.float64],

@@ -230,22 +230,29 @@ def test_rod_products_and_failures(device: str, solver: str) -> None:
 
 
 @pytest.mark.parametrize("rolling", [False, True])
-def test_planar_forward_dynamics(device: str, rolling: bool) -> None:
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_planar_forward_dynamics(device: str, rolling: bool, solver: str) -> None:
     """Check projected and transported rod accelerations and invalid strain.
 
     Args:
         device: Warp device alias.
+        solver: Select the dense or recursive factorization.
         rolling: Mount on a rotating base when true.
     """
     model = bending_rod(rolling=rolling, order=1)
     link = model.spec.root
-    run = model.prepare(backend="warp", device=device, dtype="float64")
+    run = model.prepare(
+        backend="warp", device=device, dtype="float64", forward_dynamics_solver=solver
+    )
     params = run.parameters()
     work = api.allocate_workspace(run, "forward_dynamics")
     motion = work.groups[model].motion_workspace
     assert (motion.planar_poses is not None) == (not rolling)
     assert (motion.planar_columns is not None) == (not rolling)
-    assert (work.groups[model].cuda_dense_stages is not None) == run.device.is_cuda
+    assert (motion.motion_columns is None) == (not rolling)
+    assert (work.groups[model].cuda_dense_stages is not None) == (
+        run.device.is_cuda and solver == "dense"
+    )
     q = wp.full(
         (1, model.num_generalized_coordinates), 0.2, dtype=wp.float64, device=device
     )

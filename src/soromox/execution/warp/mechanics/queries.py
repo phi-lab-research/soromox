@@ -39,6 +39,7 @@ from .kernels.cuda.coordinate_impedance import (
     solve_impedance_efforts_cuda_kernel,
 )
 from .kernels.operands import validate_float32_output_kernel
+from .motion import motion_columns as allocated_columns
 from .strain import evaluate_strain_kernel
 from .workspace import (
     Workspace,
@@ -424,7 +425,7 @@ def _launch_packed(
                 dim=impedance.direction_status_codes.shape,
                 inputs=[
                     group.factors,
-                    group.motion_workspace.motion_columns,
+                    allocated_columns(group.motion_workspace),
                     group.status_codes,
                     impedance,
                 ],
@@ -439,7 +440,7 @@ def _launch_packed(
             [
                 group.impedance_workspace,
                 group.factors,
-                group.motion_workspace.motion_columns,
+                allocated_columns(group.motion_workspace),
                 group.packed_params,
                 configuration_offset,
                 group.dynamics_workspace.dt,

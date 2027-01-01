@@ -5,7 +5,6 @@ from typing import Any
 
 import warp as wp
 
-from ....math.spatial import Vec6d
 from ...coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     _solve_impedance_efforts,
@@ -39,7 +38,7 @@ def _direction_vectors(
 @wp.kernel
 def solve_impedance_directions_cuda_kernel(
     recursive_factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     dynamics_status_codes: wp.array[int],
     impedance_workspace: CoordinateImpedanceWorkspace,
 ) -> None:
@@ -78,7 +77,7 @@ def solve_impedance_efforts_cuda_kernel(
     first_world: int,
     impedance_workspace: CoordinateImpedanceWorkspace,
     recursive_factors: Any,
-    motion_columns: wp.array3d[Vec6d],
+    motion_columns: wp.array3d[Any],
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     dt: wp.float64,

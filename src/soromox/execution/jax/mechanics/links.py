@@ -23,6 +23,7 @@ def eval_link_motion(
     local_columns: np.ndarray | None = None,
     compute_bias: bool = False,
     compute_mixed_bias: bool = False,
+    planar: bool = False,
     metric_intervals: tuple[np.ndarray, Array] | None = None,
 ) -> tuple[tuple[Array, ...], tuple[Array, ...], tuple[Array, ...], Array]:
     """Clip the last interval to each requested reference coordinate.
@@ -38,6 +39,7 @@ def eval_link_motion(
             Omit for arbitrary directions. The physical velocity is separate.
         compute_bias: Compute the convective acceleration for the final velocity column.
         compute_mixed_bias: Return mixed acceleration columns for the Coriolis matrix.
+        planar: Restrict validated xy strain to angular z and linear xy.
         metric_intervals: Sample rows and their lower bounds after length normalization.
 
     Returns:
@@ -65,6 +67,7 @@ def eval_link_motion(
     if len(planar_indices):
         valid &= jnp.all(reference[planar_indices][:, jnp.array([0, 1, 5])] == 0.0)
 
+    components = slice(2, 5) if planar else slice(None)
     increments = []
     columns = []
     biases = []
@@ -99,17 +102,19 @@ def eval_link_motion(
 
         if not group.variable:
             delta = strain(start, q=q, slot=traversal.END)
-            increments.append((initial + delta) * distance[:, None])
+            increments.append((initial + delta)[:, components] * distance[:, None])
             if directions is not None:
                 columns.append(
                     _strain_rates(
                         strain, directions, compute_bias, start, traversal.END
-                    )
+                    )[:, components]
                     * distance[:, None, None]
                 )
                 biases.append(
                     jnp.zeros_like(
-                        columns[-1][..., :-1] if compute_mixed_bias else initial
+                        columns[-1][..., :-1]
+                        if compute_mixed_bias
+                        else initial[:, components]
                     )
                 )
             continue
@@ -117,16 +122,19 @@ def eval_link_motion(
         second = start + width * (0.5 + 3**0.5 / 6)
         left = initial + strain(first, q=q, slot=traversal.LEFT)
         right = initial + strain(second, q=q, slot=traversal.RIGHT)
+        left, right = left[:, components], right[:, components]
         increments.append(increment(distance, left, right))
         if directions is not None:
             rates, bias = increment_rates(
                 distance,
                 left,
                 right,
-                _strain_rates(strain, directions, compute_bias, first, traversal.LEFT),
+                _strain_rates(strain, directions, compute_bias, first, traversal.LEFT)[
+                    :, components
+                ],
                 _strain_rates(
                     strain, directions, compute_bias, second, traversal.RIGHT
-                ),
+                )[:, components],
                 compute_bias=compute_bias,
                 compute_mixed_bias=compute_mixed_bias,
             )
