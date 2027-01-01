@@ -273,25 +273,36 @@ def eval_mass_site(
     fraction = dynamics_workspace.mass_sites[site, layout.FRACTION]
     h = dynamics_workspace.dt
     delta_xi = Vec6d()
-    for j in range(first, stop):
-        coordinate = packed_params[world, configuration_offset + j]
-        if h > wp.float64(0.0):
-            coordinate += h * packed_params[world, configuration_offset + num_dofs + j]
-        delta_xi += (
-            strain_basis_column(
-                motion_workspace.steps,
-                motion_workspace.strain_basis,
-                world,
-                packed_params[
-                    world, int(motion_workspace.steps[node, traversal.FIELD])
-                ],
-                node,
-                j,
-                fraction,
-                traversal.END,
+    values = motion_workspace.strain_basis.contractions
+    if values.shape[0] > 0 and motion_workspace.steps[
+        node, traversal.SAMPLE_START
+    ] >= wp.float64(0.0):
+        for component in range(6):
+            slot = motion_workspace.strain_basis.component_slots[node, component]
+            if slot >= 0:
+                delta_xi[component] = values[slot, 4, world]
+    else:
+        for j in range(first, stop):
+            coordinate = packed_params[world, configuration_offset + j]
+            if h > wp.float64(0.0):
+                coordinate += (
+                    h * packed_params[world, configuration_offset + num_dofs + j]
+                )
+            delta_xi += (
+                strain_basis_column(
+                    motion_workspace.steps,
+                    motion_workspace.strain_basis,
+                    world,
+                    packed_params[
+                        world, int(motion_workspace.steps[node, traversal.FIELD])
+                    ],
+                    node,
+                    j,
+                    fraction,
+                    traversal.END,
+                )
+                * coordinate
             )
-            * coordinate
-        )
     projected = dynamics_workspace.site_stiffness_ranges.shape[0] > 0
     if cached:
         dynamics_workspace.section_ready[site, world] = 1

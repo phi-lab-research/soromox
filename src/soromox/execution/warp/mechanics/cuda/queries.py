@@ -383,12 +383,47 @@ def try_launch_batched_forward_dynamics(
     ):
         return False
 
+    launch_packed_dynamics(
+        buffers_by_model, params, state, loads, outputs, codes, launches
+    )
+    return True
+
+
+def launch_packed_dynamics(
+    buffers_by_model: dict,
+    params: Parameters,
+    state: State,
+    loads: dict | None,
+    outputs: dict,
+    codes: wp.array,
+    launches: tuple,
+) -> None:
+    """Bind a single gather and export around the complete mixed assembly.
+
+    Args:
+        buffers_by_model: All participating layouts.
+        params: Editable physical fields.
+        state: Public state or integrator working state.
+        loads: Forces for a step, absent for the four terms.
+        outputs: Validated caller destinations.
+        codes: Global diagnostics.
+        launches: Shared motion, assembly and optional solve.
+
+    Returns:
+        None. Retain the views for command replay.
+    """
     device = state.runtime.device
     descriptor = (
         transfers.DynamicsTransferBuffers32
         if state.runtime.dtype == "float32"
         else transfers.DynamicsTransferBuffers64
     )
+    if loads is None:
+        descriptor = (
+            transfers.TermsTransferBuffers32
+            if state.runtime.dtype == "float32"
+            else transfers.TermsTransferBuffers64
+        )
     descriptors = []
     sizes = []
     counts = []
@@ -397,25 +432,46 @@ def try_launch_batched_forward_dynamics(
         transfer.fields = submit.fields(buffers.bind_params, params)
         transfer.q = state[model].q
         transfer.v = state[model].v
-        transfer.load = loads[model]
+        transfer.load = loads[model] if loads is not None else transfer.v
         transfer.config_start = buffers.config_start
         transfer.operands = buffers.packed_params
-        transfer.result = buffers.result
-        if outputs[model] is not buffers.result:
-            transfer.acceleration = outputs[model]
+        if loads is None:
+            dest = outputs[model]
+            transfer.result = buffers.dynamics_workspace.terms
+            transfer.inertia_matrix = dest.inertia_matrix.reshape(
+                (len(transfer.q), transfer.v.shape[1] ** 2)
+            )
+            transfer.coriolis_force = dest.coriolis_force
+            transfer.gravity_force = dest.gravity_force
+            transfer.passive_force = dest.passive_force
+        else:
+            transfer.result = buffers.result
+            if outputs[model] is not buffers.result:
+                transfer.acceleration = outputs[model]
         transfer.world_ids = buffers.world_ids
         transfer.status = buffers.status_codes
         descriptors.append(transfer)
         sizes.append((transfer.fields.size + 3) * transfer.world_ids.size)
-        counts.append(transfer.world_ids.size)
+        counts.append(
+            transfer.world_ids.size if loads is not None else transfer.result.size
+        )
 
     table = bind_layout_descriptors(descriptor, descriptors, device)
     launch_layout_batch(
-        transfers.gather_dynamics_inputs_cuda_kernel, table, sizes, device
+        transfers.gather_dynamics_inputs_cuda_kernel,
+        table,
+        sizes,
+        device,
+        loads is not None,
     )
     for kernel, size, inputs in launches:
         submit.launch(kernel, dim=size, inputs=inputs, device=device, block_dim=32)
     launch_layout_batch(
-        transfers.scatter_accelerations_cuda_kernel, table, counts, device, codes
+        transfers.scatter_accelerations_cuda_kernel
+        if loads is not None
+        else transfers.export_dynamics_terms_cuda_kernel,
+        table,
+        counts,
+        device,
+        codes,
     )
-    return True

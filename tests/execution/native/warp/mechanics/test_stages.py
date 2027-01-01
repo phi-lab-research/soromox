@@ -339,18 +339,20 @@ def test_rigid_aggregate_replay(device: str, solver: str) -> None:
             assert not np.allclose(out.numpy()[1], initial[1])
 
 
-def test_mixed_assembly_replay(device: str) -> None:
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_mixed_assembly_replay(device: str, dtype: str) -> None:
     """Capture unequal layouts and check the four exported term buffers.
 
     Args:
         device: Warp device alias.
+        dtype: Native parameter and destination precision.
     """
     if device == "cpu":
         pytest.skip("Mixed CUDA assembly requires CUDA")
     planar = bending_rod(rolling=False)
     spatial = serial_model()
     run = ModelRuntime.from_models(
-        [planar, spatial, planar], backend="warp", device=device, dtype="float64"
+        [planar, spatial, planar], backend="warp", device=device, dtype=dtype
     )
     params = run.parameters()
     state = run.state(params)
@@ -367,10 +369,18 @@ def test_mixed_assembly_replay(device: str) -> None:
         )
 
     evaluate()
+    with patch.object(wp, "launch", wraps=wp.launch) as launches:
+        operation = run.query("dynamics_terms").bind(
+            params, state, out=out, status=status, workspace=work
+        )
+    names = [call.args[0].key for call in launches.call_args_list if call.args]
+    assert names.count("gather_dynamics_inputs_cuda_kernel") == 1
+    assert names.count("export_dynamics_terms_cuda_kernel") == 1
+    operation.launch()
     with wp.ScopedCapture(device=device) as capture:
         evaluate()
     for value in (0.2, np.nan, 0.3):
-        state[planar].q.assign(np.array([[0.1], [value]]))
+        state[planar].q.assign(np.array([[0.1], [value]], dtype=dtype))
         wp.capture_launch(capture.graph)
         np.testing.assert_array_equal(
             status.code.numpy(),
@@ -559,3 +569,60 @@ def test_motion_column_edges(device: str, order: int, solver: str, cells: int) -
         assert group.cuda_dense_stages.num_inertia_tiles == axis * (axis + 1) // 2
     actual = run.forward_dynamics(params, state, workspace=work)
     np.testing.assert_allclose(actual.numpy(), expected.numpy(), rtol=1e-8, atol=1e-8)
+
+
+def test_packed_tree_projection(device: str) -> None:
+    """Check sparse packed columns against individual tree and chain queries.
+
+    Args:
+        device: Device on which to compare mixed and standalone assembly.
+    """
+    if device == "cpu":
+        pytest.skip("Packed projection requires CUDA")
+    tree, chain = mixed_rod_tree(), serial_model()
+    runtime = ModelRuntime.from_models(
+        [tree, chain, tree], backend="warp", device=device, dtype="float64"
+    )
+    params = runtime.parameters()
+    state = runtime.state(params)
+    state[tree].q.fill_(0.12)
+    state[tree].v.fill_(0.15)
+    terms = api.allocate_output(runtime, "dynamics_terms")
+    operation = runtime.query("dynamics_terms").bind(
+        params, state, out=terms, status=runtime.status()
+    )
+    operation.warmup()
+    single = tree.prepare(backend="warp", device=device, dtype="float64", num_worlds=2)
+    physical = single.parameters()
+    expected = single.dynamics_terms(
+        physical, single.state(physical, q=state[tree].q, v=state[tree].v)
+    )
+    for field in ("inertia_matrix", "coriolis_force", "gravity_force", "passive_force"):
+        np.testing.assert_allclose(
+            getattr(terms[tree], field).numpy(),
+            getattr(expected, field).numpy(),
+            atol=1e-12,
+        )
+
+
+def test_packed_bending_components(device: str) -> None:
+    """Allocate a single contraction per sampled node on a bending rod.
+
+    Args:
+        device: Warp device for the mixed layout.
+    """
+    if device == "cpu":
+        pytest.skip("CUDA contraction storage")
+    rod = bending_rod(rolling=False, order=3)
+    other = serial_model()
+    run = ModelRuntime.from_models([rod, other, rod], backend="warp", device=device)
+    work = api.allocate_workspace(run, "dynamics_terms")
+    row = next(
+        group for group in work._cuda_batch.owners if group.operands.shape[0] == 2
+    )
+    slots = row.component_slots.numpy()
+    active = slots[slots >= 0]
+    assert len(active) > 0
+    np.testing.assert_array_equal(active, np.arange(len(active)))
+    assert np.all(np.count_nonzero(slots >= 0, axis=1) <= 1)
+    assert row.contractions.shape == (len(active), 5, 2)

@@ -1037,6 +1037,7 @@ def _allocate_workspace(
                     and groups[m].cuda_dense_stages is not None
                 ],
                 name == "forward_dynamics",
+                runtime.dtype if name == "dynamics_terms" else None,
             )
         )
         if device.is_cuda

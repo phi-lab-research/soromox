@@ -29,6 +29,7 @@ from .cuda.queries import (
     launch_cuda_dense_motion,
     launch_cuda_tree_dynamics,
     launch_cuda_tree_motion,
+    launch_packed_dynamics,
     try_launch_batched_forward_dynamics,
 )
 from .dynamics_terms import evaluate_dynamics_term_kernel
@@ -875,6 +876,32 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
             return
         batch = workspace._cuda_batch
         if batch is not None:
+            # Device descriptors reference allocations owned by the host batch.
+            submit.retain(batch)
+            if runtime.device.is_capturing:
+                retain_for_capture(runtime.device, batch)
+        if batch is not None:
+            if (
+                name == "dynamics_terms"
+                and submit.is_preparing()
+                and not runtime.device.is_capturing
+                and runtime.device.runtime.tape is None
+                and all(
+                    group.cuda_dense_stages is not None
+                    for group in workspace.groups.values()
+                )
+            ):
+                launch_packed_dynamics(
+                    workspace.groups,
+                    params,
+                    state,
+                    None,
+                    outputs,
+                    workspace.status_codes,
+                    batch.launches,
+                )
+                status.record(workspace.status_codes, operation_id)
+                return
             if (
                 name == "forward_dynamics"
                 and observe_solve.get() is None

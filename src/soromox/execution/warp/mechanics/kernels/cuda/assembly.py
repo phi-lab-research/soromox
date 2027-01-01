@@ -12,6 +12,28 @@ from .projection import CudaSiteContributions
 wp.set_module_options({"enable_backward": False})
 
 
+_INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
+
+
+@wp.func
+def validate_term(sites: CudaSiteContributions, world: int, value: wp.float64) -> None:
+    """Record failures at the producing thread before packed export.
+
+    Args:
+        sites: Optional local diagnostics and destination precision.
+        world: World in this model.
+        value: Completed inertia or force entry.
+
+    Returns:
+        None. Only failing writers update status.
+    """
+    if sites.validation_codes.shape[0] > 0 and (
+        not wp.isfinite(value)
+        or (sites.single_precision and not wp.isfinite(wp.float32(value)))
+    ):
+        wp.atomic_max(sites.validation_codes, world, _INVALID_INPUT)
+
+
 @wp.func
 def _initial_inertia_entry(
     dynamics_workspace: DynamicsWorkspace,
@@ -59,6 +81,7 @@ def _store_inertia_entry(
     row: int,
     column: int,
     value: wp.float64,
+    sites: CudaSiteContributions,
 ) -> None:
     """Store one inertia matrix entry and its symmetric counterpart.
 
@@ -69,12 +92,14 @@ def _store_inertia_entry(
         row: Row in the generalized inertia matrix.
         column: Column in the generalized inertia matrix.
         value: Final generalized inertia entry.
+        sites: Optional packed result diagnostics.
 
     Returns:
         None. Mask the upper triangle and the last partial tile.
     """
     if row >= num_dofs or column > row:
         return
+    validate_term(sites, world, value)
     index = row * num_dofs + column
     if (
         dynamics_workspace.inertia_only
@@ -161,6 +186,7 @@ def assemble_tile_or_force(
                 value = terms[world, offset]
         for site in range(sites.loads.shape[0]):
             value += sites.loads[site, world, load]
+        validate_term(sites, world, value)
         terms[world, offset] = value
         return
     # Pair the shortest and longest rows, then the second shortest and
@@ -219,15 +245,17 @@ def assemble_tile_or_force(
             inertia_01 += _site_inertia_contribution(first, right, right_moment, mass)
             inertia_10 += _site_inertia_contribution(second, left, left_moment, mass)
             inertia_11 += _site_inertia_contribution(second, right, right_moment, mass)
-    _store_inertia_entry(dynamics_workspace, world, num_dofs, row, column, inertia_00)
     _store_inertia_entry(
-        dynamics_workspace, world, num_dofs, row, column + 1, inertia_01
+        dynamics_workspace, world, num_dofs, row, column, inertia_00, sites
     )
     _store_inertia_entry(
-        dynamics_workspace, world, num_dofs, row + 1, column, inertia_10
+        dynamics_workspace, world, num_dofs, row, column + 1, inertia_01, sites
     )
     _store_inertia_entry(
-        dynamics_workspace, world, num_dofs, row + 1, column + 1, inertia_11
+        dynamics_workspace, world, num_dofs, row + 1, column, inertia_10, sites
+    )
+    _store_inertia_entry(
+        dynamics_workspace, world, num_dofs, row + 1, column + 1, inertia_11, sites
     )
 
 
@@ -252,9 +280,6 @@ def assemble_terms_cuda_kernel(
     """
     index, world = wp.tid()
     assemble_tile_or_force(index, world, num_dofs, sites, dynamics_workspace)
-
-
-_INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 
 
 @wp.func_native("""
