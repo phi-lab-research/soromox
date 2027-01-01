@@ -25,7 +25,7 @@ def select_device(device: str | Mesh | None, dtype: str) -> jax.Device | NamedSh
             item.process_index != jax.process_index() for item in device.devices.flat
         ):
             raise ValueError("Expected distinct local JAX devices")
-        # Keep automatic sharding outside the explicitly partitioned scan.
+        # Keep automatic sharding outside explicitly partitioned world operations.
         mesh = Mesh(
             device.devices, device.axis_names, axis_types=(jax.sharding.AxisType.Auto,)
         )

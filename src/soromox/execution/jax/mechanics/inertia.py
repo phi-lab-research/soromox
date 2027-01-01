@@ -60,23 +60,46 @@ def project_planar_wrench(
     return angular_z.T @ moment_z + jnp.einsum("sin,si->n", linear_xy, force_xy)
 
 
-def project_spatial_inertia(
+def project_spatial_inertia_components(
     angular: Array, linear: Array, inertia: Array, mass: Array
 ) -> Array:
+    """Project angular and translational inertia with separate reductions.
+
+    Args:
+        angular: Angular maps with shape (sites, 3, columns).
+        linear: Center velocity maps with the same shape.
+        inertia: Center inertia tensor per site in world axes.
+        mass: Mass of each site.
+
+    Returns:
+        Kinetic form without concatenating the two motion maps.
+    """
+    return jnp.einsum("sin,sij,sjm->nm", angular, inertia, angular) + jnp.einsum(
+        "s,sin,sim->nm", mass, linear, linear
+    )
+
+
+def project_spatial_inertia(columns: Array, inertia: Array, mass: Array) -> Array:
     """Accumulate spatial inertia without materializing a matrix per site.
 
     Args:
-        angular: Angular velocity maps with shape (sites, 3, columns).
-        linear: Center velocity maps with shape (sites, 3, columns).
+        columns: Angular and center velocity maps with shape (sites, 6, columns).
         inertia: Center inertia tensors in world axes, one per site.
         mass: Mass at each center.
 
     Returns:
         Kinetic form in the supplied motion columns.
     """
-    return jnp.einsum("sin,sij,sjm->nm", angular, inertia, angular) + jnp.einsum(
-        "s,sin,sim->nm", mass, linear, linear
+    angular, linear = columns[:, :3], columns[:, 3:]
+    # Keep separate reductions in single precision. Combining them changes
+    # the rounding of weak bending modes before the inertia solve.
+    if angular.dtype != jnp.float64:
+        return project_spatial_inertia_components(angular, linear, inertia, mass)
+    # Sum angular and linear momentum in one contraction over all sites.
+    momentum = jnp.concatenate(
+        (inertia @ angular, mass[:, None, None] * linear), axis=1
     )
+    return jnp.einsum("sin,sim->nm", columns, momentum)
 
 
 def project_spatial_wrench(

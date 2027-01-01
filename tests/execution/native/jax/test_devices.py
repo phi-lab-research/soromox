@@ -8,6 +8,7 @@ import pytest
 
 import soromox as smx
 from soromox import model as sm
+from soromox.execution import State
 from soromox.execution.jax.devices import configure_workers, select_device
 from tests.cases.mechanisms import uniform_rod
 from tests.execution.integration_cases import rotor
@@ -199,3 +200,63 @@ def test_mesh_closure(world_mesh: jax.sharding.Mesh) -> None:
     expected = evaluate("cpu")
     np.testing.assert_allclose(expected[:, 4], [-0.04, -0.1, -0.18], atol=2e-6)
     np.testing.assert_allclose(evaluate(world_mesh), expected, atol=2e-6)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+@pytest.mark.parametrize("worlds", [4, 5])
+def test_compiled_mesh_dynamics(
+    solver: str, worlds: int, world_mesh: jax.sharding.Mesh
+) -> None:
+    """Compare standalone accelerations and gradients for distinct world rows.
+
+    Args:
+        solver: Method for the generalized acceleration solve.
+        worlds: Even or uneven batch size.
+        world_mesh: Two logical CPU devices.
+    """
+    link = uniform_rod("rod", 0.2)
+    model = sm.ModelSpec(link).build(
+        spatial_discretization=sm.GVS.legendre(order=1, strain_components=("kappa_z",))
+    )
+
+    def evaluate(device: str | jax.sharding.Mesh) -> tuple[jax.Array, ...]:
+        """Differentiate the acceleration sum with respect to each configuration.
+
+        Args:
+            device: Single CPU or explicit mesh.
+
+        Returns:
+            Compiled acceleration and gradient, then eager JVP and gradient.
+        """
+        run = model.prepare(
+            backend="jax",
+            device=device,
+            num_worlds=worlds,
+            dtype="float32",
+            forward_dynamics_solver=solver,
+        )
+        params = run.parameters()
+        positions = np.arange(2 * worlds, dtype=np.float32).reshape(worlds, 2) * 1e-3
+        state = run.state(params, q=run.import_arrays(positions))
+
+        def acceleration(initial: State) -> jax.Array:
+            """Compute accelerations for the batch.
+
+            Args:
+                initial: Per-world configuration with shared parameters.
+
+            Returns:
+                Generalized accelerations.
+            """
+            return run.forward_dynamics(params, initial, errors="return")[0]
+
+        result = jax.jit(acceleration)(state)
+        if isinstance(device, jax.sharding.Mesh) and worlds % device.size == 0:
+            assert result.sharding.spec == jax.sharding.PartitionSpec("world")
+        gradient = jax.jit(jax.grad(lambda x: acceleration(x).sum()))(state)
+        _, tangent = jax.jvp(acceleration, (state,), (state,))
+        eager = jax.grad(lambda x: acceleration(x).sum())(state)
+        return result, gradient.q, tangent, eager.q
+
+    for actual, expected in zip(evaluate(world_mesh), evaluate("cpu"), strict=True):
+        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)

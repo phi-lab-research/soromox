@@ -25,6 +25,7 @@ from .inertia import (
     project_planar_inertia,
     project_planar_wrench,
     project_spatial_inertia,
+    project_spatial_inertia_components,
     project_spatial_wrench,
 )
 from .mechanical_properties import mechanical_properties
@@ -183,13 +184,37 @@ def eval_recursive_dynamics(
         elif uniform_site_counts and q.dtype == jnp.float64:
             # Retain the original ordered reductions in single precision.
             sites_per_block = int(site_counts[0])
+            tensors = tensor[sites].reshape(count, sites_per_block, 3, 3)
+            masses = mass[sites].reshape(count, sites_per_block)
             shape = (count, sites_per_block, 3, angular.shape[-1])
-            blocks = jax.vmap(project_spatial_inertia)(
-                angular.reshape(shape),
-                linear.reshape(shape),
-                tensor[sites].reshape(count, sites_per_block, 3, 3),
-                mass[sites].reshape(count, sites_per_block),
-            )
+
+            def combined(angular_map: Array, linear_map: Array) -> Array:
+                """Project angular and translational motion in one reduction.
+
+                Args:
+                    angular_map: Grouped angular velocity columns.
+                    linear_map: Grouped center velocity columns.
+
+                Returns:
+                    Local kinetic matrices in block order.
+                """
+                maps = jnp.concatenate((angular_map, linear_map), axis=2)
+                return jax.vmap(project_spatial_inertia)(maps, tensors, masses)
+
+            angular_map, linear_map = angular.reshape(shape), linear.reshape(shape)
+            if boundary_width:
+                blocks = combined(angular_map, linear_map)
+            else:
+                # On GPU, keeping root maps separate avoids a large temporary
+                # for the combined contraction. CPU benefits from one reduction.
+                blocks = jax.lax.platform_dependent(
+                    angular_map,
+                    linear_map,
+                    cpu=combined,
+                    default=lambda a, b: jax.vmap(project_spatial_inertia_components)(
+                        a, b, tensors, masses
+                    ),
+                )
         else:
             kinetic = small_matrix_product(
                 small_matrix_product(angular.mT, tensor[sites]), angular

@@ -4,7 +4,7 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
-from jax.sharding import NamedSharding, PartitionSpec
+from jax.sharding import NamedSharding
 
 from ...arrays import Control, Parameters, State
 from ...constraints import InitialConstraintResponse, is_unilateral
@@ -12,6 +12,7 @@ from ...integration import Continuation, Rollout
 from ...integration.fixed import FixedStepIntegrator
 from ...queries import UnsupportedQueryError
 from ...status import OPERATION_IDS, Status
+from ..operands import partition_worlds
 from ..status import make_status, merge_status
 
 
@@ -72,25 +73,8 @@ def rollout(
             x.runtime is not runtime for x in (params, state, control) if x is not None
         ):
             raise ValueError("Rollout inputs must belong to the mesh runtime")
-        # Keep the global layout, including mounts and closure endpoints.
-        # XLA partitions the scan and handles uneven rows internally.
-        rows = NamedSharding(runtime.device.mesh, PartitionSpec("world"))
-
-        def partition(value: jax.Array) -> jax.Array:
-            """Partition independent world rows and replicate singleton inputs.
-
-            Args:
-                value: One numeric field with a leading world axis.
-
-            Returns:
-                The same global array with its placement specified for the scan.
-            """
-            return jax.lax.with_sharding_constraint(
-                value, rows if value.shape[0] > 1 else runtime.device
-            )
-
-        params, state, control, valid = jax.tree.map(
-            partition, (params, state, control, valid)
+        params, state, control, valid = partition_worlds(
+            runtime.device, (params, state, control, valid)
         )
 
     status = make_status(
