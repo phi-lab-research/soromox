@@ -133,10 +133,12 @@ def bind_strain_evaluation(buffers: _MechanicsBuffers) -> CudaMechanicsBatch | N
     basis.component_slots = group.component_slots
     basis.contractions = group.contractions
     device = buffers.packed_params.device
-    table = wp.array([group], dtype=batches.MotionGroup, device=device)
+    device_motion_groups = wp.array([group], dtype=batches.MotionGroup, device=device)
     count = group.strain_column_ranges.size * group.operands.shape[0]
     launches = _stage_launches(
-        table, (batches.contract_strain_components_cuda_kernel,), [(count,)]
+        device_motion_groups,
+        (batches.contract_strain_components_cuda_kernel,),
+        [(count,)],
     )
     return CudaMechanicsBatch(launches, 0, (group,))
 
@@ -163,13 +165,13 @@ def _stage_launches(
 
 
 def _motion_launches(
-    motion_groups: list[batches.MotionGroup], table: wp.array
+    motion_groups: list[batches.MotionGroup], device_motion_groups: wp.array
 ) -> tuple[tuple[wp.Kernel, int, list], ...]:
     """Pack local motion across all layouts, including different boundary dimensions.
 
     Args:
         motion_groups: Local motion descriptors in execution order.
-        table: Device copy shared with the column propagation pass.
+        device_motion_groups: Device copy in the same order, shared with column propagation.
 
     Returns:
         Contractions, increments and active strain columns with empty stages omitted.
@@ -192,7 +194,7 @@ def _motion_launches(
         batches.evaluate_increments_groups_cuda_kernel,
         batches.evaluate_groups_columns_cuda_kernel,
     )
-    return _stage_launches(table, kernels, sizes)
+    return _stage_launches(device_motion_groups, kernels, sizes)
 
 
 def _bind_strain_components(
@@ -319,10 +321,12 @@ def bind_cuda_assembly(
         batches.assemble_groups_cuda_kernel,
         batches.solve_dense_groups_cuda_kernel,
     )
-    motion_table = wp.array(motion_groups, dtype=batches.MotionGroup, device=device)
+    device_motion_groups = wp.array(
+        motion_groups, dtype=batches.MotionGroup, device=device
+    )
     launches = _stage_launches(table, kernels, sizes)
     return CudaMechanicsBatch(
-        _motion_launches(motion_groups, motion_table) + launches,
+        _motion_launches(motion_groups, device_motion_groups) + launches,
         sum(g.cuda_dense_stages.term_count * len(g.layout.world_ids) for g in groups),
         (*descriptors, *motion_groups),
     )
@@ -577,14 +581,16 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 ],
             )
         )
-    motion_table = wp.array(motion_groups, dtype=batches.MotionGroup, device=device)
+    device_motion_groups = wp.array(
+        motion_groups, dtype=batches.MotionGroup, device=device
+    )
     projection_launches = []
     for kernel, mixed in _TREE_PROJECTION_STAGES:
         if kernel is tree_batches.compose_trees_cuda_kernel:
             # Only layouts initialized with complete poses propagate columns here.
             projection_launches.extend(
                 _stage_launches(
-                    motion_table,
+                    device_motion_groups,
                     (batches.compose_group_columns_cuda_kernel,),
                     column_counts,
                 )
@@ -630,7 +636,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             _stage_launches(table, (tree_batches.finish_trees_cuda_kernel,), counts)
         )
     return CudaMechanicsBatch(
-        _motion_launches(motion_groups, motion_table) + tuple(launches),
+        _motion_launches(motion_groups, device_motion_groups) + tuple(launches),
         0,
         (*owners, *motion_groups),
     )

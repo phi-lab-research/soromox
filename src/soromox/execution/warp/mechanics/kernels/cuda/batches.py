@@ -432,19 +432,19 @@ def evaluate_groups_columns_cuda_kernel(
 
 @wp.kernel
 def compose_group_columns_cuda_kernel(
-    groups: wp.array[MotionGroup], ends: wp.array[int]
+    motion_groups: wp.array[MotionGroup], work_ends: wp.array[int]
 ) -> None:
     """Transport independent planar and spatial columns across layouts.
 
     Args:
-        groups: Block poses and velocity columns in layout order.
-        ends: Inclusive last column and world pair for each layout.
+        motion_groups: Block poses and velocity columns in layout order.
+        work_ends: Inclusive last column and world pair for each layout.
 
     Returns:
         None. Write composed columns before projecting mass sites.
     """
-    index, local = locate_work(ends, wp.tid())
-    group = groups[index]
+    index, local = locate_work(work_ends, wp.tid())
+    group = motion_groups[index]
     count = group.operands.shape[0]
     compose_block_column(
         group.motion, local % count, local // count, group.has_fixed_transforms
