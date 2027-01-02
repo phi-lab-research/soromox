@@ -486,23 +486,36 @@ def test_scalar_root_recovery() -> None:
         block_elimination.make_block_elimination_cuda(block_elimination.FUSED)
 
 
-@pytest.mark.parametrize("order", [0, 1, 3, 6])
-def test_packed_branch_recovery(device: str, order: int) -> None:
+@pytest.mark.parametrize(
+    ("order", "plane"), [(0, "xy"), (0, None), (1, None), (3, None), (6, None)]
+)
+def test_packed_branch_recovery(device: str, order: int, plane: str | None) -> None:
     """Compare interleaved scalar and cooperative branch recovery.
 
     Args:
         device: Warp CPU or CUDA device.
         order: Polynomial degree of the three rod links.
+        plane: Use three planar or six spatial boundary components.
     """
     rigid = hinged_tree()
-    trunk, left, right = (uniform_rod(name, 0.2) for name in ("trunk", "left", "right"))
+    trunk, left, right = (
+        uniform_rod(name, 0.2, strain_plane=plane)
+        for name in ("trunk", "left", "right")
+    )
+    components = (
+        ("kappa_z", "sigma_x", "sigma_y")
+        if plane
+        else ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z")
+    )
     rod = (
         sm.ModelSpec(trunk)
         .attach(left, parent=trunk.tip)
         .attach(right, parent=trunk.tip)
         .build(
             spatial_discretization=sm.GVS.legendre(
-                order=order, quadrature=sm.GaussLegendre(points=order + 3)
+                order=order,
+                strain_components=components,
+                quadrature=sm.GaussLegendre(points=order + 3),
             )
         )
     )

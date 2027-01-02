@@ -76,6 +76,8 @@ for (int row = lane; row < width; row += group_size) {
 }
 for (int entry = lane; entry < triangle(base); entry += group_size)
     storage[entry * groups + group] = 0.0;
+// The lanes clearing the load row differ from those adding the boundary wrench.
+__syncwarp(mask);
 
 // Accumulate spatial terms in the same order for sites and condensed children.
 auto add_boundary = [&](const auto& inertia, const auto& wrench) {
