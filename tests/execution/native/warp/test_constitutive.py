@@ -15,6 +15,7 @@ from tests.execution.constitutive_cases import (
     check_constitutive_terms,
     check_custom_modes,
     check_mixed_modes,
+    check_sectional_laws,
     check_static_balance,
 )
 
@@ -164,3 +165,12 @@ def test_mixed_modes(device: str) -> None:
         device: Execution device.
     """
     check_mixed_modes("warp", device, lambda value: value.numpy())
+
+
+def test_sectional_laws(device: str) -> None:
+    """Check geometric and calibrated rod stiffness on Warp.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    check_sectional_laws("warp", device, lambda x: x.numpy())

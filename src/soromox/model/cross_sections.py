@@ -1,4 +1,4 @@
-"""Cross sections, longitudinal profiles and constitutive data for rod links."""
+"""Cross sections, longitudinal profiles for rod links."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from dataclasses import KW_ONLY, dataclass
 from math import isfinite
 from typing import Literal
 
-from ._validation import _as_vector, _positive_scalar
+from ._validation import _as_vector
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,75 +188,3 @@ class CrossSectionProfile:
                 )
         object.__setattr__(self, "knots", knots)
         object.__setattr__(self, "cross_sections", cross_sections)
-
-
-@dataclass(frozen=True, slots=True)
-class IsotropicMaterial:
-    """Describe a homogeneous isotropic elastic material.
-
-    Args:
-        young_modulus: Positive Young's modulus [Pa].
-        poisson_ratio: Ratio of transverse contraction to axial extension.
-
-    Raises:
-        ValueError: If the modulus is nonpositive or nonfinite, or the ratio is
-            outside the open interval (-1, 0.5).
-    """
-
-    young_modulus: float
-    """Young's modulus [Pa]."""
-    poisson_ratio: float
-    """Dimensionless Poisson ratio."""
-
-    def __post_init__(self) -> None:
-        """Normalize the elastic constants and check their ranges."""
-        object.__setattr__(
-            self, "young_modulus", _positive_scalar(self.young_modulus, "young_modulus")
-        )
-        ratio = float(self.poisson_ratio)
-        if not -1 < ratio < 0.5:
-            raise ValueError("Poisson ratio must be in (-1, 0.5)")
-        object.__setattr__(self, "poisson_ratio", ratio)
-
-
-@dataclass(frozen=True, slots=True)
-class MaterialProfile:
-    """Interpolate isotropic properties linearly in material coordinates.
-
-    Args:
-        knots: Strictly increasing link fractions including zero and one.
-        materials: Elastic constants at each corresponding knot.
-
-    Raises:
-        ValueError: If the knots do not partition the full link.
-        TypeError: If the material family is unsupported.
-    """
-
-    knots: tuple[float, ...]
-    """Normalized material positions."""
-    materials: tuple[IsotropicMaterial, ...]
-    """Isotropic Young moduli and Poisson ratios."""
-
-    def __post_init__(self) -> None:
-        """Check the interval and freeze the knot values.
-
-        Returns:
-            None. Store immutable positions and material samples.
-
-        Raises:
-            ValueError: If the knot count, order or endpoints are invalid.
-            TypeError: If a sample is not an isotropic material.
-        """
-        materials = tuple(self.materials)
-        knots = _as_vector(self.knots, len(materials), "material knots")
-        if (
-            len(knots) < 2
-            or knots[0] != 0
-            or knots[-1] != 1
-            or any(b <= a for a, b in zip(knots[:-1], knots[1:], strict=True))
-        ):
-            raise ValueError("Material knots must increase from 0 to 1")
-        if not all(isinstance(x, IsotropicMaterial) for x in materials):
-            raise TypeError("Expected isotropic material at each knot")
-        object.__setattr__(self, "materials", materials)
-        object.__setattr__(self, "knots", knots)

@@ -7,3 +7,5 @@
 ::: soromox.model.IsotropicMaterial
 
 ::: soromox.model.MaterialProfile
+
+::: soromox.model.RodConstitutiveLaw

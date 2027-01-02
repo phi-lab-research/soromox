@@ -139,12 +139,22 @@ chosen frame, including mount offsets.
 
 Use circular, rectangular or elliptical cross sections, including concentric
 cavities. A `CrossSectionProfile` varies dimensions and orientation along the
-rod. A `MaterialProfile` interpolates the Young modulus and Poisson ratio of
-successive `IsotropicMaterial` values. Both profiles use fractions of the
-reference length. The integration grid splits at the knots of either profile.
-You can update the outer dimensions and material values in `params`.
-The cavity dimensions are fixed at build time. Hollow torsion uses the
-difference between the outer and inner torsion approximations.
+rod. A `MaterialProfile` interpolates Young's modulus and either Poisson's
+ratio or the shear modulus. Use the same pair at every knot. Both profiles
+use fractions of the reference length. The integration grid splits at their knots.
+
+By default rods use effective shear areas and Saint-Venant torsion. For
+measured values pass, for example,
+`constitutive_law=smx.RodConstitutiveLaw(shear_correction=(0.8, 0.7), torsion_constant=2e-8)`
+to `LinkSpec`. The shear factors follow the rotated y and z axes. The
+torsion constant is in m⁴. For solid sections you can also select
+`transverse_shear="uniform"` or `torsion="polar_moment"` independently.
+
+Update outer dimensions and elastic constants in `params`. Cavity dimensions
+are fixed at build time. Rectangular tubes need equal wall thickness for
+Marshall torsion. Hollow ellipses use a table for aspect ratios up to 5 and
+inner to outer axis ratios from 0.01 to 0.99. Rebuild when those axes change,
+or supply both corrections explicitly to use other dimensions.
 
 Use the same two worlds and nine coordinates as in [Kinematics of chains and trees](#kinematics-of-chains-and-trees).
 

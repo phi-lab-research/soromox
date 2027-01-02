@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, overload
 
 from .actuation.actuator_models import CustomActuatorModel
 from .actuation.transmissions import Chamber, FixedRatioTransmission
-from .cross_sections import CrossSectionProfile, MaterialProfile
+from .cross_sections import CrossSectionProfile
+from .materials import MaterialProfile
 from .selection import _validate
 from .specs import JointSpec
 from .views import Actuator, Entity, Handle, Inertia, Link
@@ -120,6 +121,8 @@ class ParameterSelection:
     """Reference curvature and linear strain, shape (6,)."""
     young_modulus = _Field()
     """Isotropic Young's modulus [Pa]."""
+    shear_modulus = _Field()
+    """Independent shear modulus [Pa]."""
     poisson_ratio = _Field()
     """Poisson's ratio."""
     cross_section_radius = _Field()
@@ -208,11 +211,12 @@ def _field_shape(entity: Entity, name: str) -> tuple[int, ...]:
         if name in shapes:
             return shapes[name]
     elif isinstance(entity, Link):
-        if name in ("young_modulus", "poisson_ratio") and isinstance(
-            entity.spec.material, MaterialProfile
-        ):
-            return (len(entity.spec.material.knots),)
-        if name in ("length", "density", "young_modulus", "poisson_ratio"):
+        material = entity.spec.material
+        if material is not None and name in material.parameter_names:
+            return (
+                (len(material.knots),) if isinstance(material, MaterialProfile) else ()
+            )
+        if name in ("length", "density"):
             return ()
         if name == "reference_strain":
             return (6,)

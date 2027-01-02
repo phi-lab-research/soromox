@@ -26,6 +26,7 @@ from .actuation.transmissions.routing.route import (
     Span,
     Spool,
 )
+from .constitutive_laws import RodConstitutiveLaw
 from .constraints import (
     Closure,
     CoordinateConstraint,
@@ -34,12 +35,11 @@ from .constraints import (
 from .cross_sections import (
     CrossSection,
     CrossSectionProfile,
-    IsotropicMaterial,
-    MaterialProfile,
 )
 from .frames import Frame, FrameBinding, Transform, world_frame
 from .graph import Connection, ModelSpec
 from .layout import JointLayout, LinkLayout
+from .materials import IsotropicMaterial, MaterialProfile
 from .model import Model
 from .parameter_refs import ModelParameters, ParameterRef, ParameterSelection
 from .parameters import FieldSpec
@@ -86,6 +86,7 @@ __all__ = [
     "Inertia",
     "InertiaSpec",
     "IsotropicMaterial",
+    "RodConstitutiveLaw",
     "MaterialProfile",
     "Joint",
     "JointLayout",

@@ -16,6 +16,7 @@ from tests.execution.constitutive_cases import (
     check_constitutive_terms,
     check_custom_modes,
     check_mixed_modes,
+    check_sectional_laws,
     check_static_balance,
 )
 
@@ -90,3 +91,9 @@ def test_mixed_modes() -> None:
     """Check mixed strain families and length derivatives on JAX."""
     with jax.enable_x64(True):
         check_mixed_modes("jax", "cpu", np.asarray)
+
+
+def test_sectional_laws() -> None:
+    """Check geometric and calibrated rod stiffness on JAX."""
+    with jax.enable_x64(True):
+        check_sectional_laws("jax", "cpu", np.asarray)

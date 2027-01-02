@@ -82,3 +82,34 @@ def test_reject_invalid_cross_sections_and_profiles() -> None:
     for knots in ((0, 0.5), (0.2, 1), (0, 0, 1), (0, 0.8, 0.2, 1), (0, np.nan, 1)):
         with pytest.raises(ValueError, match="knots"):
             smx.CrossSectionProfile(knots, (circle,) * len(knots))
+
+
+def test_constitutive_inputs() -> None:
+    """Validate independent constants and the domain of section formulas."""
+    for values in (
+        {},
+        {"poisson_ratio": 0.3, "shear_modulus": 1.0},
+        {"shear_modulus": 0.3},
+    ):
+        with pytest.raises(ValueError):
+            smx.IsotropicMaterial(1.0, **values)
+    with pytest.raises(ValueError, match="same independent"):
+        smx.MaterialProfile(
+            (0, 1),
+            (smx.IsotropicMaterial(2, 0.3), smx.IsotropicMaterial(2, shear_modulus=1)),
+        )
+    tube = smx.CrossSection.circular(radius=1, wall_thickness=0.2)
+    for law in (
+        smx.RodConstitutiveLaw(transverse_shear="uniform"),
+        smx.RodConstitutiveLaw(torsion="polar_moment"),
+    ):
+        with pytest.raises(ValueError, match="solid"):
+            law.validate(tube)
+    with pytest.raises(ValueError):
+        smx.RodConstitutiveLaw(shear_correction=(0.5, 0))
+    with pytest.raises(ValueError):
+        smx.RodConstitutiveLaw(torsion_constant=-0.01)
+    box = smx.CrossSection("rectangular", (3, 2), inner_dimensions=(2, 0.5))
+    with pytest.raises(ValueError, match="uniform walls"):
+        smx.RodConstitutiveLaw().validate(box)
+    smx.RodConstitutiveLaw(torsion_constant=0.2).validate(box)

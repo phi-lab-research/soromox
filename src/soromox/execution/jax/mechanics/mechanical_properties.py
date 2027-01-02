@@ -6,6 +6,7 @@ import numpy as np
 from jax import Array
 
 from ...mechanics import layout, traversal
+from ...mechanics.constitutive_laws import ellipse_shear_factor, rectangular_shear_area
 from ..math.lie_algebra import se3
 from .strain_basis import eval_strain_basis
 
@@ -40,7 +41,8 @@ def _elastic_force(
         columns = first[cells, None] + np.arange(width)
         local = basis[sites[:, :, None], :, columns[:, None, :]].transpose(0, 1, 3, 2)
         bending = jnp.swapaxes(rotation[sites], -1, -2) @ local[:, :, :3]
-        modes = jnp.concatenate((bending, local[:, :, 3:]), axis=2)
+        extension = jnp.swapaxes(rotation[sites], -1, -2) @ local[:, :, 3:]
+        modes = jnp.concatenate((bending, extension), axis=2)
         weighted = moduli[sites, ..., None] * modes
         stiffness = jnp.einsum("bsij,bsik->bjk", modes, weighted)
         effort = jnp.einsum("bij,bj...->bi...", stiffness, q[columns])
@@ -108,38 +110,104 @@ def _mass_properties(
     n = rods[:, layout.SECTION_COUNT].astype(int)
     base = field + 1 + 2 * m
     young = sample(field + 1, layout.MATERIAL_COUNT)
-    nu = sample(field + 1 + m, layout.MATERIAL_COUNT)
+    second = sample(field + 1 + m, layout.MATERIAL_COUNT)
+    supplied_shear = rods[:, layout.SHEAR_MODULUS_INPUT] != 0
+    nu = jnp.where(
+        supplied_shear, young / (2 * jnp.where(supplied_shear, second, 1.0)) - 1, second
+    )
+    shear = jnp.where(supplied_shear, second, young / (2 * (1 + nu)))
     angle = sample(base, layout.SECTION_COUNT)
     h = sample(base + n, layout.SECTION_COUNT)
     w = sample(base + np.where(kind == layout.CIRCLE, n, 2 * n), layout.SECTION_COUNT)
     hi, wi = jnp.asarray(rods[:, layout.INNER_Y : layout.INNER_Z + 1].T, dtype=q.dtype)
     valid &= jnp.all((hi < h) & (wi < w))
     valid &= jnp.all(
-        (rho >= 0) & (h > 0) & (w > 0) & (young > 0) & (nu > -1) & (nu < 0.5) & (ds > 0)
+        (rho >= 0)
+        & (h > 0)
+        & (w > 0)
+        & (young > 0)
+        & (nu > -1)
+        & (nu <= 0.5)
+        & (shear > 0)
+        & (ds > 0)
     )
     area = h * w * jnp.where(rect, 1.0, jnp.pi)
     moment = area / jnp.where(rect, 12.0, 4.0)
     iy = moment * w * w
     iz = moment * h * h
-    t = jnp.minimum(h, w) * 0.5
-    perimeter = 2 * (h + w - 2 * t)
-    torsion = jnp.where(
-        rect,
-        4 * ((h - t) * (w - t)) ** 2 * t / perimeter + perimeter * t**3 / 3,
-        jnp.pi * (h * w) ** 3 / (h * h + w * w),
-    )
     inner = hi * wi * jnp.where(rect, 1.0, jnp.pi)
     inner_moment = inner / jnp.where(rect, 12.0, 4.0)
     area -= inner
     iy -= inner_moment * wi**2
     iz -= inner_moment * hi**2
-    ti = jnp.minimum(hi, wi) * 0.5
-    pi = jnp.where(hi > 0, 2 * (hi + wi - 2 * ti), 1.0)
-    torsion -= jnp.where(
-        rect,
-        4 * ((hi - ti) * (wi - ti)) ** 2 * ti / pi + pi * ti**3 / 3,
-        inner * hi**2 * wi**2 / jnp.where(hi > 0, hi**2 + wi**2, 1.0),
+    metadata = jnp.asarray(rods, dtype=q.dtype)
+    override = metadata[:, layout.TORSION]
+    thickness = jnp.where(hi > 0, h - hi, jnp.minimum(h, w)) * 0.5
+    perimeter = 2 * (h + w - 2 * thickness)
+    valid &= jnp.all(
+        ~rect
+        | (hi == 0)
+        | (override != 0)
+        | jnp.isclose(h - hi, w - wi, rtol=1e-6, atol=1e-7 * jnp.maximum(h, w))
     )
+    torsion = jnp.where(
+        rect,
+        4 * ((h - thickness) * (w - thickness)) ** 2 * thickness / perimeter
+        + perimeter * thickness**3 / 3,
+        4 * iy * iz / (iy + iz),
+    )
+    torsion = jnp.where(
+        override > 0, override, jnp.where(override < 0, iy + iz, torsion)
+    )
+    ratio = (hi / h) ** 2
+    term = (1 + ratio) ** 2
+    circular = 6 * (1 + nu) * term / ((7 + 6 * nu) * term + (20 + 12 * nu) * ratio)
+    sy, sz = area * circular, area * circular
+    if np.any(rect):
+        sy = jnp.where(rect, rectangular_shear_area(h, w, hi, wi), sy)
+        sz = jnp.where(rect, rectangular_shear_area(w, h, wi, hi), sz)
+    if np.any(kind == layout.ELLIPSE):
+        ellipse = kind == layout.ELLIPSE
+        sy = jnp.where(ellipse, area * ellipse_shear_factor(h, w, nu), sy)
+        sz = jnp.where(ellipse, area * ellipse_shear_factor(w, h, nu), sz)
+    if np.any(rods[:, layout.TABLE_Y]):
+        table = metadata[:, layout.TABLE_Y] > 0
+        valid &= jnp.all(
+            ~table
+            | (
+                jnp.isclose(h, metadata[:, layout.TABLE_Y], rtol=2e-7, atol=0)
+                & jnp.isclose(w, metadata[:, layout.TABLE_Z], rtol=2e-7, atol=0)
+            )
+        )
+        sy = jnp.where(
+            table,
+            area
+            * (1 + nu)
+            / jnp.where(
+                table,
+                metadata[:, layout.COMPLIANCE_Y] + nu * metadata[:, layout.SLOPE_Y],
+                1.0,
+            ),
+            sy,
+        )
+        sz = jnp.where(
+            table,
+            area
+            * (1 + nu)
+            / jnp.where(
+                table,
+                metadata[:, layout.COMPLIANCE_Z] + nu * metadata[:, layout.SLOPE_Z],
+                1.0,
+            ),
+            sz,
+        )
+    sy = jnp.where(
+        metadata[:, layout.SHEAR_Y] > 0, area * metadata[:, layout.SHEAR_Y], sy
+    )
+    sz = jnp.where(
+        metadata[:, layout.SHEAR_Z] > 0, area * metadata[:, layout.SHEAR_Z], sz
+    )
+    valid &= jnp.all((sy > 0) & (sz > 0) & (torsion > 0))
     c, s = jnp.cos(angle), jnp.sin(angle)
     zero = jnp.zeros_like(c)
     unit = jnp.ones_like(c)
@@ -165,9 +233,8 @@ def _mass_properties(
         )
         groups = np.repeat(np.arange(len(starts)), stops - starts)
         B = B.at[sites].set(0.0)
-    shear = young / (2 * (1 + nu))
     angular = jnp.stack([shear * torsion, young * iy, young * iz], axis=1)
-    linear = area[:, None] * jnp.stack([young, shear * 5 / 6, shear * 5 / 6], axis=1)
+    linear = jnp.stack([young * area, shear * sy, shear * sz], axis=1)
     elastic_force = _elastic_force(
         dynamics_layout.motion_traversal.steps[nodes],
         B,

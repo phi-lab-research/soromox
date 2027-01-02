@@ -130,6 +130,69 @@ class DynamicsWorkspace:
 
 
 @wp.func
+def rectangular_shear_area(
+    depth: wp.float64,
+    breadth: wp.float64,
+    inner_depth: wp.float64,
+    inner_breadth: wp.float64,
+) -> wp.float64:
+    """Integrate Jourawski stress over webs and flanges.
+
+    Args:
+        depth: Outer dimension along the force [m].
+        breadth: Perpendicular dimension [m].
+        inner_depth: Cavity depth [m].
+        inner_breadth: Cavity breadth [m].
+
+    Returns:
+        Effective transverse shear area [m²].
+    """
+    one = wp.float64(1.0)
+    a, b = inner_depth / depth, inner_breadth / breadth
+    strip, web = one - a, one - b
+    x, y = strip * (one + a), web * a * a
+    central = (
+        a
+        / web
+        * (x * x + wp.float64(4.0 / 3.0) * x * y + wp.float64(8.0 / 15.0) * y * y)
+    )
+    outer = (
+        strip
+        * strip
+        * strip
+        * (wp.float64(4.0 / 3.0) - strip + strip * strip / wp.float64(5.0))
+    )
+    moment = one - b * a * a * a
+    return depth * breadth * wp.float64(4.0 / 9.0) * moment * moment / (central + outer)
+
+
+@wp.func
+def ellipse_shear_factor(a: wp.float64, b: wp.float64, nu: wp.float64) -> wp.float64:
+    """Calculate the solid ellipse Cowper correction.
+
+    Args:
+        a: Semiaxis along the shear force [m].
+        b: Perpendicular semiaxis [m].
+        nu: Poisson ratio.
+
+    Returns:
+        Dimensionless effective area fraction.
+    """
+    r = (b / a) * (b / a)
+    return (
+        wp.float64(12.0)
+        * (wp.float64(1.0) + nu)
+        * (wp.float64(3.0) + r)
+        / (
+            wp.float64(40.0)
+            + wp.float64(37.0) * nu
+            + (wp.float64(16.0) + wp.float64(10.0) * nu) * r
+            + nu * r * r
+        )
+    )
+
+
+@wp.func
 def sample(
     dynamics_workspace: DynamicsWorkspace,
     packed_params: wp.array2d[wp.float64],
@@ -204,7 +267,7 @@ def eval_section_properties(
     young = sample(
         dynamics_workspace, packed_params, site, world, field + 1, layout.MATERIAL_COUNT
     )
-    nu = sample(
+    second = sample(
         dynamics_workspace,
         packed_params,
         site,
@@ -234,6 +297,13 @@ def eval_section_properties(
     one = wp.float64(1.0)
     two = wp.float64(2.0)
     four = wp.float64(4.0)
+    nu = second
+    if dynamics_workspace.mass_sites[site, layout.SHEAR_MODULUS_INPUT] != zero:
+        if second <= zero:
+            out.mass = -one
+            section.mass_properties = out
+            return section
+        nu = young / (two * second) - one
     if (
         ds <= zero
         or h <= hi
@@ -241,45 +311,89 @@ def eval_section_properties(
         or rho < zero
         or young <= zero
         or nu <= -one
-        or nu >= wp.float64(0.5)
+        or nu > wp.float64(0.5)
     ):
         out.mass = -one
         section.mass_properties = out
         return section
-    area = h * w
-    moment = area / wp.float64(12.0)
-    torsion = wp.float64(0.0)
-    if shape == layout.RECTANGLE:
-        t = wp.min(h, w) * wp.float64(0.5)
-        perimeter = two * (h + w - two * t)
-        mid = (h - t) * (w - t)
-        torsion = four * mid * mid * t / perimeter + perimeter * t * t * t / wp.float64(
-            3.0
-        )
-    else:
-        area = area * wp.float64(3.141592653589793)
-        moment = area / four
-        torsion = area * h * h * w * w / (h * h + w * w)
-    iy = moment * w * w
-    iz = moment * h * h
-    if hi > zero:
-        cavity = hi * wi
-        factor = cavity / wp.float64(12.0)
+    data = dynamics_workspace.mass_sites
+    area = h * w - hi * wi
+    divisor = wp.float64(12.0)
+    pi = wp.float64(3.141592653589793)
+    scale = one
+    if shape != layout.RECTANGLE:
+        scale = pi
+        divisor = four
+    area *= scale
+    iy = (h * w * w * w - hi * wi * wi * wi) * scale / divisor
+    iz = (w * h * h * h - wi * hi * hi * hi) * scale / divisor
+    torsion = data[site, layout.TORSION]
+    if torsion < zero:
+        torsion = iy + iz
+    elif torsion == zero:
         if shape == layout.RECTANGLE:
-            t_inner = wp.min(hi, wi) * wp.float64(0.5)
-            perimeter_inner = two * (hi + wi - two * t_inner)
-            middle = (hi - t_inner) * (wi - t_inner)
-            torsion -= (
-                four * middle * middle * t_inner / perimeter_inner
-                + perimeter_inner * t_inner * t_inner * t_inner / wp.float64(3.0)
+            t = wp.min(h, w) / two
+            if hi > zero:
+                t = (h - hi) / two
+                if wp.abs(h - hi - (w - wi)) > wp.float64(1.0e-6) * (
+                    w - wi
+                ) + wp.float64(1.0e-7) * wp.max(h, w):
+                    out.mass = -one
+                    section.mass_properties = out
+                    return section
+            perimeter = two * (h + w - two * t)
+            mid = (h - t) * (w - t)
+            torsion = (
+                four * mid * mid * t / perimeter
+                + perimeter * t * t * t / wp.float64(3.0)
             )
         else:
-            cavity *= wp.float64(3.141592653589793)
-            factor = cavity / four
-            torsion -= cavity * hi * hi * wi * wi / (hi * hi + wi * wi)
-        area -= cavity
-        iy -= factor * wi * wi
-        iz -= factor * hi * hi
+            torsion = four * iy * iz / (iy + iz)
+    sy, sz = area * data[site, layout.SHEAR_Y], area * data[site, layout.SHEAR_Z]
+    if data[site, layout.TABLE_Y] > zero:  # noqa: SIM102
+        if (
+            wp.abs(h - data[site, layout.TABLE_Y]) > wp.float64(2.0e-7) * h
+            or wp.abs(w - data[site, layout.TABLE_Z]) > wp.float64(2.0e-7) * w
+        ):
+            out.mass = -one
+            section.mass_properties = out
+            return section
+    if sy == zero:
+        if shape == layout.CIRCLE:
+            ratio = (hi / h) * (hi / h)
+            term = (one + ratio) * (one + ratio)
+            sy = (
+                area
+                * wp.float64(6.0)
+                * (one + nu)
+                * term
+                / (
+                    (wp.float64(7.0) + wp.float64(6.0) * nu) * term
+                    + (wp.float64(20.0) + wp.float64(12.0) * nu) * ratio
+                )
+            )
+            sz = sy
+        elif shape == layout.RECTANGLE:
+            sy = rectangular_shear_area(h, w, hi, wi)
+            sz = rectangular_shear_area(w, h, wi, hi)
+        elif hi > zero:
+            sy = (
+                area
+                * (one + nu)
+                / (data[site, layout.COMPLIANCE_Y] + nu * data[site, layout.SLOPE_Y])
+            )
+            sz = (
+                area
+                * (one + nu)
+                / (data[site, layout.COMPLIANCE_Z] + nu * data[site, layout.SLOPE_Z])
+            )
+        else:
+            sy = area * ellipse_shear_factor(h, w, nu)
+            sz = area * ellipse_shear_factor(w, h, nu)
+    if sy <= zero or sz <= zero or torsion <= zero:
+        out.mass = -one
+        section.mass_properties = out
+        return section
     rotation = so3.exp(wp.vec3d(angle, zero, zero))
     out.mass = rho * area * ds
     out.inertia_com = (
@@ -288,13 +402,18 @@ def eval_section_properties(
         * wp.transpose(rotation)
     )
     shear = young / (two * (one + nu))
+    if data[site, layout.SHEAR_MODULUS_INPUT] != zero:
+        shear = second
     angular_modulus = (
         rotation
         * wp.diag(wp.vec3d(shear * torsion, young * iy, young * iz))
         * wp.transpose(rotation)
     )
-    transverse = shear * wp.float64(5.0) / wp.float64(6.0)
-    linear_modulus = wp.diag(wp.vec3d(young, transverse, transverse)) * area
+    linear_modulus = (
+        rotation
+        * wp.diag(wp.vec3d(young * area, shear * sy, shear * sz))
+        * wp.transpose(rotation)
+    )
     section.mass_properties = out
     section.angular_modulus = angular_modulus
     section.linear_modulus = linear_modulus

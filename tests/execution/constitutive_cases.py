@@ -327,3 +327,80 @@ def check_mixed_modes(
     np.testing.assert_allclose(
         host(grad.params[proximal].length), -0.5 * q[:, 0] * force[:, 0] / lengths
     )
+
+
+def check_sectional_laws(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Check shear, twist and geometric inertia independently.
+
+    Args:
+        backend: Numerical backend.
+        device: Target CPU or GPU.
+        host: Convert results to NumPy.
+    """
+
+    def matrices(
+        section: sm.CrossSection, law: sm.RodConstitutiveLaw | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return integrated stiffness and inertia for one constant strain rod.
+
+        Args:
+            section: Geometry in material axes.
+            law: Optional calibrated coefficients.
+
+        Returns:
+            Generalized stiffness and inertia.
+        """
+        link = sm.LinkSpec(
+            "rod",
+            length=0.3,
+            density=1000,
+            cross_section=section,
+            material=sm.IsotropicMaterial(2.8e6, shear_modulus=1.0e6),
+            constitutive_law=law,
+        )
+        model = sm.ModelSpec(link).build(
+            spatial_discretization=sm.GVS.legendre(order=0)
+        )
+        run = model.prepare(backend=backend, device=device, dtype="float64")
+        params = run.parameters()
+        state = run.state(params)
+        return host(run.stiffness_matrix(params, state))[0], host(
+            run.inertia_matrix(params, state)
+        )[0]
+
+    circle = sm.CrossSection.circular(radius=0.02, wall_thickness=0.01)
+    area = np.pi * 0.0003
+    factor = 6 * 1.4 * 1.25**2 / (9.4 * 1.25**2 + 24.8 * 0.25)
+    stiffness, _ = matrices(circle)
+    np.testing.assert_allclose(stiffness.diagonal()[4:], 0.3e6 * area * factor)
+    ellipse = sm.CrossSection.elliptical(
+        semi_major=0.02, semi_minor=0.02, inner_semiaxes=(0.01, 0.01)
+    )
+    np.testing.assert_allclose(matrices(ellipse)[0], stiffness, atol=1.0e-11)
+    rectangle = sm.CrossSection.rectangular(height=0.04, width=0.02, angle=np.pi / 4)
+    stiffness, mass = matrices(rectangle)
+    np.testing.assert_allclose(stiffness.diagonal()[4:], 0.3e6 * 0.0008 * 5 / 6)
+    law = sm.RodConstitutiveLaw(shear_correction=(0.8, 0.6), torsion_constant=2.0e-8)
+    calibrated, same_mass = matrices(rectangle, law)
+    np.testing.assert_allclose(
+        calibrated[4:, 4:], 240 * np.array([[0.7, 0.1], [0.1, 0.7]])
+    )
+    np.testing.assert_allclose(calibrated[0, 0], 0.3e6 * 2.0e-8)
+    np.testing.assert_allclose(mass, same_mass)
+    uniform, _ = matrices(
+        rectangle,
+        sm.RodConstitutiveLaw(transverse_shear="uniform", torsion="polar_moment"),
+    )
+    np.testing.assert_allclose(uniform[0, 0], 0.3e6 * 0.0008 * (0.04**2 + 0.02**2) / 12)
+    np.testing.assert_allclose(uniform.diagonal()[4:], 240)
+    box = sm.CrossSection.rectangular(height=0.04, width=0.02, wall_thickness=0.002)
+    stiffness, _ = matrices(box)
+    perimeter = 2 * (0.038 + 0.018)
+    np.testing.assert_allclose(
+        stiffness[0, 0],
+        0.3e6
+        * (4 * (0.038 * 0.018) ** 2 * 0.002 / perimeter + perimeter * 0.002**3 / 3),
+    )
+    assert stiffness[4, 4] != stiffness[5, 5]
