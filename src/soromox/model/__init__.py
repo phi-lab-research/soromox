@@ -39,7 +39,7 @@ from .cross_sections import (
 from .frames import Frame, FrameBinding, Transform, world_frame
 from .graph import Connection, ModelSpec
 from .layout import JointLayout, LinkLayout
-from .materials import IsotropicMaterial, MaterialProfile
+from .materials import IsotropicMaterial, MaterialProfile, SectionalLinearMaterial
 from .model import Model
 from .parameter_refs import ModelParameters, ParameterRef, ParameterSelection
 from .parameters import FieldSpec
@@ -87,6 +87,7 @@ __all__ = [
     "InertiaSpec",
     "IsotropicMaterial",
     "RodConstitutiveLaw",
+    "SectionalLinearMaterial",
     "MaterialProfile",
     "Joint",
     "JointLayout",

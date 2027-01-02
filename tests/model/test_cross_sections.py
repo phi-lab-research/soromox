@@ -113,3 +113,31 @@ def test_constitutive_inputs() -> None:
     with pytest.raises(ValueError, match="uniform walls"):
         smx.RodConstitutiveLaw().validate(box)
     smx.RodConstitutiveLaw(torsion_constant=0.2).validate(box)
+
+
+def test_material_passivity() -> None:
+    """Require positive dissipation and prevent applying corrections twice."""
+    for invalid in (
+        np.full((6, 6), np.nan),
+        np.eye(5),
+        -np.eye(6),
+        np.triu(np.ones((6, 6))),
+    ):
+        with pytest.raises(ValueError):
+            smx.SectionalLinearMaterial(invalid)
+    with pytest.raises(ValueError):
+        smx.IsotropicMaterial(1e6, 0.3, viscosity=-1)
+    k = np.ones((6, 6))
+    material = smx.SectionalLinearMaterial(k)
+    k[:] = 0.0
+    assert np.all(np.asarray(material.stiffness) == 1)
+    assert not np.any(material.damping)
+    with pytest.raises(ValueError, match="already include"):
+        smx.LinkSpec(
+            "rod",
+            length=0.2,
+            density=900,
+            cross_section=smx.CrossSection.circular(radius=0.01),
+            material=material,
+            constitutive_law=smx.RodConstitutiveLaw(),
+        )

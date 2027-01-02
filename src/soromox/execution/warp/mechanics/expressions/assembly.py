@@ -85,6 +85,8 @@ def eval_mass_site(
     pose: np.ndarray,
     site: np.ndarray,
     passive_force: np.ndarray,
+    velocity: np.ndarray,
+    damping_force: np.ndarray | None = None,
 ) -> tuple[np.ndarray, Scalar, np.ndarray]:
     """Evaluate mass properties and accumulate elastic loads at a site.
 
@@ -96,6 +98,8 @@ def eval_mass_site(
         pose: World pose of the attachment.
         site: Material or body metadata.
         passive_force: Generalized passive loads to update.
+        velocity: Velocity input including the implicit correction when applicable.
+        damping_force: Optional separate viscous effort for energy and matrix queries.
 
     Returns:
         Center pose, mass and central inertia in local axes.
@@ -135,60 +139,15 @@ def eval_mass_site(
                 else packed_params[k]
             )
 
-        young, second = [sample(field + 1 + j * m, index, u) for j in range(2)]
-        if site[layout.SHEAR_MODULUS_INPUT]:
-            shear, nu = second, young / (2 * second) - 1
-        else:
-            shear, nu = young / (2 * (1 + second)), second
-        base = field + 1 + 2 * m
+        count = int(m)
+        prescribed = bool(site[layout.PRESCRIBED])
+        base = field + 1 + (72 if prescribed else 3) * count
         angle, h = [sample(base + j * n, left, t) for j in range(2)]
         w = h if shape == layout.CIRCLE else sample(base + 2 * n, left, t)
         scale, divisor = (1, 12) if shape == layout.RECTANGLE else (np.pi, 4)
         area = (h * w - hi * wi) * scale
         iy = (h * w**3 - hi * wi**3) * scale / divisor
         iz = (w * h**3 - wi * hi**3) * scale / divisor
-        if site[layout.TORSION] > 0:
-            torsion = site[layout.TORSION]
-        elif site[layout.TORSION] < 0:
-            torsion = iy + iz
-        elif shape == layout.RECTANGLE:
-            thickness = 0.5 * (h - hi if hi else h - positive(h - w))
-            perimeter = 2 * (h + w - 2 * thickness)
-            torsion = (
-                4 * ((h - thickness) * (w - thickness)) ** 2 * thickness / perimeter
-                + perimeter * thickness**3 / 3
-            )
-        else:
-            torsion = 4 * iy * iz / (iy + iz)
-        if site[layout.SHEAR_Y]:
-            sy, sz = area * site[layout.SHEAR_Y], area * site[layout.SHEAR_Z]
-        elif shape == layout.CIRCLE:
-            ratio = (hi / h) ** 2
-            term = (1 + ratio) ** 2
-            sy = sz = (
-                area
-                * 6
-                * (1 + nu)
-                * term
-                / ((7 + 6 * nu) * term + (20 + 12 * nu) * ratio)
-            )
-        elif shape == layout.RECTANGLE:
-            sy = rectangular_shear_area(h, w, hi, wi)
-            sz = rectangular_shear_area(w, h, wi, hi)
-        elif hi:
-            sy = (
-                area
-                * (1 + nu)
-                / (site[layout.COMPLIANCE_Y] + nu * site[layout.SLOPE_Y])
-            )
-            sz = (
-                area
-                * (1 + nu)
-                / (site[layout.COMPLIANCE_Z] + nu * site[layout.SLOPE_Z])
-            )
-        else:
-            sy = area * ellipse_shear_factor(h, w, nu)
-            sz = area * ellipse_shear_factor(w, h, nu)
         m = area * rho * ds
         c, b = cos(angle), sin(angle)
         axes = np.array([[1.0, 0.0, 0.0], [0.0, c, -b], [0.0, b, c]], object)
@@ -202,11 +161,82 @@ def eval_mass_site(
         row = motion_traversal.steps[node]
         cell = slice(int(row[traversal.START]), int(row[traversal.STOP]))
         strain = basis @ aligned_q[cell]
-        angular = axes @ np.diag([shear * torsion, young * iy, young * iz]) @ axes.T
-        linear = axes @ np.diag([young * area, shear * sy, shear * sz]) @ axes.T
-        passive_force[cell] += (
-            basis.T @ np.r_[angular @ strain[:3], linear @ strain[3:]] * ds
-        )
+        rate = basis @ velocity[cell]
+        if prescribed:
+            start = field + 1 + 36 * int(index)
+            operators = []
+            for offset in (start, start + 36 * count):
+                matrix = packed_params[offset : offset + 36]
+                if u:
+                    matrix = (
+                        matrix + (packed_params[offset + 36 : offset + 72] - matrix) * u
+                    )
+                operators.append(matrix.reshape(6, 6))
+            stress = operators[0] @ strain
+            loss = operators[1] @ rate
+        else:
+            young, second, viscosity = [
+                sample(field + 1 + j * count, index, u) for j in range(3)
+            ]
+            if site[layout.SHEAR_MODULUS_INPUT]:
+                shear, nu = second, young / (2 * second) - 1
+            else:
+                shear, nu = young / (2 * (1 + second)), second
+            if site[layout.TORSION] > 0:
+                torsion = site[layout.TORSION]
+            elif site[layout.TORSION] < 0:
+                torsion = iy + iz
+            elif shape == layout.RECTANGLE:
+                thickness = 0.5 * (h - hi if hi else h - positive(h - w))
+                perimeter = 2 * (h + w - 2 * thickness)
+                torsion = (
+                    4 * ((h - thickness) * (w - thickness)) ** 2 * thickness / perimeter
+                    + perimeter * thickness**3 / 3
+                )
+            else:
+                torsion = 4 * iy * iz / (iy + iz)
+            if site[layout.SHEAR_Y]:
+                sy, sz = area * site[layout.SHEAR_Y], area * site[layout.SHEAR_Z]
+            elif shape == layout.CIRCLE:
+                ratio = (hi / h) ** 2
+                term = (1 + ratio) ** 2
+                sy = sz = (
+                    area
+                    * 6
+                    * (1 + nu)
+                    * term
+                    / ((7 + 6 * nu) * term + (20 + 12 * nu) * ratio)
+                )
+            elif shape == layout.RECTANGLE:
+                sy = rectangular_shear_area(h, w, hi, wi)
+                sz = rectangular_shear_area(w, h, wi, hi)
+            elif hi:
+                sy = (
+                    area
+                    * (1 + nu)
+                    / (site[layout.COMPLIANCE_Y] + nu * site[layout.SLOPE_Y])
+                )
+                sz = (
+                    area
+                    * (1 + nu)
+                    / (site[layout.COMPLIANCE_Z] + nu * site[layout.SLOPE_Z])
+                )
+            else:
+                sy = area * ellipse_shear_factor(h, w, nu)
+                sz = area * ellipse_shear_factor(w, h, nu)
+            angular = axes @ np.diag([shear * torsion, young * iy, young * iz]) @ axes.T
+            linear = axes @ np.diag([young * area, shear * sy, shear * sz]) @ axes.T
+            stress = np.r_[angular @ strain[:3], linear @ strain[3:]]
+            loss = (
+                np.r_[
+                    axes @ np.diag([torsion, 3 * iy, 3 * iz]) @ axes.T @ rate[:3],
+                    axes @ np.diag([3 * area, sy, sz]) @ axes.T @ rate[3:],
+                ]
+                * viscosity
+            )
+        passive_force[cell] += basis.T @ (stress + loss) * ds
+        if damping_force is not None:
+            damping_force[cell] += basis.T @ loss * ds
     return pose, m, tensor
 
 
@@ -253,7 +283,15 @@ def assemble(
         strict=True,
     ):
         pose, m, tensor = eval_mass_site(
-            motion_traversal, packed_params, aligned_q, node, pose, site, passive_force
+            motion_traversal,
+            packed_params,
+            aligned_q,
+            node,
+            pose,
+            site,
+            passive_force,
+            v,
+            damping,
         )
         rotation = pose[:3, :3]
         gravitational -= m * (pose[:3, 3] @ packed_params[:3])

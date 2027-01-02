@@ -4,39 +4,9 @@ from __future__ import annotations
 
 from dataclasses import KW_ONLY, dataclass
 
-import numpy as np
-
-from .._validation import _as_vector, _finite, _positive_scalar
+from .._validation import _as_vector, _finite, _Matrix, _matrix, _positive_scalar
 from ..specs import Coordinate
 from .transmissions import Tendon
-
-_Matrix = tuple[tuple[float, ...], ...]
-
-
-def _matrix(values: _Matrix, size: int, name: str) -> _Matrix:
-    """Validate a passive coupling matrix.
-
-    Args:
-        values: Coefficients in declared coordinate order.
-        size: Number of scalar targets.
-        name: Matrix name for diagnostics.
-
-    Returns:
-        An immutable symmetric positive semidefinite matrix.
-
-    Raises:
-        ValueError: If shape, values, symmetry or passivity are invalid.
-    """
-    matrix = np.asarray(values, dtype=float)
-    if matrix.shape != (size, size) or not np.isfinite(matrix).all():
-        raise ValueError(f"Expected a finite {size} x {size} {name} matrix")
-    scale = np.abs(matrix).max()
-    if (
-        not np.allclose(matrix, matrix.T, rtol=0, atol=1e-12 * scale)
-        or np.linalg.eigvalsh(matrix)[0] < -1e-12 * scale
-    ):
-        raise ValueError(f"{name} must be symmetric positive semidefinite")
-    return tuple(map(tuple, matrix.tolist()))
 
 
 @dataclass(frozen=True, slots=True, eq=False)

@@ -156,6 +156,18 @@ Marshall torsion. Hollow ellipses use a table for aspect ratios up to 5 and
 inner to outer axis ratios from 0.01 to 0.99. Rebuild when those axes change,
 or supply both corrections explicitly to use other dimensions.
 
+Set `viscosity` in Pa·s on `IsotropicMaterial` for rate dependent stress.
+It defaults to zero. If you have measured sectional matrices, supply
+`material=smx.SectionalLinearMaterial(stiffness=K, damping=D)` on the link.
+Both matrices are symmetric positive semidefinite and use the order
+`(kappa_x, kappa_y, kappa_z, sigma_x, sigma_y, sigma_z)`. Their axes are
+already those of the material frame. The cross section still determines
+mass and inertia. A profile interpolates each matrix entry between knots.
+
+The passive force includes elastic and viscous contributions. Only the
+elastic contribution stores energy. Use `runtime.stiffness_matrix` and
+`runtime.damping_matrix` to inspect the projected operators.
+
 Use the same two worlds and nine coordinates as in [Kinematics of chains and trees](#kinematics-of-chains-and-trees).
 
 ```python

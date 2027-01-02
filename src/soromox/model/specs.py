@@ -24,7 +24,7 @@ from .frames import (
     Vector3,
     _FrameOwner,
 )
-from .materials import IsotropicMaterial, MaterialProfile
+from .materials import IsotropicMaterial, MaterialProfile, SectionalLinearMaterial
 from .quadrature import _integer
 from .strain_basis import _COMPONENTS
 
@@ -149,7 +149,7 @@ class LinkSpec(_FrameOwner):
     """Volumetric mass density [kg/m³]."""
     cross_section: CrossSection | CrossSectionProfile | None
     """Rod cross section in material axes."""
-    material: IsotropicMaterial | MaterialProfile | None
+    material: IsotropicMaterial | SectionalLinearMaterial | MaterialProfile | None
     """Constitutive properties of the rod."""
     constitutive_law: RodConstitutiveLaw | None
     """Shear and torsion assumptions for isotropic material."""
@@ -173,7 +173,10 @@ class LinkSpec(_FrameOwner):
         length: float | None = None,
         density: float | None = None,
         cross_section: CrossSection | CrossSectionProfile | None = None,
-        material: IsotropicMaterial | MaterialProfile | None = None,
+        material: IsotropicMaterial
+        | SectionalLinearMaterial
+        | MaterialProfile
+        | None = None,
         constitutive_law: RodConstitutiveLaw | None = None,
         reference_strain: ArrayLike | None = None,
         strain_plane: Literal["xy"] | None = None,
@@ -214,14 +217,23 @@ class LinkSpec(_FrameOwner):
             if (
                 density is None
                 or not isinstance(cross_section, (CrossSection, CrossSectionProfile))
-                or not isinstance(material, (IsotropicMaterial, MaterialProfile))
+                or not isinstance(
+                    material,
+                    (IsotropicMaterial, SectionalLinearMaterial, MaterialProfile),
+                )
             ):
                 raise ValueError("A rod requires density, cross section and material")
-            if constitutive_law is None:
-                constitutive_law = RodConstitutiveLaw()
-            if not isinstance(constitutive_law, RodConstitutiveLaw):
-                raise TypeError("Expected a RodConstitutiveLaw")
-            constitutive_law.validate(cross_section)
+            if "stiffness" in material.parameter_names:
+                if constitutive_law is not None:
+                    raise ValueError(
+                        "Prescribed sectional matrices already include constitutive corrections"
+                    )
+            else:
+                if constitutive_law is None:
+                    constitutive_law = RodConstitutiveLaw()
+                if not isinstance(constitutive_law, RodConstitutiveLaw):
+                    raise TypeError("Expected a RodConstitutiveLaw")
+                constitutive_law.validate(cross_section)
             length = _positive_scalar(length, "length")
             density = _positive_scalar(density, "density")
             if reference_strain is None:
