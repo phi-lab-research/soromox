@@ -40,7 +40,12 @@ from .coordinate_impedance import (
     CoordinateImpedanceWorkspace,
     allocate_impedance_workspace,
 )
-from .cuda.scheduling import CudaMechanicsBatch, bind_cuda_assembly, bind_cuda_trees
+from .cuda.scheduling import (
+    CudaMechanicsBatch,
+    bind_cuda_assembly,
+    bind_cuda_trees,
+    bind_strain_evaluation,
+)
 from .cuda.workspace import (
     CudaDenseStages,
     CudaRecursiveStages,
@@ -120,6 +125,7 @@ class _MechanicsBuffers:
         closure_frames: Pose nodes and optional recursive column sources by frame.
         cuda_frame_valid: Per-increment validity for a single deformable frame path.
         coupled_blocks: Whether implicit impedance changes the recursive partition.
+        cuda_strain: Component evaluation shared by motion and passive forces.
         bound_commands: Cached execution on stable internal arrays.
     """
 
@@ -161,6 +167,8 @@ class _MechanicsBuffers:
     """Flags for parallel frame evaluation on CUDA, indexed by increment and world."""
     coupled_blocks: bool = False
     """Implicit coupling changes the partition used by physical projection."""
+    cuda_strain: CudaMechanicsBatch | None = None
+    """Retain the direct layout’s sampled component table and launch."""
     bound_commands: dict[int, Callable[[], None]] = field(
         default_factory=dict, compare=False
     )
@@ -1110,6 +1118,12 @@ def _allocate_workspace(
                 and description.coordinate_impedance.coupled_joint_blocks
             ),
         )
+        if len(runtime.groups) == 1 and (
+            cuda_dense_stages is not None or cuda_recursive_stages is not None
+        ):
+            groups[model] = replace(
+                groups[model], cuda_strain=bind_strain_evaluation(groups[model])
+            )
     return Workspace(
         runtime,
         name,
@@ -1220,6 +1234,11 @@ def allocate_motion_workspace(
         motion_workspace.planar_columns = wp.empty(
             columns, dtype=wp.vec3d, device=device
         )
+    elif device.is_cuda and compute_columns:
+        # Consecutive projection threads read the same column in adjacent worlds.
+        motion_workspace.motion_columns = wp.empty(
+            (columns[1], columns[2], columns[0]), dtype=Vec6d, device=device
+        ).transpose((2, 0, 1))
     else:
         motion_workspace.motion_columns = wp.empty(columns, dtype=Vec6d, device=device)
     return motion_workspace

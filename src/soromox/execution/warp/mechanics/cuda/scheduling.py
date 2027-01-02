@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 import warp as wp
@@ -78,33 +78,57 @@ def _bind_site_columns(
     return len(pairs)
 
 
-def _bind_motion_group(
-    row: Any, traversal_data: traversal.Traversal, device: wp.Device
-) -> batches.MotionGroup:
-    """Bind the independent motion stages before tree traversal or assembly.
+def _bind_motion_group(buffers: _MechanicsBuffers) -> batches.MotionGroup:
+    """Prepare sampled strain in the same order for single and mixed layouts.
 
     Args:
-        row: Dense or recursive workspace descriptor.
-        traversal_data: Traversal defining sampled strain columns.
-        device: Device owning the tables.
+        buffers: Densely or recursively assembled mechanical layout.
 
     Returns:
-        Local motion descriptor independent of the boundary dimension.
+        Motion and component tables with their device allocations.
     """
+    stages = buffers.cuda_dense_stages or buffers.cuda_recursive_stages
+    dynamics = buffers.dynamics_workspace
+    assert stages is not None and dynamics is not None
+    model = buffers.layout.model
     group = batches.MotionGroup()
-    group.operands = row.operands
-    group.configuration_offset = row.configuration_offset
-    group.num_dofs = row.num_dofs
-    group.motion = row.motion
-    group.valid = row.valid
-    group.compute_rates = (
-        not row.dynamics.inertia_only and not row.dynamics.gravity_only
+    group.operands = buffers.packed_params
+    group.configuration_offset = (
+        buffers.config_start
+        + model.num_generalized_coordinates
+        - model.num_generalized_velocities
     )
-    group.dt = row.dynamics.dt
-    _bind_strain_components(group, traversal_data, device)
-    row.component_slots = group.component_slots
-    row.contractions = group.contractions
+    group.num_dofs = model.num_generalized_velocities
+    group.motion = buffers.motion_workspace
+    group.valid = stages.valid
+    group.compute_rates = not dynamics.inertia_only and not dynamics.gravity_only
+    group.dt = dynamics.dt
+    _bind_strain_components(group, stages.traversal, buffers.packed_params.device)
     return group
+
+
+def bind_strain_evaluation(buffers: _MechanicsBuffers) -> CudaMechanicsBatch | None:
+    """Bind the component pass before direct increment and mass kernels.
+
+    Args:
+        buffers: Stable operands and sampled traversal of one layout.
+
+    Returns:
+        Launch with retained tables, or None for an unsampled traversal.
+    """
+    group = _bind_motion_group(buffers)
+    if group.component_slots is None:
+        return None
+    basis = buffers.motion_workspace.strain_basis
+    basis.component_slots = group.component_slots
+    basis.contractions = group.contractions
+    device = buffers.packed_params.device
+    table = wp.array([group], dtype=batches.MotionGroup, device=device)
+    count = group.strain_column_ranges.size * group.operands.shape[0]
+    launches = _stage_launches(
+        table, (batches.contract_strain_components_cuda_kernel,), [(count,)]
+    )
+    return CudaMechanicsBatch(launches, 0, (group,))
 
 
 def _stage_launches(
@@ -255,7 +279,10 @@ def bind_cuda_assembly(
         row.weights = wp.empty(shape, dtype=wp.float64, device=device)
         motion = stages.traversal
         site_columns = _bind_site_columns(row, motion, device)
-        motion_groups.append(_bind_motion_group(row, motion, device))
+        motion_group = _bind_motion_group(group)
+        row.component_slots = motion_group.component_slots
+        row.contractions = motion_group.contractions
+        motion_groups.append(motion_group)
         descriptors.append(row)
         sizes.append(
             (
@@ -417,7 +444,10 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row.result = group.result
             row.block_status = stage.block_status_codes
             row.status = group.status_codes
-            motion_groups.append(_bind_motion_group(row, stage.traversal, device))
+            motion_group = _bind_motion_group(group)
+            row.component_slots = motion_group.component_slots
+            row.contractions = motion_group.contractions
+            motion_groups.append(motion_group)
             rows.append(row)
             stages.append(stage)
             counts.append(count)
@@ -559,7 +589,9 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 packed,
                 (
                     independent_blocks.assemble_independent_groups_cuda_kernel,
-                    independent_blocks.solve_independent_groups_cuda_kernel,
+                    independent_blocks.solve_kernel(
+                        max(row.factors.shape[2] for row in descriptors), packed=True
+                    ),
                 ),
                 list(sizes),
             )

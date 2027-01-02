@@ -15,6 +15,8 @@ from ..kernels.cuda import independent_blocks, transfers
 from ..kernels.cuda import recursive as tree_kernels
 from ..kernels.cuda.dense_solve import dense_threads_per_world
 from ..kernels.cuda.motion import (
+    compose_block_columns_cuda_kernel,
+    compose_block_poses_cuda_kernel,
     compose_terminal_motion_cuda_kernel,
     evaluate_strain_columns_cuda_kernel,
 )
@@ -43,6 +45,15 @@ def launch_cuda_increments(
     Returns:
         None. Write local motion and validity before spatial composition.
     """
+    if group.cuda_strain is not None:
+        for kernel, size, inputs in group.cuda_strain.launches:
+            submit.launch(
+                kernel,
+                dim=size,
+                inputs=inputs,
+                device=group.packed_params.device,
+                block_dim=32,
+            )
     submit.launch(
         kernels.evaluate_increments_cuda_kernel,
         dim=valid.shape,
@@ -235,6 +246,22 @@ def launch_cuda_tree_motion(
         device=device,
         block_dim=32,
     )
+    if recursive_stages.parallel_spatial_columns:
+        submit.launch(
+            compose_block_poses_cuda_kernel,
+            dim=num_worlds,
+            inputs=[group.motion_workspace, not group.dynamics_workspace.inertia_only],
+            device=device,
+            block_dim=32,
+        )
+        submit.launch(
+            compose_block_columns_cuda_kernel,
+            dim=(num_dofs, num_worlds),
+            inputs=[group.motion_workspace],
+            device=device,
+            block_dim=32,
+        )
+        return
     width = lanes_per_world(allocated_columns(group.motion_workspace).shape[2])
     for first_branch, count in recursive_stages.motion.levels:
         submit.launch(
@@ -310,7 +337,7 @@ def launch_cuda_tree_dynamics(
             block_dim=32,
         )
         submit.launch(
-            independent_blocks.solve_independent_cuda_kernel,
+            independent_blocks.solve_kernel(row.factors.shape[2], packed=False),
             dim=threads,
             inputs=[row],
             device=device,
