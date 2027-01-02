@@ -31,7 +31,11 @@ def eval_forward_dynamics(
 
 
 def solve_inertia(
-    matrix: Array, rhs: Array, solve_additional_loads: Array | None = None
+    matrix: Array,
+    rhs: Array,
+    solve_additional_loads: Array | None = None,
+    *,
+    symmetrize_input: bool = True,
 ) -> tuple[Array, Array]:
     """Factor physical or effective inertia once for all requested loads.
 
@@ -39,6 +43,8 @@ def solve_inertia(
         matrix: Symmetric inertia in velocity coordinates.
         rhs: One net effort or a matrix of load columns.
         solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
+        symmetrize_input: Set to False when assembly guarantees exact symmetry
+            and factorization can skip averaging the two triangles.
 
     Returns:
         Solution and the singularity flag for this world.
@@ -59,10 +65,14 @@ def solve_inertia(
             scale = scale[:, None]
         rhs = rhs * scale
     if solve_policy.get() == "mixed":
-        result = implicit_solve(matrix, rhs, solve_additional_loads)
+        result = implicit_solve(
+            matrix, rhs, solve_additional_loads, symmetrize_input=symmetrize_input
+        )
         singular = ~jnp.isfinite(result).all()
     else:
-        result, singular = cholesky_solve(matrix, rhs, solve_additional_loads)
+        result, singular = cholesky_solve(
+            matrix, rhs, solve_additional_loads, symmetrize_input=symmetrize_input
+        )
     if scale is not None:
         result = scale * result
     return result, singular
@@ -143,7 +153,14 @@ def solve_composite_inertia(
     lower_row, lower_column = np.tril_indices(count, -1)
     incoming = maps.reshape(count - 1, boundary, count, width).transpose(0, 2, 1, 3)
     lower = rows[lower_row, :, :boundary] @ incoming[lower_row - 1, lower_column]
-    blocks_by_index = jnp.concatenate((rows[:, :, boundary:], lower, lower.mT))
+    # Off-diagonal blocks already come in exact transpose pairs. Only
+    # diagonal blocks need averaging. In single precision, average after
+    # equilibration to preserve the rounding order at small pivots.
+    diagonal = rows[:, :, boundary:]
+    symmetrize_diagonal_blocks = blocks.dtype == jnp.float64
+    if symmetrize_diagonal_blocks:
+        diagonal = (diagonal + diagonal.mT) * 0.5
+    blocks_by_index = jnp.concatenate((diagonal, lower, lower.mT))
     order = np.diag(np.arange(count, dtype=np.int32))
     indices = np.arange(len(lower_row), dtype=np.int32) + count
     order[lower_row, lower_column] = indices
@@ -152,4 +169,9 @@ def solve_composite_inertia(
     force = rhs.reshape(num_dofs)
     if additional_loads is not None:
         force = jnp.column_stack((force, additional_loads.T))
-    return solve_inertia(matrix, force, solve_additional_loads)
+    return solve_inertia(
+        matrix,
+        force,
+        solve_additional_loads,
+        symmetrize_input=not symmetrize_diagonal_blocks,
+    )

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from soromox import model as sm
+from soromox.execution.jax.math.linear_algebra import solve_policy
 from soromox.execution.jax.mechanics import motion, recursive
 from soromox.execution.jax.mechanics.inertia import project_spatial_inertia
 from tests.cases.mechanisms import filtered_flexor
@@ -214,3 +215,76 @@ def test_composite_inertia_triangle(count: int) -> None:
         np.testing.assert_allclose(
             matrix @ actual, np.column_stack((force, extra.T)), atol=1e-11
         )
+
+
+@pytest.mark.parametrize("policy", ["autodiff", "mixed"])
+@pytest.mark.parametrize("additional", [None, True, False])
+def test_composite_inertia_derivative(policy: str, additional: bool | None) -> None:
+    """Check forward and reverse sensitivities of both triangles.
+
+    Args:
+        policy: Differentiate the factorization or use the implicit solve rule.
+        additional: Include extra loads, skip them or omit the extra columns.
+    """
+    blocks = np.tile(np.eye(5), (2, 1, 1))
+    links = np.zeros((2, 3, 5))
+    links[1, 0, 3] = 1.0
+    blocks[1, 0, 3] = blocks[1, 3, 0] = 0.25
+    loads = np.zeros((2, 5))
+    loads[:, 3:] = [[1.0, 2.0], [3.0, 4.0]]
+    # Only the last local diagonal block changes. The assembled inertia
+    # includes the transfer from the last link to its predecessor.
+    inertia = np.diag([2.0, 1.0, 1.0, 1.0])
+    inertia[0, 2] = inertia[2, 0] = 0.25
+    delta = np.zeros_like(inertia)
+    delta[2, 3] = delta[3, 2] = 0.5
+    rhs = loads[:, 3:].ravel()
+    extra = None
+    if additional is not None:
+        extra = np.array([[0.5, 1.0, 0.0, -1.0], [-0.5, 0.0, 2.0, 1.0]])
+        rhs = np.column_stack((rhs, extra.T if additional else np.zeros_like(extra.T)))
+    acceleration = np.linalg.solve(inertia, rhs)
+    expected = np.linalg.solve(inertia, -delta @ acceleration)
+    seed = np.arange(1, expected.size + 1, dtype=float).reshape(expected.shape)
+
+    def solve(local: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Solve the two coupled blocks.
+
+        Args:
+            local: Kinetic blocks on boundary and internal velocities.
+
+        Returns:
+            Internal accelerations and the singularity flag.
+        """
+        return recursive.solve_composite_inertia(
+            local,
+            jnp.asarray(loads),
+            jnp.asarray(links),
+            None if extra is None else jnp.asarray(extra),
+            additional,
+        )
+
+    token = solve_policy.set(policy)
+    try:
+        with jax.enable_x64(True):
+            compiled = jax.jit(solve)
+            local = jnp.asarray(blocks)
+            actual, pullback, failed = jax.vjp(compiled, local, has_aux=True)
+            assert not failed
+            np.testing.assert_allclose(actual, acceleration, rtol=1e-12, atol=1e-13)
+            (gradient,) = pullback(jnp.asarray(seed))
+            for row, column in ((3, 4), (4, 3)):
+                direction = jnp.zeros_like(local).at[1, row, column].set(1.0)
+                _, derivative, _ = jax.jvp(
+                    compiled, (local,), (direction,), has_aux=True
+                )
+                np.testing.assert_allclose(derivative, expected, rtol=1e-12, atol=1e-13)
+                np.testing.assert_allclose(
+                    gradient[1, row, column],
+                    np.vdot(seed, expected),
+                    rtol=1e-12,
+                    atol=1e-13,
+                )
+            assert compiled(local.at[1, 4, 4].set(0.0))[1]
+    finally:
+        solve_policy.reset(token)
