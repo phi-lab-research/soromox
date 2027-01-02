@@ -38,11 +38,12 @@ class MotionGroup:
         motion: Strain basis and local increment buffers.
         valid: Per-increment validity flags.
         compute_rates: Include velocity and bias terms.
+        compute_deviation: Include endpoint strain for passive forces.
         dt: Duration for the implicit material correction, zero for explicit forces.
         strain_column_ranges: Node, component and half-open range of active columns.
         strain_column_indices: Contributing columns in coefficient order.
         component_slots: Packed slot per node and component, or -1 for reference strain.
-        contractions: Two strain values, two rates and an endpoint deviation per slot.
+        contractions: Strain pairs with optional rates and endpoint deviation per slot.
     """
 
     operands: wp.array2d[wp.float64]
@@ -51,6 +52,7 @@ class MotionGroup:
     motion: MotionWorkspace
     valid: wp.array2d[int]
     compute_rates: bool
+    compute_deviation: bool
     dt: wp.float64
     strain_column_ranges: wp.array[wp.vec4i]
     strain_column_indices: wp.array[int]
@@ -78,7 +80,7 @@ class AssemblyGroup:
         stress: Material stress at each site.
         weights: Physical quadrature weights.
         component_slots: Packed slot per node and component, or -1 when inactive.
-        contractions: Two strains, two rates and one endpoint deviation.
+        contractions: Strain pairs with optional rates and endpoint deviation.
     """
 
     operands: wp.array2d[wp.float64]
@@ -190,7 +192,7 @@ def contract_strain_components_cuda_kernel(
         work_ends: Inclusive end of component work for each layout.
 
     Returns:
-        None. Store Magnus samples, rates and the implicit endpoint deviation.
+        None. Store Magnus samples and the rates and deviations requested.
     """
     index, local = locate_work(work_ends, wp.tid())
     group = motion_groups[index]
@@ -216,25 +218,35 @@ def contract_strain_components_cuda_kernel(
         column = group.strain_column_indices[i]
         a = basis.samples[row, column + shift, traversal.LEFT]
         b = basis.samples[row, column + shift, traversal.RIGHT]
-        endpoint = basis.samples[row, column + shift, traversal.END]
-        if component < 3 and steps[node, traversal.NORMALIZE] != wp.float64(0.0):
+        normalize = component < 3 and steps[node, traversal.NORMALIZE] != wp.float64(
+            0.0
+        )
+        if normalize:
             a = a / length
             b = b / length
-            endpoint = endpoint / length
         q = group.operands[world, group.configuration_offset + column]
-        v = group.operands[world, group.configuration_offset + group.num_dofs + column]
         left += a * q
         right += b * q
-        left_rate += a * v
-        right_rate += b * v
-        if group.dt > wp.float64(0.0):
-            q += group.dt * v
-        deviation += endpoint * q
+        if group.compute_rates:
+            v = group.operands[
+                world, group.configuration_offset + group.num_dofs + column
+            ]
+            left_rate += a * v
+            right_rate += b * v
+            if group.dt > wp.float64(0.0):
+                q += group.dt * v
+        if group.compute_deviation:
+            endpoint = basis.samples[row, column + shift, traversal.END]
+            if normalize:
+                endpoint = endpoint / length
+            deviation += endpoint * q
     group.contractions[slot, 0, world] = left
     group.contractions[slot, 1, world] = right
-    group.contractions[slot, 2, world] = left_rate
-    group.contractions[slot, 3, world] = right_rate
-    group.contractions[slot, 4, world] = deviation
+    if group.compute_rates:
+        group.contractions[slot, 2, world] = left_rate
+        group.contractions[slot, 3, world] = right_rate
+    if group.compute_deviation:
+        group.contractions[slot, 4, world] = deviation
 
 
 @wp.kernel

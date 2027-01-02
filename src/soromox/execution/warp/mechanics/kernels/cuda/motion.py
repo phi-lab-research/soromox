@@ -256,6 +256,82 @@ def _compose_pose(
 
 
 @wp.func
+def _compose_poses(
+    motion_workspace: MotionWorkspace, world: int, count: int, compute_bias: bool
+) -> None:
+    """Accumulate parent ordered increments, retaining the previous spatial pose.
+
+    Args:
+        motion_workspace: Relative increments and output poses.
+        world: Local row.
+        count: Number of internal nodes.
+        compute_bias: Include convective acceleration.
+
+    Returns:
+        None. Store each composed pose for subsequent columns.
+    """
+    previous = int(0)
+    base = SpatialMotion()
+    base.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
+    for index in range(count):
+        node = index + 1
+        if motion_workspace.terminal_nodes.shape[0] > 0:
+            node = motion_workspace.internal_nodes[index]
+        if motion_workspace.planar_poses.shape[0] > 0:
+            _compose_pose(motion_workspace, world, node, compute_bias)
+        else:
+            parent = int(motion_workspace.steps[node, traversal.PARENT])
+            if parent != previous:
+                base = motion_workspace.poses[world, parent]
+            base = compose(base, motion_workspace.poses[world, node], compute_bias)
+            motion_workspace.poses[world, node] = base
+            previous = node
+
+
+@wp.kernel
+def compose_block_poses_cuda_kernel(
+    motion: MotionWorkspace, compute_bias: bool
+) -> None:
+    """Propagate an independent spatial block before column transport.
+
+    Args:
+        motion: Block workspace including the identity root.
+        compute_bias: Include velocity dependent bias acceleration.
+
+    Returns:
+        None. Write all poses in parent order.
+    """
+    _compose_poses(motion, wp.tid(), motion.steps.shape[0] - 1, compute_bias)
+
+
+@wp.kernel
+def compose_block_columns_cuda_kernel(motion: MotionWorkspace) -> None:
+    """Transport one unshifted spatial column per thread.
+
+    Args:
+        motion: Completed poses and relative motion columns in a single block.
+
+    Returns:
+        None. Store each accumulated column, restoring its parent at forks.
+    """
+    column, world = wp.tid()
+    previous = int(0)
+    value = Vec6d()
+    for node in range(1, motion.steps.shape[0]):
+        parent = int(motion.steps[node, traversal.PARENT])
+        if previous != parent:
+            value = load_column(motion, world, parent, column)
+        start, stop = active_columns(motion, node)
+        if column >= start and column < stop:
+            value += transport(
+                load_motion(motion, world, parent),
+                load_column(motion, world, node, column),
+            )
+        store_column(motion, world, node, column, value)
+        previous = node
+
+
+@wp.func
 def compose_motion_cuda(
     world: int,
     packed_params: wp.array2d[wp.float64],
@@ -301,22 +377,7 @@ def compose_motion_cuda(
     compute_bias = (
         not dynamics_workspace.inertia_only and not dynamics_workspace.gravity_only
     )
-    previous = int(0)
-    base = SpatialMotion()
-    base.rotation = wp.diag(wp.vec3d(wp.float64(1.0)))
-    for index in range(count):
-        node = index + 1
-        if motion_workspace.terminal_nodes.shape[0] > 0:
-            node = motion_workspace.internal_nodes[index]
-        if motion_workspace.planar_poses.shape[0] > 0:
-            _compose_pose(motion_workspace, world, node, compute_bias)
-        else:
-            parent = int(motion_workspace.steps[node, traversal.PARENT])
-            if parent != previous:
-                base = motion_workspace.poses[world, parent]
-            base = compose(base, motion_workspace.poses[world, node], compute_bias)
-            motion_workspace.poses[world, node] = base
-            previous = node
+    _compose_poses(motion_workspace, world, count, compute_bias)
     # Refresh each rigid aggregate once before parallel site projection.
     if update_cached_params(dynamics_workspace, packed_params, world):
         for site in range(dynamics_workspace.rigid_group_sizes.shape[0]):

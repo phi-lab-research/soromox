@@ -429,6 +429,8 @@ def test_component_storage(device: str, name: str) -> None:
     group = work.groups[model]
     sites = group.cuda_dense_stages.sites
     inertia = name == "inertia_matrix"
+    samples = group.motion_workspace.strain_basis.contractions
+    assert samples.shape[1] == (4 if name == "coriolis_force" else 2)
     assert group.dynamics_workspace.terms.shape == (3, n**2 if inertia else n)
     assert sites.loads.shape[2] == (1 if inertia else n + 1)
     assert sites.loads.strides[1] == 8
@@ -566,6 +568,9 @@ def test_motion_column_edges(device: str, order: int, solver: str, cells: int) -
     )
     work = api.allocate_workspace(run, _FORWARD)
     group = work.groups[model]
+    assert group.cuda_strain is not None
+    if solver == "recursive":
+        assert group.cuda_recursive_stages.parallel_spatial_columns == (cells == 1)
     if solver == "recursive" and cells == 2:
         prefixes = group.factors.column_prefixes.numpy()
         assert np.any(prefixes[:, 2] == len(components) * (order + 1))
@@ -734,17 +739,19 @@ def test_packed_motion_replay(device: str, solver: str) -> None:
 
 
 @pytest.mark.parametrize("inertia_only", [False, True])
-def test_independent_panels(device: str, inertia_only: bool) -> None:
-    """Check unequal blocks across three panels and isolate a failed pivot.
+@pytest.mark.parametrize("second_width", [31, 32, 33, 63, 64, 67, 129])
+def test_independent_panels(device: str, inertia_only: bool, second_width: int) -> None:
+    """Check unequal blocks around panel boundaries and isolate a failed pivot.
 
     Args:
         device: Warp device used for the CUDA factorization.
         inertia_only: Retain the factor without consuming the supplied loads.
+        second_width: Coordinate count of the wider block.
     """
     if device == "cpu":
         pytest.skip("Cooperative panel factorization requires CUDA")
     rng = np.random.default_rng(37)
-    widths = (3, 67)
+    widths = (3, second_width)
     worlds = 3
     total = sum(widths)
     initial = np.zeros((worlds, total, max(widths)))
@@ -768,7 +775,7 @@ def test_independent_panels(device: str, inertia_only: bool) -> None:
     initial[1, -1, -1] = -1
     group.factors = wp.array(initial, dtype=wp.float64, device=device)
     wp.launch(
-        independent_blocks.solve_independent_cuda_kernel,
+        independent_blocks.solve_kernel(max(widths), packed=False),
         dim=128,
         inputs=[group],
         device=device,
