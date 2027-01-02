@@ -44,7 +44,7 @@ symmetric positive definite.
 
 ### PIDControl
 
-::: soromox.control.PIDControl
+::: soromox.control.legacy.PIDControl
     options:
       show_root_heading: true
       show_source: false
@@ -57,7 +57,7 @@ symmetric positive definite.
 
 Container for PID controller state (integral error).
 
-::: soromox.control.PIDControllerState
+::: soromox.control.legacy.PIDControllerState
     options:
       show_root_heading: true
       show_source: false
@@ -70,7 +70,7 @@ Container for PID controller state (integral error).
 
 ```python
 import jax.numpy as jnp
-from soromox.control import PIDControl, PIDControllerState
+from soromox.control.legacy import PIDControl, PIDControllerState
 
 # Create PID controller with diagonal gains
 pid = PIDControl(
@@ -105,7 +105,7 @@ The `ReferenceTrajectory` class provides a flexible way to specify desired traje
 
 ### ReferenceTrajectory
 
-::: soromox.control.ReferenceTrajectory
+::: soromox.control.legacy.ReferenceTrajectory
     options:
       show_root_heading: true
       show_source: false
@@ -120,7 +120,7 @@ The `ReferenceTrajectory` class provides a flexible way to specify desired traje
 
 ```python
 import jax.numpy as jnp
-from soromox.control import ReferenceTrajectory
+from soromox.control.legacy import ReferenceTrajectory
 
 # Time array
 ts = jnp.linspace(0, 10, 1000)
@@ -144,7 +144,7 @@ xdd_at_5 = ref_traj.xdd_des_fn(5.0)
 
 ```python
 import jax.numpy as jnp
-from soromox.control import ReferenceTrajectory
+from soromox.control.legacy import ReferenceTrajectory
 
 # Define trajectory as a function
 def x_des_fn(t):
@@ -165,7 +165,7 @@ xd_des_ts = ref_traj.xd_des_ts  # Auto-derived via JAX autodiff
 
 ```python
 import jax.numpy as jnp
-from soromox.control import ReferenceTrajectory
+from soromox.control.legacy import ReferenceTrajectory
 
 # For regulation, create a constant trajectory
 q_setpoint = jnp.array([0.5, 0.3])

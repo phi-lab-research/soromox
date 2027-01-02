@@ -11,6 +11,7 @@ from weakref import WeakKeyDictionary, WeakSet
 
 import numpy as np
 
+from .. import control as feedback
 from . import backends, defaults
 from .arrays import Control, Parameters, State, import_tree
 from .constraints import ConstrainedDynamics, collect_constraint_owners
@@ -90,6 +91,7 @@ class ModelRuntime(ConstrainedDynamics):
         self.backend = backend
         self._ops = backends.load_backend(backend)
         self.device = self._ops.select_device(device, dtype)
+        self._device_selector = device
         if num_threads is not None and (
             type(num_threads) is not int or num_threads < 1
         ):
@@ -1290,6 +1292,33 @@ class ModelRuntime(ConstrainedDynamics):
         return self.query("state_derivative")(
             params, state, control, external_force=external_force, errors=errors
         )
+
+    def controller(
+        self,
+        tracker: feedback.ImpedanceTracker,
+        *,
+        state_map: Any = None,
+        command_map: Any = None,
+    ) -> feedback.Controller:
+        """Bind a feedback law to the prepared plant.
+
+        Args:
+            tracker: Law for the plant or a nominal model.
+            state_map: Optional measurement projection into nominal coordinates.
+            command_map: Optional effort to plant command map.
+
+        Returns:
+            Controller with resolved model queries.
+        """
+        return feedback.Controller(self, tracker, state_map=state_map, command_map=command_map)
+
+    def allocate_control(self) -> Control:
+        """Allocate independent command storage.
+
+        Returns:
+            Full command rows in actuator order.
+        """
+        return self.control()
 
     def integrator(
         self,

@@ -275,13 +275,13 @@ $$
 
 ```python
 import jax.numpy as jnp
-from soromox.control import ReferenceTrajectory
+from soromox.control.legacy import ReferenceTrajectory
 from soromox.control.actuation_space import (
     PIDController,
     MixedStateFeedbackTracker,
     GravityCancellationRegulator,
 )
-from soromox.control import PIDControl
+from soromox.control.legacy import PIDControl
 from soromox.coordinate_transformations import ActuationSpaceDynamics
 
 # Assume `robot` is a soft robot system with independent actuator coordinates,

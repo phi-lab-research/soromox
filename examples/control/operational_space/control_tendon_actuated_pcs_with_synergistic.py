@@ -29,7 +29,7 @@ from soromox.rendering.config import (
 jax.config.update("jax_enable_x64", True)  # Double precision
 
 from soromox.actuation import ThreadlikeActuator, ThreadlikeRouting
-from soromox.control import (
+from soromox.control.legacy import (
     OperationalSpaceSynergisticController,
     PIDControl,
     PIDControllerState,

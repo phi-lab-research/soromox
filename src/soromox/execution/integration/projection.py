@@ -1,6 +1,7 @@
 """Project proposed configurations and velocities onto the model constraints."""
 
 from dataclasses import dataclass
+from typing import Any
 
 from ...model import CoordinateConstraint
 from ..arrays import Parameters, State
@@ -19,6 +20,18 @@ class ConstrainedIntegrator:
 
     projection_max_iterations: int = 8
     projection_tolerance: float | None = None
+
+    def closed_loop(self, controller: Any, *, control_dt: float | None = None) -> Any:
+        """Compose the plant with a prepared controller.
+
+        Args:
+            controller: Feedback bound to this plant.
+            control_dt: Hold period or None for continuous feedback.
+
+        Returns:
+            A closed loop with its own timing contract.
+        """
+        return controller.bind(self, control_dt)
 
     def project_trial_state(
         self,

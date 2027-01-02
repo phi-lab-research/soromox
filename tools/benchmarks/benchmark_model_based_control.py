@@ -27,7 +27,7 @@ import jax.numpy as jnp
 
 jax.config.update("jax_enable_x64", True)
 
-from soromox.control import PIDControl, ReferenceTrajectory  # noqa: E402
+from soromox.control.legacy import PIDControl, ReferenceTrajectory  # noqa: E402
 from soromox.control.actuation_space import (  # noqa: E402
     FeedforwardCompensationTracker as ActuationFeedforwardCompensationTracker,
 )

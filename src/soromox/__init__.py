@@ -2,6 +2,7 @@
 
 from importlib.metadata import version
 
+from . import control
 from .autodiff import (
     custom_jvp_enabled,
     custom_jvp_mode,
@@ -31,6 +32,7 @@ from .execution.integration import (
 __version__ = version("soromox")
 
 __all__ = [
+    "control",
     "Diffrax",
     "ExplicitRungeKutta",
     "IntegrationMethod",

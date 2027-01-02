@@ -1,6 +1,85 @@
 # Controllers
 
-This module provides model-based controllers for soft robots implemented in JAX. The controllers are designed for high-performance simulation and real-time control applications.
+## Bind a controller to a plant
+
+A tracker describes the nominal model. Bind it to the runtime to evaluate
+commands or run feedback. This example drives a unit inertia with one motor.
+
+```python
+import numpy as np
+import soromox as smx
+from soromox import model as sm
+
+body = sm.LinkSpec("wheel", mass=1.0, inertia_com=sm.diagonal_inertia(1, 1, 1))
+axle = sm.JointSpec.revolute("axle", axis=(0, 0, 1))
+motor = sm.ActuatorSpec(
+    "motor", model=sm.DirectEffort(),
+    transmission=sm.FixedRatioTransmission(axle.coordinate()),
+)
+plant = sm.ModelSpec(body, root_joint=axle, actuators=[motor]).build()
+tracker = smx.control.ComputedTorqueTracker(model=plant)
+```
+
+=== "JAX"
+
+    ```python
+    run = plant.prepare(backend="jax", num_worlds=2)
+    ```
+
+=== "Warp"
+
+    ```python
+    run = plant.prepare(backend="warp", num_worlds=2)
+    ```
+
+```python
+ctrl = run.controller(tracker)
+params = run.parameters()
+initial = run.state(params)
+memory = ctrl.state()
+row = lambda x: run.import_arrays(np.array([[x]], dtype=np.float32))
+gains = ctrl.parameters(kp=row(50), kd=row(10))
+target = ctrl.reference(q=row(0.1), v=row(0))
+command, diagnostics = ctrl.evaluate(params, gains, initial, memory, target)
+diagnostics.raise_if_failed()
+solver = run.integrator(smx.RK4(), dt=0.001)
+loop = solver.closed_loop(ctrl, control_dt=0.01)
+state, memory, held = loop.step(params, gains, initial, memory, target)
+```
+
+One sampled step holds a command for ten integration steps. Omit
+`control_dt` for continuous feedback. Each RK4 step then evaluates the
+controller at four stage states and returns the plant state and controller
+memory. These laws have empty memory. Filters belong to the plant.
+
+`ComputedTorqueTracker` evaluates inverse dynamics at the measurement.
+`FeedforwardCompensationTracker` evaluates it at the reference.
+`MixedStateFeedbackTracker` uses the measured Coriolis and damping
+matrices with the reference velocity. `GravityCancellationRegulator`
+adds the measured gravity effort to the feedback.
+
+`ImpedanceTracker` uses generalized coordinates.
+`OperationalSpaceImpedanceTracker` uses a frame's world position and
+linear velocity. `ActuationSpaceImpedanceTracker` works directly in
+signed transmission coordinates. Gains are diagonal in the chosen space.
+
+The default allocation solves the square actuation matrix in effort order.
+For a rectangular map supply `allocation(matrix, force)` on the tracker.
+For limited, filtered or unilateral drives supply a
+`command_map(run, params, state, efforts)` returning plant commands.
+A different nominal model also requires a
+`state_map(nominal, params, state)` returning the nominal state. Pass
+parameters from `ctrl.nominal` as `nominal_params` to each evaluation.
+The nominal runtime has the plant's world count, backend and precision.
+
+::: soromox.control.Controller
+
+::: soromox.control.ClosedLoop
+
+## Earlier JAX systems
+
+The original controllers for the systems interface are available in
+`soromox.control.legacy`.
 
 ## Overview
 
@@ -226,7 +305,7 @@ This clean separation means the two terms can be designed, tuned, and analyzed i
 
 The abstract base class for all controllers.
 
-::: soromox.control.BaseController
+::: soromox.control.legacy.BaseController
     options:
       show_root_heading: true
       show_source: false
@@ -239,7 +318,7 @@ The abstract base class for all controllers.
 
 This base class implements the model-based + feedback architecture described above. Subclasses override `model_based_term()` and/or `error_based_feedback_term()` to implement specific control strategies.
 
-::: soromox.control.ClosedFormModelBasedController
+::: soromox.control.legacy.ClosedFormModelBasedController
     options:
       show_root_heading: true
       show_source: false

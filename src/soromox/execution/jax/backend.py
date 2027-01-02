@@ -8,7 +8,7 @@ from ..actuation import queries as actuation
 from ..actuation.geometry import RouteGeometry
 from ..mechanics import queries as mechanics
 from ..queries import Query
-from . import constraints, integration
+from . import constraints, feedback, integration
 from .actuation import queries as projection
 from .derivatives import products
 from .devices import configure_workers, select_device
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from ..runtime import ModelRuntime
 
 __all__ = [
+    "feedback",
     "constraints",
     "products",
     "apply_configuration_operation",

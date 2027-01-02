@@ -18,7 +18,7 @@ from examples.control.configuration_space.track_umarm_with_feedforward_compensat
     simulate,
     tracking_metrics,
 )
-from soromox.control import ReferenceTrajectory
+from soromox.control.legacy import ReferenceTrajectory
 from soromox.systems import McKibbenActuatedUMArm, SystemState
 
 
