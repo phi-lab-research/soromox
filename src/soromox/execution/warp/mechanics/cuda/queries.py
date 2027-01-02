@@ -255,7 +255,7 @@ def launch_cuda_tree_motion(
         submit.launch(
             compose_block_columns_cuda_kernel,
             dim=(num_dofs, num_worlds),
-            inputs=[group.motion_workspace],
+            inputs=[group.motion_workspace, recursive_stages.has_fixed_transforms],
             device=device,
             block_dim=32,
         )

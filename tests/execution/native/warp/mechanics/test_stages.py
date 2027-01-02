@@ -743,6 +743,90 @@ def test_packed_bending_components(device: str, query: str) -> None:
     assert row.contractions.shape == (len(active), 5, 2)
 
 
+@pytest.mark.parametrize("plane", ["xy", None])
+@pytest.mark.parametrize("packed", [False, True])
+def test_fixed_transform_columns(device: str, plane: str | None, packed: bool) -> None:
+    """Transport columns through a rotated base and offset mass frames at forks.
+
+    Args:
+        device: CUDA device used for capture and replay.
+        plane: Use native planar storage for xy and spatial storage otherwise.
+        packed: Interleave the rod with a layout using dependent columns.
+    """
+    if device == "cpu":
+        pytest.skip("Parallel column propagation requires CUDA")
+    link = uniform_rod("rod", 0.2, strain_plane=plane)
+    mount = sm.JointSpec.fixed(
+        parent_xform=sm.Transform(xyz=(0.02, 0.01, 0.0), rpy=(0.0, 0.0, 0.35))
+    )
+    offset = sm.Transform(xyz=(0.01, 0.01, 0.0))
+    model = (
+        sm.ModelSpec(link, root_joint=mount, gravity=(0.0, -9.81, 0.0))
+        .with_inertias(
+            sm.InertiaSpec(
+                "sensor", link.frame(fraction=0.37).offset(offset), mass=0.01
+            ),
+            sm.InertiaSpec("payload", link.tip.offset(offset), mass=0.08),
+        )
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=3, strain_components=("kappa_z",)
+            )
+        )
+    )
+    models = [model, floating_rod_with_payload(), model] if packed else [model, model]
+    run = ModelRuntime.from_models(
+        models,
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    reference = model.prepare(
+        backend="warp",
+        device="cpu",
+        num_worlds=2,
+        dtype="float64",
+        forward_dynamics_solver="dense",
+    )
+    params, cpu_params = run.parameters(), reference.parameters()
+    state, cpu_state = run.state(params), reference.state(cpu_params)
+    work = api.allocate_workspace(run, _FORWARD)
+    stages = work.groups[model].cuda_recursive_stages
+    assert stages.parallel_motion_columns and stages.has_fixed_transforms
+    assert stages.elimination_config.is_planar == (plane == "xy")
+    assert stages.motion.nodes is None and stages.motion.ranges is None
+    if packed:
+        launches = {kernel.key: args for kernel, _, args in work._cuda_batch.launches}
+        assert (
+            launches["compose_group_columns_cuda_kernel"][0]
+            is launches["evaluate_increments_groups_cuda_kernel"][0]
+        )
+    out = api.allocate_output(run, _FORWARD)
+    status = run.status()
+    run.forward_dynamics(params, state, out=out, workspace=work)
+    with wp.ScopedCapture(device=device) as capture:
+        status.clear()
+        run.forward_dynamics(
+            params, state, out=out, status=status, workspace=work, errors="return"
+        )
+    rng = np.random.default_rng(24)
+    for _ in range(2):
+        q = rng.normal(0, 0.01, cpu_state.q.shape)
+        v = rng.normal(0, 0.1, cpu_state.v.shape)
+        for runtime, target in ((run, state[model]), (reference, cpu_state)):
+            target.assign(q=runtime.import_arrays(q), v=runtime.import_arrays(v))
+        wp.capture_launch(capture.graph)
+        status.raise_if_failed()
+        expected = reference.forward_dynamics(cpu_params, cpu_state)
+        np.testing.assert_allclose(
+            (out[model] if packed else out).numpy(),
+            expected.numpy(),
+            rtol=1e-8,
+            atol=1e-8,
+        )
+
+
 @pytest.mark.parametrize("solver", ["dense", "recursive"])
 def test_packed_motion_replay(device: str, solver: str) -> None:
     """Compare interleaved planar and floating rods with CPU dynamics after edits.

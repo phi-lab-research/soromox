@@ -163,18 +163,17 @@ def _stage_launches(
 
 
 def _motion_launches(
-    motion_groups: list[batches.MotionGroup], device: wp.Device
+    motion_groups: list[batches.MotionGroup], table: wp.array
 ) -> tuple[tuple[wp.Kernel, int, list], ...]:
     """Pack local motion across all layouts, including different boundary dimensions.
 
     Args:
         motion_groups: Local motion descriptors in execution order.
-        device: Device owning the descriptors.
+        table: Device copy shared with the column propagation pass.
 
     Returns:
         Contractions, increments and active strain columns with empty stages omitted.
     """
-    table = wp.array(motion_groups, dtype=batches.MotionGroup, device=device)
     sizes = []
     for group in motion_groups:
         count = group.operands.shape[0]
@@ -320,9 +319,10 @@ def bind_cuda_assembly(
         batches.assemble_groups_cuda_kernel,
         batches.solve_dense_groups_cuda_kernel,
     )
+    motion_table = wp.array(motion_groups, dtype=batches.MotionGroup, device=device)
     launches = _stage_launches(table, kernels, sizes)
     return CudaMechanicsBatch(
-        _motion_launches(motion_groups, device) + launches,
+        _motion_launches(motion_groups, motion_table) + launches,
         sum(g.cuda_dense_stages.term_count * len(g.layout.world_ids) for g in groups),
         (*descriptors, *motion_groups),
     )
@@ -406,7 +406,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
     launches = []
     owners = []
     motion_groups = []
-    column_groups = []
+    column_counts = []
     finishes = []
     # Each projection stage may have work in only one boundary dimension.
     projection: dict[wp.Kernel, dict[int, dict[int, tuple[int, list]]]] = {
@@ -463,8 +463,10 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row.component_slots = motion_group.component_slots
             row.contractions = motion_group.contractions
             motion_groups.append(motion_group)
-            if stage.parallel_motion_columns:
-                column_groups.append(motion_group)
+            motion_group.has_fixed_transforms = stage.has_fixed_transforms
+            column_counts.append(
+                (count * row.num_dofs if stage.parallel_motion_columns else 0,)
+            )
             rows.append(row)
             stages.append(stage)
             counts.append(count)
@@ -575,19 +577,16 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 ],
             )
         )
+    motion_table = wp.array(motion_groups, dtype=batches.MotionGroup, device=device)
     projection_launches = []
     for kernel, mixed in _TREE_PROJECTION_STAGES:
-        if kernel is tree_batches.compose_trees_cuda_kernel and column_groups:
-            # These layouts completed their poses during initialization.
-            # Remaining trees keep their original dependency levels.
-            column_table = wp.array(
-                column_groups, dtype=batches.MotionGroup, device=device
-            )
+        if kernel is tree_batches.compose_trees_cuda_kernel:
+            # Only layouts initialized with complete poses propagate columns here.
             projection_launches.extend(
                 _stage_launches(
-                    column_table,
+                    motion_table,
                     (batches.compose_group_columns_cuda_kernel,),
-                    [(g.num_dofs * g.operands.shape[0],) for g in column_groups],
+                    column_counts,
                 )
             )
         for depth in sorted(projection[kernel]):
@@ -631,7 +630,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             _stage_launches(table, (tree_batches.finish_trees_cuda_kernel,), counts)
         )
     return CudaMechanicsBatch(
-        _motion_launches(motion_groups, device) + tuple(launches),
+        _motion_launches(motion_groups, motion_table) + tuple(launches),
         0,
         (*owners, *motion_groups),
     )

@@ -38,6 +38,7 @@ class MotionGroup:
         num_dofs: Number of velocity coordinates in each world.
         motion: Strain basis and local increment buffers.
         valid: Per-increment validity flags.
+        has_fixed_transforms: Inherit parent columns at fixed transforms in the recursive pass.
         compute_rates: Include velocity and bias terms.
         compute_deviation: Include endpoint strain for passive forces.
         dt: Duration for the implicit material correction, zero for explicit forces.
@@ -52,6 +53,7 @@ class MotionGroup:
     num_dofs: int
     motion: MotionWorkspace
     valid: wp.array2d[int]
+    has_fixed_transforms: bool
     compute_rates: bool
     compute_deviation: bool
     dt: wp.float64
@@ -444,4 +446,6 @@ def compose_group_columns_cuda_kernel(
     index, local = locate_work(ends, wp.tid())
     group = groups[index]
     count = group.operands.shape[0]
-    compose_block_column(group.motion, local % count, local // count)
+    compose_block_column(
+        group.motion, local % count, local // count, group.has_fixed_transforms
+    )
