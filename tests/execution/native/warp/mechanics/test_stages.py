@@ -373,11 +373,13 @@ def test_planar_site_replay(device: str, dtype: str) -> None:
         .at[link]
         .set(length=run.import_arrays(np.array([0.15, 0.2], dtype=dtype)))
     )
+    reference_strain = np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]] * 2, dtype=dtype)
+    params = params.at[link].set(reference_strain=run.import_arrays(reference_strain))
     state = run.state(params)
     state.v.fill_(0.1)
     work = api.allocate_workspace(run, "dynamics_terms")
     stages = work.groups[model].cuda_dense_stages
-    assert stages.independent_planar_sites
+    assert stages.fuse_planar_motion_and_projection
     assert stages.valid.size == 0
     out = api.allocate_output(run, "dynamics_terms")
     status = run.status()
@@ -392,12 +394,21 @@ def test_planar_site_replay(device: str, dtype: str) -> None:
     evaluate()
     with wp.ScopedCapture(device=device) as capture:
         evaluate()
-    for length, bend in ((0.25, 0.2), (0.15, np.nan), (0.22, -0.1)):
+    for length, bend, twist in (
+        (0.25, 0.2, 0.0),
+        (0.15, np.nan, 0.0),
+        (0.15, 0.2, 0.1),
+        (0.22, -0.1, 0.0),
+    ):
+        # A finite twist passes input validation but violates the planar strain domain.
+        invalid = np.isnan(bend) or twist != 0
+        reference_strain[1, 0] = twist
+        params[link].reference_strain.assign(reference_strain)
         params[link].length.assign(np.array([0.15, length], dtype=dtype))
         state.q.assign(np.array([[0.5, 0.01, 0], [bend, -0.01, 0.02]], dtype=dtype))
         wp.capture_launch(capture.graph)
         np.testing.assert_array_equal(
-            status.code.numpy(), [0, StatusCode.INVALID_INPUT if np.isnan(bend) else 0]
+            status.code.numpy(), [0, StatusCode.INVALID_INPUT if invalid else 0]
         )
         for name in (
             "inertia_matrix",
@@ -406,7 +417,8 @@ def test_planar_site_replay(device: str, dtype: str) -> None:
             "passive_force",
         ):
             values = getattr(out, name).numpy()
-            if np.isnan(bend):
+            assert np.isfinite(values[0]).all()
+            if invalid:
                 assert np.isnan(values[1]).all()
             else:
                 reference = getattr(run, name)(params, state)

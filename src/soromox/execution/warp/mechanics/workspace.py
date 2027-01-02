@@ -1009,7 +1009,7 @@ def _allocate_workspace(
                 )
         if (
             cuda_dense_stages is not None
-            and not cuda_dense_stages.independent_planar_sites
+            and not cuda_dense_stages.fuse_planar_motion_and_projection
         ):
             internal, terminal = motion_traversal.partition_motion_nodes()
             if len(terminal):

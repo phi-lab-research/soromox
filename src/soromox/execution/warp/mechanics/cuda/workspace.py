@@ -32,7 +32,7 @@ class CudaDenseStages:
         num_inertia_tiles: Lower triangle work items per world.
         assembly_size: Number of inertia tiles and load entries per world.
         traversal: Static mass traversal used to bind component ranges.
-        independent_planar_sites: A direct planar query with one increment per mass site.
+        fuse_planar_motion_and_projection: Compute each independent leaf motion in its projection thread.
     """
 
     valid: wp.array
@@ -43,7 +43,7 @@ class CudaDenseStages:
     num_inertia_tiles: int
     assembly_size: int
     traversal: traversal.Traversal
-    independent_planar_sites: bool
+    fuse_planar_motion_and_projection: bool
 
 
 def use_cuda_projection(num_dofs: int, motion_traversal: traversal.Traversal) -> bool:
@@ -140,7 +140,7 @@ def allocate_cuda_dense_stages(
     # A site may advance its own motion only if no other site reads or
     # writes that node. Internal nodes require the ordered traversal.
     steps = motion_traversal.steps[1:]
-    independent_planar_sites = bool(
+    fuse_planar_motion_and_projection = bool(
         direct_layout
         and use_planar_storage
         and name == "dynamics_terms"
@@ -153,7 +153,7 @@ def allocate_cuda_dense_stages(
     )
     # Independent sites report failure through the existing mass field.
     valid = wp.empty(
-        (0 if independent_planar_sites else len(steps), num_worlds),
+        (0 if fuse_planar_motion_and_projection else len(steps), num_worlds),
         dtype=wp.int32,
         device=device,
     )
@@ -167,7 +167,7 @@ def allocate_cuda_dense_stages(
         tiles,
         tiles + num_loads,
         motion_traversal,
-        independent_planar_sites,
+        fuse_planar_motion_and_projection,
     )
 
 
