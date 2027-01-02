@@ -10,9 +10,15 @@ import warp as wp
 
 import soromox as smx
 from soromox import model as sm
-from soromox.execution.status import OPERATION_IDS
+from soromox.execution.status import OPERATION_IDS, StatusCode
 from soromox.execution.warp.integration import fixed
+from soromox.execution.warp.integration.cuda import partitioned, runge_kutta
+from soromox.execution.warp.integration.cuda.state_updates import (
+    StateUpdate,
+    update_threads,
+)
 from soromox.execution.warp.mechanics import queries, workspace
+from soromox.execution.warp.scheduling.cuda.ranges import lanes_per_world
 from tests.cases.mechanisms import (
     bending_rod,
     filtered_flexor,
@@ -921,4 +927,85 @@ def test_stage_acceptance(device: str, method: smx.IntegrationMethod) -> None:
     for key, field in expected._leaves.items():
         np.testing.assert_allclose(
             actual._leaves[key].numpy(), field.numpy(), rtol=1e-13, atol=1e-14
+        )
+
+
+@pytest.mark.parametrize("num_dofs", [3, 12, 36])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_endpoint_overflow(device: str, num_dofs: int, explicit: bool) -> None:
+    """Roll back the entire world when a nonzero lane overflows float32.
+
+    Args:
+        device: Warp device alias.
+        num_dofs: Coordinates per world, including a second pass over a row.
+        explicit: Use the explicit tableau kernel or the partitioned update.
+    """
+    if device == "cpu":
+        pytest.skip("Cooperative acceptance requires CUDA")
+    count = 33
+    fields = StateUpdate()
+    fields.lanes = lanes_per_world(num_dofs)
+    fields.world_ids = wp.array(np.arange(count)[::-1].copy(), dtype=int, device=device)
+    widths = {"q": num_dofs, "v": num_dofs, "actuator_state": 3, "time": 1}
+    for field, width in widths.items():
+        initial = wp.ones((count, width), dtype=wp.float64, device=device)
+        setattr(fields, field, initial)
+        setattr(fields, "next_" + field, wp.zeros_like(initial))
+    values = np.ones((count, num_dofs))
+    values[-1, -1] = 1e39
+    acceleration = wp.array(values, dtype=wp.float64, device=device)
+    codes = wp.zeros(count, dtype=int, device=device)
+    operations = wp.zeros_like(codes)
+    threads = update_threads(fields)
+    ends = wp.array([threads - 1], dtype=int, device=device)
+    step = OPERATION_IDS["fixed_step"]
+    dt = wp.float64(1.0)
+    if explicit:
+        rates = []
+        for rate in (fields.v, acceleration, fields.actuator_state):
+            entry = runge_kutta._WeightedRate()
+            entry.values = rate
+            entry.scale = dt
+            rates.append(entry)
+        kernel = runge_kutta.combine_stages_cuda_kernel
+        inputs = [
+            wp.array([fields], dtype=StateUpdate, device=device),
+            ends,
+            wp.array(rates, dtype=runge_kutta._WeightedRate, device=device),
+            1,
+            False,
+            dt,
+            dt,
+            True,
+            True,
+            codes,
+            operations,
+            step,
+        ]
+    else:
+        update = partitioned._EulerUpdate()
+        update.fields = fields
+        update.acceleration = acceleration
+        update.actuator_rate = fields.actuator_state
+        kernel = partitioned.commit_euler_cuda_kernel
+        inputs = [
+            wp.array([update], dtype=partitioned._EulerUpdate, device=device),
+            ends,
+            dt,
+            True,
+            codes,
+            operations,
+            OPERATION_IDS["forward_dynamics"],
+            step,
+        ]
+    wp.launch(kernel, dim=threads, inputs=inputs, device=device)
+    np.testing.assert_array_equal(
+        codes.numpy(), [StatusCode.INVALID_INPUT] + [0] * (count - 1)
+    )
+    np.testing.assert_array_equal(operations.numpy(), [step] + [0] * (count - 1))
+    for field in widths:
+        actual = getattr(fields, "next_" + field).numpy()
+        np.testing.assert_array_equal(actual[-1], 1.0)
+        np.testing.assert_array_equal(
+            actual[:-1], 3.0 if field == "q" and not explicit else 2.0
         )
