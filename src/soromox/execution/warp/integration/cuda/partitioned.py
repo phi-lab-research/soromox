@@ -1,9 +1,14 @@
 """Batch velocity and configuration updates across heterogeneous CUDA worlds."""
 
+from collections.abc import Callable
+from functools import partial
+
 import warp as wp
 
 from ....actuation.queries import StateDerivative
 from ....arrays import State
+from ....integration.partitioned import LinearlyImplicitEuler, SemiImplicitEuler
+from ....integration.protocols import StepOperator
 from ....status import OPERATION_IDS, StatusCode
 from ...mechanics.configuration import _RETRACT, apply_configuration_row
 from ...scheduling import commands as submit
@@ -131,24 +136,33 @@ def _supports_additive_update(state: State) -> bool:
     )
 
 
-def can_commit_euler(state: State) -> bool:
-    """Check whether a private rollout can consume the solve directly.
+def bind_fused_step(
+    operator: StepOperator, state: State, world_ids: dict
+) -> Callable | None:
+    """Bind a CUDA update that can validate and commit directly from stage rates.
 
     Args:
-        state: Accepted state in the precision of the mechanics workspace.
+        operator: Fixed step method used by the rollout.
+        state: Private accepted state in the mechanics workspace precision.
+        world_ids: Caller indices for each layout.
 
     Returns:
-        True for mixed CUDA layouts with additive updates and no projection.
+        A complete step for the two methods that drift with the updated
+        velocity. Other methods use their own proposals and the shared
+        trial state commit, even when they evaluate only one rate.
     """
     run = state.runtime
-    return (
-        run.device.is_cuda
+    if (
+        type(operator) in (SemiImplicitEuler, LinearlyImplicitEuler)
+        and run.device.is_cuda
         and len(run.groups) > 1
         and not run.has_constraints
         and run.device.runtime.tape is None
         and not run.device.is_capturing
         and _supports_additive_update(state)
-    )
+    ):
+        return partial(_advance_partitioned_euler, world_ids=world_ids)
+    return None
 
 
 @wp.kernel(enable_backward=False)
@@ -210,21 +224,21 @@ def commit_euler_cuda_kernel(
     buffers.next_time[row, 0] = buffers.time[row, 0]
 
 
-def commit_euler_cuda(
+def _advance_partitioned_euler(
     state: State,
-    rate: StateDerivative,
     dt: float,
+    *,
+    rates: Callable[[State, int], StateDerivative],
     status: WarpStatus,
     out: State,
-    *,
     world_ids: dict,
 ) -> tuple[State, WarpStatus]:
-    """Bind the final update to the local acceleration and diagnostic views.
+    """Evaluate one rate and commit the velocity update and drift together.
 
     Args:
         state: Last accepted working state.
-        rate: Stage rates, including the solved accelerations.
         dt: Integration interval in seconds.
+        rates: Evaluate a coupled derivative in the selected stage slot.
         status: Accumulated diagnostics, already reset at rollout entry.
         out: Independent working state for the next step.
         world_ids: Caller indices for each layout.
@@ -233,7 +247,8 @@ def commit_euler_cuda(
         Accepted working state and sticky diagnostics.
     """
     run = state.runtime
-    local_codes = submit.current_tables().local_solve_codes
+    local_codes = submit.current_tables().local_solve_codes = {}
+    rate = rates(state, 0)
     descriptors = []
     for model in run.groups:
         buffers = _PartitionedStepBuffers()

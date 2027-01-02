@@ -1,6 +1,7 @@
 # ruff: noqa: UP018
 """Warp proposal validation, rollback and sparse endpoint recording."""
 
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -11,7 +12,6 @@ import warp as wp
 from ...arrays import Control, Parameters, State
 from ...constraints import is_unilateral
 from ...integration import Continuation, Rollout
-from ...integration.partitioned import LinearlyImplicitEuler, SemiImplicitEuler
 from ...status import OPERATION_IDS
 from .. import groups
 from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
@@ -25,8 +25,7 @@ from ..scheduling.queries import retain_for_capture
 from ..status import WarpStatus
 from .acceptance import commit_trial_state_kernel
 from .cuda.partitioned import (
-    can_commit_euler,
-    commit_euler_cuda,
+    bind_fused_step,
     try_commit_trial_states,
 )
 
@@ -59,7 +58,7 @@ class _StepStorage:
     stages: tuple[_Stage, ...]
     trials: tuple[State, ...]
     world_ids: dict
-    packed_euler: bool
+    fused_step: Callable | None
 
 
 class _WorkingState(State):
@@ -302,11 +301,14 @@ def allocate_step_storage(
     run = integrator.runtime
     workspace = allocate_step_workspace(integrator)
 
-    packed_euler = (
-        rollout
-        and type(integrator.operator) in (SemiImplicitEuler, LinearlyImplicitEuler)
-        and workspace._cuda_batch is not None
-        and can_commit_euler(state)
+    world_ids = {
+        model: wp.array(rows, dtype=int, device=run.device)
+        for model, rows in run.groups.items()
+    }
+    fused_step = (
+        bind_fused_step(integrator.operator, state, world_ids)
+        if rollout and workspace._cuda_batch is not None
+        else None
     )
 
     def empty_state() -> State:
@@ -347,13 +349,10 @@ def allocate_step_storage(
     return _StepStorage(
         tuple(stage() for _ in range(integrator.operator.rate_count)),
         ()
-        if packed_euler
+        if fused_step is not None
         else tuple(empty_state() for _ in range(integrator.operator.trial_count)),
-        {
-            m: wp.array(rows, dtype=int, device=run.device)
-            for m, rows in run.groups.items()
-        },
-        packed_euler,
+        world_ids,
+        fused_step,
     )
 
 
@@ -471,12 +470,6 @@ class _StepSequence:
         for source_index, destination_index in directions:
             source = self.states[source_index]
             with submit.prepare(self.tables) as calls:
-                commit_euler = None
-                if self.scratch.packed_euler:
-                    self.tables.local_solve_codes = {}
-                    commit_euler = partial(
-                        commit_euler_cuda, world_ids=self.scratch.world_ids
-                    )
                 integrator._advance(
                     params,
                     source,
@@ -484,7 +477,7 @@ class _StepSequence:
                     self.status,
                     self.states[destination_index],
                     scratch=self.scratch,
-                    commit_euler=commit_euler,
+                    fused_step=self.scratch.fused_step,
                     projected=source if run.has_constraints and self.steps else None,
                 )
             self.steps.append(

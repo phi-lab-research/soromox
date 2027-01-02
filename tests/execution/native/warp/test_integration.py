@@ -605,6 +605,8 @@ def test_mixed_layout_steps(
             assert "update_velocities_cuda_kernel" not in kernels
             assert "commit_trial_states_cuda_kernel" not in kernels
         else:
+            assert storage.fused_step is None
+            assert "commit_euler_cuda_kernel" not in kernels
             assert "scatter_accelerations_cuda_kernel" in kernels
             assert "commit_trial_states_cuda_kernel" in kernels
         assert "contract_strain_components_cuda_kernel" in kernels
@@ -824,7 +826,7 @@ def test_euler_recording_modes(device: str) -> None:
     expected = solver.rollout(params, state, duration=2e-5)
     binding = solver._scratch.binding
     seq = binding.rollout.sequences[0]
-    assert seq.scratch.packed_euler and not seq.scratch.trials
+    assert seq.scratch.fused_step is not None and not seq.scratch.trials
     assert len(seq.steps) == 2
     assert len(seq.tables.pack_physical_fields) == 1
     with wp.Tape():
