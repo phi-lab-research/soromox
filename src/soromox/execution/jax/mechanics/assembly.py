@@ -182,7 +182,7 @@ def assemble(
     if name == "passive_force":
         return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid
 
-    frames, J, acceleration, ok = eval_mass_motion(
+    frames, columns, acceleration, ok = eval_mass_motion(
         dynamics_layout.mass_traversal,
         packed_params,
         physical,
@@ -193,8 +193,10 @@ def assemble(
         retained_columns=None if physical_inertia is None else physical_inertia.columns,
     )
     valid &= ok
-    angular_size = 1 if dynamics_layout.supports_planar_inertia else 3
-    angular, linear = J[:, :angular_size], J[:, angular_size:]
+    if dynamics_layout.supports_planar_inertia:
+        angular, linear = columns[:, :1], columns[:, 1:]
+    else:
+        angular, linear = columns
     gravity = -jnp.einsum("s,sin,i->n", mass, linear, packed_params[: linear.shape[1]])
     if name == "static_residual":
         return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid
@@ -224,5 +226,5 @@ def assemble(
                 "s,sin,si->n", mass, linear, acceleration[:, 3:]
             )
     if retain_inertia:
-        return DenseInertia(matrix, J), valid
+        return DenseInertia(matrix, columns), valid
     return DynamicsTerms(matrix, coriolis, gravity, passive_force), valid

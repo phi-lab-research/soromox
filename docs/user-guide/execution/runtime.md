@@ -42,7 +42,30 @@ JAX batches worlds with `vmap`. XLA schedules the compiled computation on
 CPU. To limit the CPUs available to JAX on Linux, set the process affinity
 before startup, for example with `taskset -c 0-7 python simulate.py` on a
 machine where CPUs 0 through 7 are available. This applies to the whole
-process. `JAX_NUM_CPU_DEVICES` sets the number of logical devices.
+process.
+
+### Split JAX worlds across CPUs
+
+For independent worlds, you can give JAX a one-dimensional device mesh
+named `world`. Set `JAX_NUM_CPU_DEVICES=4` before starting Python to try four
+logical CPU devices. They share the CPUs available to the process. XLA
+schedules worker threads independently.
+
+```python
+import jax
+
+cpus = jax.local_devices(backend="cpu")
+mesh = jax.make_mesh((len(cpus),), ("world",), devices=cpus)
+runtime = model.prepare(backend="jax", device=mesh, num_worlds=256)
+```
+
+Fixed step rollouts distribute worlds for the whole interval. Compiled
+mechanics queries also partition the batch when the world count divides
+evenly across devices. Shared inputs stay replicated. Compare warmed timings
+with `device="cpu"` using the same CPU affinity and call
+`jax.block_until_ready` on the result before stopping the timer.
+
+### Evaluate a query
 
 Call `runtime.forward_kinematics(params, state, target=rod.tip)` directly to
 evaluate the tip pose. For repeated calls, you can bind the same operation

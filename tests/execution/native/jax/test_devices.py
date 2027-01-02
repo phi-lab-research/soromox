@@ -260,3 +260,75 @@ def test_compiled_mesh_dynamics(
 
     for actual, expected in zip(evaluate(world_mesh), evaluate("cpu"), strict=True):
         np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("solver", ["dense", "recursive"])
+def test_spatial_mesh_rollout(world_mesh: jax.sharding.Mesh, solver: str) -> None:
+    """Check spatial inertia, integration and a directional derivative across CPUs.
+
+    Args:
+        world_mesh: Two logical CPU devices sharing the world axis.
+        solver: Factorization for the linearly implicit steps.
+    """
+    first, second = uniform_rod("first", 0.2), uniform_rod("second", 0.12)
+    model = (
+        sm.ModelSpec(first)
+        .attach(second, parent=first.tip)
+        .with_inertias(sm.InertiaSpec("load", second.tip, 0.01, com=(0.01, 0.02, 0.03)))
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=1, strain_components=("kappa_y", "kappa_z")
+            )
+        )
+    )
+
+    def evaluate(device: str | jax.sharding.Mesh) -> tuple:
+        """Differentiate an endpoint with respect to its starting coordinates.
+
+        Args:
+            device: Single CPU or world mesh.
+
+        Returns:
+            Inertia matrices, terminal velocities and their directional derivatives.
+        """
+        run = model.prepare(
+            backend="jax",
+            device=device,
+            num_worlds=4,
+            dtype="float64",
+            forward_dynamics_solver=solver,
+        )
+        params = run.parameters()
+        state = run.state(params)
+        integrator = run.integrator(smx.LinearlyImplicitEuler(), dt=1e-5)
+        q = run.import_arrays(
+            np.arange(state.q.size, dtype=np.float64).reshape(state.q.shape) * 0.001
+        )
+
+        def simulate(positions: jax.Array) -> tuple[jax.Array, jax.Array]:
+            """Return the kinetic form and endpoint.
+
+            Args:
+                positions: Initial configuration in each world.
+
+            Returns:
+                Inertia matrices and terminal velocities.
+            """
+            initial = run.state(params, q=positions)
+            inertia = run.inertia_matrix(params, initial, errors="return")[0]
+            result, _ = integrator.rollout(
+                params, initial, duration=2e-5, errors="return"
+            )
+            return inertia, result.continuation.state.v
+
+        return jax.jit(lambda x: jax.jvp(simulate, (x,), (x,)))(q)
+
+    with jax.enable_x64(True):
+        expected = evaluate("cpu")
+        actual = evaluate(world_mesh)
+    for value, reference in zip(
+        jax.tree.leaves(actual), jax.tree.leaves(expected), strict=True
+    ):
+        assert np.isfinite(value).all()
+        assert np.linalg.norm(reference) > 0
+        np.testing.assert_allclose(value, reference, rtol=1e-9, atol=1e-11)
