@@ -143,3 +143,50 @@ def test_endpoint_history() -> None:
     ):
         np.testing.assert_array_equal(actual, expected[:, -1:])
         np.testing.assert_array_equal(actual[:, 0], last)
+
+
+@pytest.mark.parametrize("save_at", [(0.0,), (0.003,), (0.0, 0.003)])
+def test_compiled_boundaries(save_at: tuple[float, ...]) -> None:
+    """Check saved boundaries and command gradients against a full trajectory.
+
+    Args:
+        save_at: Initial time, terminal time or both.
+    """
+    run = rotor().prepare(backend="jax", device="cpu", num_worlds=2)
+    solver = run.integrator(smx.SemiImplicitEuler(), dt=0.001)
+    params = run.parameters()
+    initial = run.state(params)
+
+    def evaluate(command: jax.Array, *, full: bool) -> tuple[jax.Array, jax.Array]:
+        """Consume the requested states and the continuation inside JIT.
+
+        Args:
+            command: Held motor commands.
+            full: Gather the same samples from all accepted steps.
+
+        Returns:
+            Scalar loss and diagnostic codes for each world.
+        """
+        result, status = solver.rollout(
+            params,
+            initial,
+            run.control(motor=command),
+            duration=0.003,
+            save_at=None if full else save_at,
+            save_dt=0.001 if full else None,
+            errors="return",
+        )
+        history = result.state.v
+        if full:
+            history = history[:, jnp.asarray([round(t / 0.001) for t in save_at])]
+        return jnp.sum(history) + jnp.sum(result.continuation.state.v), status.code
+
+    command = jnp.array([[1.0], [2.0]], dtype=initial.v.dtype)
+    consume = jax.jit(
+        jax.value_and_grad(evaluate, has_aux=True), static_argnames="full"
+    )
+    (result, codes), gradient = consume(command, full=False)
+    (reference, expected_codes), expected_gradient = consume(command, full=True)
+    np.testing.assert_array_equal(codes, expected_codes)
+    np.testing.assert_allclose(result, reference)
+    np.testing.assert_allclose(gradient, expected_gradient)

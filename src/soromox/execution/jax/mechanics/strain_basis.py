@@ -1,5 +1,7 @@
 """Sampled and polynomial fields in cell coordinates."""
 
+from collections.abc import Callable
+
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
@@ -38,78 +40,85 @@ def eval_strain_basis(
     return jnp.where(mask[:, None, :] & axes, values[:, None, :], 0.0)
 
 
-def eval_strain_delta(
+def sample_strain_basis(
     motion_traversal: traversal.Traversal,
     rows: np.ndarray,
     fraction: Array,
     packed_params: Array,
-    q: Array,
     slot: int,
     *,
     local_columns: np.ndarray | None = None,
-) -> Array:
-    """Apply active strain modes to one configuration or a batch of directions.
+    planar: bool = False,
+) -> Callable[[Array], Array]:
+    """Sample the active modes once for displacement, velocity and directions.
 
     Args:
         motion_traversal: Static basis tables.
         rows: Backbone intervals in sampling order.
         fraction: Normalized coordinates within the links.
         packed_params: Physical parameters of this world.
-        q: Coordinates (nv,) or compressed directions (nv, columns).
         slot: Sampling location within the integration interval.
-        local_columns: Static index of the unit direction in each row of a
-            canonical direction matrix. Omit for general direction matrices.
+        local_columns: Local index of each canonical direction, if available.
+        planar: Restrict the output to angular z and linear x and y.
 
     Returns:
-        Six strain variations per interval, retaining any trailing direction axis.
+        A function applying the sampled strain map to a vector or matrix.
     """
     starts = rows[:, traversal.START].astype(int)
     widths = rows[:, traversal.STOP].astype(int) - starts
     width = int(widths.max())
-    if not width:
-        return jnp.zeros((len(rows), 6, *q.shape[1:]), dtype=q.dtype)
     active = np.arange(width) < widths[:, None]
     columns = np.where(active, starts[:, None] + np.arange(width), 0)
     components = np.where(active, motion_traversal.strain_basis.components[columns], -1)
     weights = _mode_values(
         motion_traversal,
-        jnp.asarray(rows, dtype=q.dtype),
+        jnp.asarray(rows, dtype=packed_params.dtype),
         fraction,
         packed_params,
         slot,
         columns,
         components,
     )
-    if q.ndim == 2:
-        # Contract local basis columns directly. No interval needs a map
-        # with one column for every coordinate in the entire mechanism.
-        axes = np.arange(6)[:, None] == components[:, None, :]
-        basis = jnp.where(axes, weights[:, None, :], 0.0)
-        # With full blocks in local order the gathered direction matrix
-        # is the identity at every sample. Check only static layout data.
-        if (
-            local_columns is not None
-            and width == q.shape[1]
-            and np.all(active)
-            and np.all(local_columns[columns] == np.arange(width))
-        ):
-            return basis
-        return basis @ q[columns]
-    values = weights * q[columns]
-    if np.all(components == components[:1]):
-        # Homogeneous cells have the same compact component slices at every site.
-        zero = jnp.zeros_like(fraction)
-        return jnp.stack(
-            [
-                values[:, np.flatnonzero(components[0] == axis)].sum(axis=1)
-                if axis in components[0]
-                else zero
-                for axis in range(6)
-            ],
-            axis=1,
-        )
-    selector = np.arange(6)[:, None] == components[:, None, :]
-    return jnp.sum(jnp.where(selector, values[:, None, :], 0), axis=-1)
+    axes = np.arange(2, 5) if planar else np.arange(6)
+    selector = axes[:, None] == components[:, None, :]
+
+    def apply(q: Array) -> Array:
+        """Contract the active columns at each sample.
+
+        Args:
+            q: Coordinates (nv,) or directions (nv, columns).
+
+        Returns:
+            Strains per interval with any trailing direction axis preserved.
+        """
+        if not width:
+            return jnp.zeros((len(rows), len(axes), *q.shape[1:]), dtype=q.dtype)
+        if q.ndim == 2:
+            basis = jnp.where(selector, weights[:, None, :], 0.0)
+            # A full block of canonical directions is already in local order.
+            if (
+                local_columns is not None
+                and width == q.shape[1]
+                and np.all(active)
+                and np.all(local_columns[columns] == np.arange(width))
+            ):
+                return basis
+            return basis @ q[columns]
+        values = weights * q[columns]
+        if np.all(components == components[:1]):
+            zero = jnp.zeros_like(fraction)
+            return jnp.stack(
+                [
+                    values[:, np.flatnonzero(components[0] == axis)].sum(axis=1)
+                    if axis in components[0]
+                    else zero
+                    for axis in axes
+                ],
+                axis=1,
+            )
+        return jnp.sum(jnp.where(selector, values[:, None, :], 0), axis=-1)
+
+    return apply
 
 
 def _mode_values(
