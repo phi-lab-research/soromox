@@ -1,5 +1,7 @@
 """Warp open tree mechanics, mixed model batches and CUDA replay."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import warp as wp
@@ -11,7 +13,9 @@ from soromox import (
     SemiImplicitEuler,
 )
 from soromox import model as sm
+from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
+from soromox.execution.warp.mechanics.cuda.scheduling import bind_cuda_trees
 from soromox.execution.warp.mechanics.kernels.cuda import block_elimination
 from soromox.execution.warp.mechanics.queries import factor_inertia
 from tests.cases.mechanisms import (
@@ -563,6 +567,80 @@ def test_packed_branch_recovery(device: str, order: int, plane: str | None) -> N
         np.testing.assert_allclose(
             result[model].numpy(), expected, atol=1e-8, rtol=1e-8
         )
+
+
+@pytest.mark.parametrize("strided", [False, True])
+def test_packed_branch_status(device: str, strided: bool) -> None:
+    """Propagate competing child failures after a full warp of mass sites.
+
+    Args:
+        device: CUDA device executing packed elimination.
+        strided: Supply a padded factor view to exercise general indexing.
+    """
+    if device == "cpu":
+        pytest.skip("Packed CUDA branch scheduling")
+    trunk, left, right = (uniform_rod(name, 0.2) for name in ("trunk", "left", "right"))
+    bend = sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    rod = (
+        sm.ModelSpec(trunk)
+        .attach(left, parent=trunk.tip)
+        .attach(right, parent=trunk.tip)
+        .build(
+            spatial_discretization={
+                trunk: sm.GVS.legendre(
+                    order=0,
+                    strain_components=("kappa_y", "kappa_z"),
+                    quadrature=sm.GaussLegendre(points=33),
+                ),
+                left: bend,
+                right: bend,
+            }
+        )
+    )
+    other = hinged_tree()
+    run = ModelRuntime.from_models(
+        [rod, other, rod, rod],
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    work = api.allocate_workspace(run, "forward_dynamics")
+    group = work.groups[rod]
+    if strided:
+        factors = group.factors
+        worlds, dofs, width = factors.local_ldl_factors.shape
+        padded = wp.empty((worlds, dofs, width + 1), dtype=wp.float64, device=device)
+        factors.local_ldl_factors = padded[:, :, :width]
+        work = replace(work, _cuda_batch=bind_cuda_trees(list(work.groups.values())))
+    packed = any(
+        kernel.key.endswith("eliminate_packed_branches_cuda_kernel")
+        for kernel, _, _ in work._cuda_batch.launches
+    )
+    assert packed == (not strided)
+    params = run.parameters()
+    state = run.state(params)
+    state[rod].q.fill_(0.01)
+    expected = run.forward_dynamics(params, state)[rod].numpy()
+    edited = params.at[rod][left].set(
+        density=run.import_arrays(np.array([1000.0, 0.0, 0.0]))
+    )
+    edited = edited.at[rod][right].set(
+        density=run.import_arrays(np.array([1000.0, 1000.0, -1.0]))
+    )
+    failed, status = run.forward_dynamics(
+        edited, state, workspace=work, errors="return"
+    )
+    np.testing.assert_array_equal(
+        status.code.numpy(), [0, 0, StatusCode.SINGULAR, StatusCode.INVALID_INPUT]
+    )
+    np.testing.assert_array_equal(
+        group.cuda_recursive_stages.block_status_codes.numpy()[0],
+        [0, StatusCode.SINGULAR, StatusCode.INVALID_INPUT],
+    )
+    assert np.isnan(failed[rod].numpy()[1:]).all()
+    recovered = run.forward_dynamics(params, state, workspace=work)
+    np.testing.assert_allclose(recovered[rod].numpy(), expected, atol=1e-10, rtol=1e-10)
 
 
 def test_independent_root_blocks(device: str) -> None:

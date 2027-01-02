@@ -7,6 +7,38 @@ auto publish = [&](int status) {
         wp::index(block_status_codes, block, world) = status;
     __syncwarp(mask);
 };
+auto descriptor = [&](int field) { return wp::index(factors.elimination_blocks, block, field); };
+const int first_source = descriptor(4);
+const int end_source = descriptor(5);
+
+// Each lane checks one source. Visit batches in source order so the first
+// failing child wins, unless any child or mass reports invalid input.
+int code = 0;
+for (int begin = first_source; begin < end_source; begin += group_size) {
+    const int item = begin + lane;
+    int error = 0;
+    if (item < end_source) {
+        const int site = wp::index(factors.block_sources, item, 1);
+        if (site < 0) {
+            const int child = wp::index(factors.block_sources, item, 2);
+            error = wp::index(block_status_codes, child, world);
+        } else {
+            const int physical = dynamics.active_site_indices.shape[0] > 0
+                ? wp::index(dynamics.active_site_indices, site) : site;
+            if (wp::index(dynamics.masses, world, physical).mass < 0.0)
+                error = invalid_code;
+        }
+    }
+    const unsigned failed = __ballot_sync(mask, error != 0);
+    if (failed) {
+        if (__any_sync(mask, error == invalid_code)) {
+            code = invalid_code;
+            break;
+        }
+        if (code == 0)
+            code = __shfl_sync(mask, error, __ffs(failed) - 1);
+    }
+}
 if (code != 0) {
     publish(code);
     return;
@@ -21,7 +53,6 @@ auto row_of = [&](int entry) {
     // At large offsets float rounding can put the last entry in the next row.
     return row - (triangle(row) > entry);
 };
-auto descriptor = [&](int field) { return wp::index(factors.elimination_blocks, block, field); };
 const int first = descriptor(0);
 const int width = descriptor(1) - first;
 const bool has_parent = descriptor(2) >= 0;
@@ -97,8 +128,6 @@ __shared__ double momenta[shared_width * boundary_width * groups];
 auto momentum = [&](int row, int axis) -> double& {
     return momenta[(row * boundary_width + axis) * groups + group];
 };
-const int first_source = descriptor(4);
-const int end_source = descriptor(5);
 for (int item = first_source; item < end_source; ++item) {
     const int site = wp::index(factors.block_sources, item, 1);
     if (site >= 0) {

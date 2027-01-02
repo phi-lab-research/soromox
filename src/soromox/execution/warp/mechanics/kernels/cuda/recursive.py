@@ -690,6 +690,44 @@ def recover_cuda_branch(
             )
 
 
+@wp.func
+def refresh_block_material_cuda(
+    dynamics_workspace: DynamicsWorkspace,
+    recursive_factors: Any,
+    world: int,
+    block: int,
+    lane: int,
+    groups: int,
+) -> None:
+    """Refresh implicit material terms owned by this block.
+
+    Args:
+        dynamics_workspace: Cached material entries and invalidation flags.
+        recursive_factors: Local coordinate ranges.
+        world: Layout local world index.
+        block: Coordinate block in the inward pass.
+        lane: Thread within this cooperative group.
+        groups: Interleaved worlds per warp.
+
+    Returns:
+        None. Synchronize the group before reading the updated rows.
+    """
+    if (
+        dynamics_workspace.refresh_material_corrections.shape[0] > 0
+        and dynamics_workspace.refresh_material_corrections[world] != 0
+    ):
+        # Every block owns a disjoint set of rows. Synchronize
+        # before the native pass distributes entries over lanes.
+        first = recursive_factors.elimination_blocks[block, 0]
+        stop = recursive_factors.elimination_blocks[block, 1]
+        for row in range(first + lane, stop, 32 // groups):
+            for column in range(
+                dynamics_workspace.material_correction_rows[row][0], row + 1
+            ):
+                material_inertia_entry(dynamics_workspace, world, row, column)
+        sync_recovery_cuda(groups)
+
+
 def _make_elimination_kernels(
     elimination_config: EliminationConfig,
 ) -> tuple[wp.Kernel, wp.Kernel]:
@@ -770,54 +808,37 @@ def _make_elimination_kernels(
         for step in range(ranges[branch + 1] - ranges[branch]):
             block = nodes[ranges[branch + 1] - 1 - step]
             code = int(0)
-            for item in range(
-                recursive_factors.elimination_blocks[block, 4],
-                recursive_factors.elimination_blocks[block, 5],
-            ):
-                site = recursive_factors.block_sources[item, 1]
-                if site < 0:
-                    # A failed child has no usable condensed boundary inertia.
-                    child_code = block_status_codes[
-                        recursive_factors.block_sources[item, 2], world
-                    ]
-                    if code == 0 or child_code == _INVALID:
-                        code = child_code
-                elif wp.static(use_projected_sites):
-                    if dynamics_workspace.masses[
-                        world, resolve_cuda_site_index(dynamics_workspace, site)
-                    ].mass < wp.float64(0.0):
-                        code = _INVALID
-                elif dynamics_workspace.rigid_group_sizes[site] == 0:
-                    mass = eval_site_mass_properties(
-                        dynamics_workspace,
-                        motion_workspace,
-                        packed_params,
-                        world,
-                        configuration_offset,
-                        num_dofs,
-                        site,
-                        True,
-                    )
-                    if mass.mass < wp.float64(0.0):
-                        code = _INVALID
-                    dynamics_workspace.masses[world, site] = mass
-            if wp.static(use_projected_sites):
-                if (
-                    dynamics_workspace.refresh_material_corrections.shape[0] > 0
-                    and dynamics_workspace.refresh_material_corrections[world] != 0
+            if wp.static(not use_projected_sites):
+                for item in range(
+                    recursive_factors.elimination_blocks[block, 4],
+                    recursive_factors.elimination_blocks[block, 5],
                 ):
-                    # Every block owns a disjoint set of rows. Synchronize
-                    # before the native pass distributes entries over lanes.
-                    first = recursive_factors.elimination_blocks[block, 0]
-                    stop = recursive_factors.elimination_blocks[block, 1]
-                    for row in range(first + lane, stop, 32 // groups):
-                        for column in range(
-                            dynamics_workspace.material_correction_rows[row][0], row + 1
-                        ):
-                            material_inertia_entry(
-                                dynamics_workspace, world, row, column
-                            )
-                    sync_recovery_cuda(groups)
+                    site = recursive_factors.block_sources[item, 1]
+                    if site < 0:
+                        # A failed child has no usable condensed boundary inertia.
+                        child_code = block_status_codes[
+                            recursive_factors.block_sources[item, 2], world
+                        ]
+                        if code == 0 or child_code == _INVALID:
+                            code = child_code
+                    elif dynamics_workspace.rigid_group_sizes[site] == 0:
+                        mass = eval_site_mass_properties(
+                            dynamics_workspace,
+                            motion_workspace,
+                            packed_params,
+                            world,
+                            configuration_offset,
+                            num_dofs,
+                            site,
+                            True,
+                        )
+                        if mass.mass < wp.float64(0.0):
+                            code = _INVALID
+                        dynamics_workspace.masses[world, site] = mass
+            if wp.static(use_projected_sites):
+                refresh_block_material_cuda(
+                    dynamics_workspace, recursive_factors, world, block, lane, groups
+                )
                 eliminate_projected_block(
                     packed_params,
                     configuration_offset,
@@ -830,7 +851,6 @@ def _make_elimination_kernels(
                     block,
                     lane,
                     result,
-                    code,
                     block_status_codes,
                 )
             else:

@@ -1,5 +1,7 @@
 """Share motion and dependency levels across independent CUDA trees."""
 
+from dataclasses import replace
+from functools import cache
 from typing import Any
 
 import warp as wp
@@ -13,14 +15,21 @@ from ...recursive import (
     SpatialBlockSiteContributions,
     SpatialRecursiveFactors,
 )
-from .block_elimination import world_and_lane
+from .block_elimination import (
+    EliminationConfig,
+    has_packed_strides,
+    make_block_elimination_cuda,
+    world_and_lane,
+)
 from .recursive import (
+    PACKED_ELIMINATION_KERNELS,
     compose_branches_cuda,
     finish_tree_cuda,
     initialize_tree_cuda,
     project_block_column_cuda,
     project_block_sites_cuda,
     recover_cuda_branch,
+    refresh_block_material_cuda,
 )
 
 
@@ -448,3 +457,82 @@ def finish_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
     index, local = locate_work(ends, wp.tid())
     row = rows[index]
     finish_tree_cuda(local, row.block_status, row.result, row.status)
+
+
+def elimination_kernel(config: EliminationConfig, rows: list[Any]) -> wp.Kernel:
+    """Bind the shared triangle to the widest connected block in this launch.
+
+    Args:
+        config: Boundary dimension and maximum shared storage capacity.
+        rows: Active layouts with the same elimination configuration.
+
+    Returns:
+        A packed cooperative kernel or the general kernel for scalar or strided layouts.
+    """
+    if config.threads_per_group == 1 or not all(
+        has_packed_strides(row) for row in rows
+    ):
+        return PACKED_ELIMINATION_KERNELS[config]
+    width = max(row.factors.local_ldl_factors.shape[2] for row in rows)
+    return _packed_elimination_kernel(
+        replace(config, shared_width=min(width, config.shared_width))
+    )
+
+
+@cache
+def _packed_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
+    """Specialize packed storage once per boundary dimension and shared width.
+
+    Args:
+        config: Cooperative block dimensions verified at binding.
+
+    Returns:
+        Kernel sharing the single-layout factorization and root recovery.
+    """
+    descriptor = PlanarTreeGroup if config.is_planar else SpatialTreeGroup
+    eliminate = make_block_elimination_cuda(config, packed_type=descriptor)
+    groups = config.groups
+
+    @wp.kernel(enable_backward=False, module="unique")
+    def eliminate_packed_branches_cuda_kernel(
+        rows: wp.array[descriptor], ends: wp.array[int], starts: wp.array[int]
+    ) -> None:
+        """Eliminate connected branches while loading one block at a time.
+
+        Args:
+            rows: Bound workspace descriptors.
+            ends: Inclusive final thread index per layout.
+            starts: First branch at this depth per layout.
+
+        Returns:
+            None. Store factors and solve the root branch.
+        """
+        index, local = locate_work(ends, wp.tid())
+        width = rows[index].elimination_width
+        world, lane = world_and_lane(local % width, groups)
+        if world >= rows[index].result.shape[0]:
+            return
+        branch = starts[index] + local // width
+        ranges = rows[index].block_ranges
+        nodes = rows[index].blocks
+        for step in range(ranges[branch + 1] - ranges[branch]):
+            block = nodes[ranges[branch + 1] - 1 - step]
+            refresh_block_material_cuda(
+                rows[index].dynamics, rows[index].factors, world, block, lane, groups
+            )
+            eliminate(rows, index, world, block, lane)
+        if starts[index] == 0 and not rows[index].dynamics.inertia_only:
+            recover_cuda_branch(
+                rows[index].factors,
+                rows[index].motion,
+                nodes,
+                ranges,
+                branch,
+                world,
+                lane,
+                groups,
+                rows[index].result,
+                rows[index].block_status,
+            )
+
+    return eliminate_packed_branches_cuda_kernel

@@ -17,7 +17,6 @@ from ...scheduling.cuda.ranges import (
 )
 from ..kernels.cuda import batches, independent_blocks, tree_batches
 from ..kernels.cuda.dense_solve import dense_threads_per_world
-from ..kernels.cuda.recursive import PACKED_ELIMINATION_KERNELS
 from ..mechanical_properties import MassProperties
 from ..motion import motion_columns as allocated_columns
 
@@ -549,10 +548,19 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             [s.blocks.levels[i] if i < len(s.blocks.levels) else (0, 0) for s in stages]
             for i in depths
         ]
+        # Only connected layouts participate in the inward pass.
+        by_config = {}
+        for row, stage in zip(rows, stages, strict=True):
+            if stage.blocks.levels:
+                by_config.setdefault(stage.elimination_config, []).append(row)
+        kernels = {
+            config: tree_batches.elimination_kernel(config, active)
+            for config, active in by_config.items()
+        }
         for levels in reversed(levels_by_depth):
-            for config in dict.fromkeys(s.elimination_config for s in stages):
+            for config, kernel in kernels.items():
                 append(
-                    PACKED_ELIMINATION_KERNELS[config],
+                    kernel,
                     [
                         config.launch_width(n) * size
                         if stage.elimination_config == config
