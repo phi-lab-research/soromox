@@ -58,10 +58,10 @@ for (int entry = lane; entry < entries; entry += group_size) {
         const int slot = 2 * num_dofs + dof * dynamics.max_block_dofs;
         inertia += wp::index(dynamics.terms, world, slot + row - col);
     }
-    if (with_load && dynamics.dt > 0.0 && dynamics.correction_rows.shape[0]) {
-        const auto bounds = wp::index(dynamics.correction_rows, dof);
+    if (with_load && dynamics.dt > 0.0 && dynamics.material_correction_rows.shape[0]) {
+        const auto bounds = wp::index(dynamics.material_correction_rows, dof);
         if (first + col >= bounds[0])
-            inertia += wp::index(dynamics.material_corrections, bounds[1] + first + col - bounds[0], world);
+            inertia += wp::index(dynamics.material_inertia_corrections, bounds[1] + first + col - bounds[0], world);
     }
     value(base + row, base + col) = inertia;
 }

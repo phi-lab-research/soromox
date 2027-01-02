@@ -588,21 +588,21 @@ def _allocate_site_cache(
     return allocate((num_entries, num_worlds), dtype=dtype, device=device)
 
 
-def _property_ranges(description: offsets.DynamicsLayout) -> np.ndarray:
+def _property_ranges(dynamics_layout: offsets.DynamicsLayout) -> np.ndarray:
     """Identify the physical fields read by each kind of cached property.
 
     Args:
-        description: Packed site and traversal layout in physical field order.
+        dynamics_layout: Packed site and traversal layout in physical field order.
 
     Returns:
         Start, exclusive end and property kind for contiguous dependent fields.
         Only rigid aggregates depend on the reference strain.
     """
-    sites = description.mass_sites
-    width = description.motion_traversal.width
+    sites = dynamics_layout.mass_sites
+    width = dynamics_layout.motion_traversal.width
     dependencies = np.zeros(width, dtype=np.int32)
     rigid = np.zeros(len(sites), dtype=bool)
-    for start, end in description.site_layout.rigid_site_ranges:
+    for start, end in dynamics_layout.site_layout.rigid_site_ranges:
         rigid[start:end] = True
     starts, first = np.unique(sites[:, offsets.FIELD].astype(int), return_index=True)
     for site, start, end in zip(first, starts, [*starts[1:], width], strict=True):
@@ -626,8 +626,8 @@ def _property_ranges(description: offsets.DynamicsLayout) -> np.ndarray:
 
 
 def _allocate_material_corrections(
-    dynamics: DynamicsWorkspace,
-    ranges: np.ndarray,
+    dynamics_workspace: DynamicsWorkspace,
+    site_stiffness_ranges: np.ndarray,
     num_dofs: int,
     num_worlds: int,
     device: Any,
@@ -635,8 +635,8 @@ def _allocate_material_corrections(
     """Pack the active lower triangles of a fixed step's material correction.
 
     Args:
-        dynamics: CUDA workspace belonging to one implicit integrator.
-        ranges: Coordinate bounds and source offset of each mass site.
+        dynamics_workspace: CUDA workspace belonging to one implicit integrator.
+        site_stiffness_ranges: Coordinate bounds and source offset of each mass site.
         num_dofs: Generalized velocity width.
         num_worlds: Number of worlds in this layout.
         device: CUDA device used for projection.
@@ -646,7 +646,7 @@ def _allocate_material_corrections(
     """
     first_columns = np.arange(1, num_dofs + 1, dtype=np.int32)
     sources: list[list[int]] = [[] for _ in range(num_dofs)]
-    for site, (first, stop, _) in enumerate(ranges):
+    for site, (first, stop, _) in enumerate(site_stiffness_ranges):
         for row in range(first, stop):
             sources[row].append(site)
         if stop > first:
@@ -654,20 +654,22 @@ def _allocate_material_corrections(
     widths = np.arange(1, num_dofs + 1) - first_columns
     offsets = np.cumsum(widths) - widths
     ends = np.cumsum([len(row) for row in sources])
-    dynamics.correction_sources = wp.array(
-        [site for row in sources for site in row], dtype=int, device=device
-    )
-    dynamics.correction_rows = wp.array(
+    dynamics_workspace.material_correction_rows = wp.array(
         np.column_stack(
             (first_columns, offsets, np.r_[0, ends[:-1]][:num_dofs], ends)
         ).astype(np.int32),
         dtype=wp.vec4i,
         device=device,
     )
-    dynamics.material_corrections = wp.empty(
+    dynamics_workspace.material_correction_sites = wp.array(
+        [site for row in sources for site in row], dtype=int, device=device
+    )
+    dynamics_workspace.material_inertia_corrections = wp.empty(
         (int(widths.sum()), num_worlds), dtype=wp.float64, device=device
     )
-    dynamics.refresh_corrections = wp.empty(num_worlds, dtype=int, device=device)
+    dynamics_workspace.refresh_material_corrections = wp.empty(
+        num_worlds, dtype=int, device=device
+    )
 
 
 def _allocate_workspace(

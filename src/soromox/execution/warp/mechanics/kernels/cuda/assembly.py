@@ -55,24 +55,24 @@ def material_inertia_entry(
     if (
         dynamics_workspace.inertia_only
         or dynamics_workspace.dt <= wp.float64(0.0)
-        or dynamics_workspace.correction_rows.shape[0] == 0
+        or dynamics_workspace.material_correction_rows.shape[0] == 0
     ):
         return wp.float64(0.0)
-    bounds = dynamics_workspace.correction_rows[row]
+    bounds = dynamics_workspace.material_correction_rows[row]
     if column < bounds[0]:
         return wp.float64(0.0)
     index = bounds[1] + column - bounds[0]
-    if dynamics_workspace.refresh_corrections[world] == 0:
-        return dynamics_workspace.material_corrections[index, world]
+    if dynamics_workspace.refresh_material_corrections[world] == 0:
+        return dynamics_workspace.material_inertia_corrections[index, world]
     value = wp.float64(0.0)
     for source in range(bounds[2], bounds[3]):
-        site = dynamics_workspace.correction_sources[source]
+        site = dynamics_workspace.material_correction_sites[source]
         strain = dynamics_workspace.site_stiffness_ranges[site]
         if column >= strain[0]:
             local_row = row - strain[0]
             slot = strain[2] + local_row * (local_row + 1) // 2 + column - strain[0]
             value += dynamics_workspace.site_inertia_corrections[slot, world]
-    dynamics_workspace.material_corrections[index, world] = value
+    dynamics_workspace.material_inertia_corrections[index, world] = value
     return value
 
 

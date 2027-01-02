@@ -75,11 +75,11 @@ class DynamicsWorkspace:
         stiffness_offsets: Local lower triangle offsets for the implicit method.
         site_stiffness_ranges: First coordinate, exclusive end and storage offset per
             CUDA site for material force and implicit stiffness projection.
+        material_correction_rows: First column, storage offset and bounds in material_correction_sites.
+        material_correction_sites: Contributing mass sites in quadrature order per row.
         site_inertia_corrections: Packed lower triangles of the site corrections by world.
-        correction_rows: First column, storage offset and bounds in correction_sources.
-        correction_sources: Contributing mass sites in quadrature order per row.
-        material_corrections: Summed implicit inertia corrections per active pair and world.
-        refresh_corrections: Whether to recompute sums after this world's physical edits.
+        material_inertia_corrections: Summed implicit inertia corrections per active pair and world.
+        refresh_material_corrections: Whether to recompute sums after this world's physical edits.
         projected_configuration: Configuration saved by velocity projection, empty outside a bilateral rollout.
         projected_matrix: Physical dense inertia including armature, before factorization.
         reuse_inertia: Whether each world has a matching projected configuration.
@@ -114,11 +114,11 @@ class DynamicsWorkspace:
     section_ready: wp.array2d[int]
     stiffness_offsets: wp.array[int]
     site_stiffness_ranges: wp.array[wp.vec3i]
+    material_correction_rows: wp.array[wp.vec4i]
+    material_correction_sites: wp.array[int]
     site_inertia_corrections: wp.array2d[wp.float64]
-    correction_rows: wp.array[wp.vec4i]
-    correction_sources: wp.array[int]
-    material_corrections: wp.array2d[wp.float64]
-    refresh_corrections: wp.array[int]
+    material_inertia_corrections: wp.array2d[wp.float64]
+    refresh_material_corrections: wp.array[int]
     projected_configuration: wp.array2d[wp.float64]
     projected_matrix: wp.array2d[wp.float64]
     reuse_inertia: wp.array[int]
@@ -348,8 +348,8 @@ def update_cached_params(
             else:
                 refresh_body = True
     dynamics_workspace.has_cached_params[local_world_id] = 1
-    if dynamics_workspace.refresh_corrections.shape[0] > 0:
-        dynamics_workspace.refresh_corrections[local_world_id] = wp.where(
+    if dynamics_workspace.refresh_material_corrections.shape[0] > 0:
+        dynamics_workspace.refresh_material_corrections[local_world_id] = wp.where(
             refresh_material, 1, 0
         )
     if refresh_material or refresh_body:

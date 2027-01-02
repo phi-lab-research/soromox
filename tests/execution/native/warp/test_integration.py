@@ -686,20 +686,26 @@ def test_implicit_material_edits(device: str, solver: str, tree: bool) -> None:
     dynamics = stepper._scratch.mechanics_workspace.groups[model].dynamics_workspace
     np.testing.assert_array_equal(stepper.step(params, state).v.numpy(), initial)
     if run.device.is_cuda:
-        np.testing.assert_array_equal(dynamics.refresh_corrections.numpy(), [0, 0])
+        np.testing.assert_array_equal(
+            dynamics.refresh_material_corrections.numpy(), [0, 0]
+        )
     gravity = params[model].gravity
     original = gravity.numpy().copy()
     gravity.fill_(0.0)
     stepper.step(params, state)
     if run.device.is_cuda:
-        np.testing.assert_array_equal(dynamics.refresh_corrections.numpy(), [0, 0])
+        np.testing.assert_array_equal(
+            dynamics.refresh_material_corrections.numpy(), [0, 0]
+        )
     gravity.assign(original)
     params[link].length.assign(np.array([0.26, 0.24]))
     edited = stepper.step(params, state).v.numpy().copy()
     assert not np.allclose(edited[0], initial[0])
     np.testing.assert_array_equal(edited[1], initial[1])
     if run.device.is_cuda:
-        np.testing.assert_array_equal(dynamics.refresh_corrections.numpy(), [1, 0])
+        np.testing.assert_array_equal(
+            dynamics.refresh_material_corrections.numpy(), [1, 0]
+        )
     fresh = run.integrator(method, dt=1e-4)
     np.testing.assert_allclose(edited, fresh.step(params, state).v.numpy(), rtol=1e-12)
     longer = run.integrator(method, dt=2e-4)
@@ -707,7 +713,7 @@ def test_implicit_material_edits(device: str, solver: str, tree: bool) -> None:
     if run.device.is_cuda:
         other = longer._scratch.mechanics_workspace.groups[model].dynamics_workspace
         np.testing.assert_allclose(
-            other.material_corrections.numpy(),
-            4 * dynamics.material_corrections.numpy(),
+            other.material_inertia_corrections.numpy(),
+            4 * dynamics.material_inertia_corrections.numpy(),
             rtol=1e-12,
         )

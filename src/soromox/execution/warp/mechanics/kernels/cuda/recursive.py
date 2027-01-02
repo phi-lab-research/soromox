@@ -783,8 +783,8 @@ def _make_elimination_kernels(
                     dynamics_workspace.masses[world, site] = mass
             if wp.static(use_projected_sites):
                 if (
-                    dynamics_workspace.refresh_corrections.shape[0] > 0
-                    and dynamics_workspace.refresh_corrections[world] != 0
+                    dynamics_workspace.refresh_material_corrections.shape[0] > 0
+                    and dynamics_workspace.refresh_material_corrections[world] != 0
                 ):
                     # Every block owns a disjoint set of rows. Synchronize
                     # before the native pass distributes entries over lanes.
@@ -792,7 +792,7 @@ def _make_elimination_kernels(
                     stop = recursive_factors.elimination_blocks[block, 1]
                     for row in range(first + lane, stop, 32 // groups):
                         for column in range(
-                            dynamics_workspace.correction_rows[row][0], row + 1
+                            dynamics_workspace.material_correction_rows[row][0], row + 1
                         ):
                             material_inertia_entry(
                                 dynamics_workspace, world, row, column
