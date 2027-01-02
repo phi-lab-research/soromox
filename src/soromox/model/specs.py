@@ -11,11 +11,10 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from ._validation import _as_vector, _positive_scalar
+from .constitutive_laws import RodConstitutiveLaw
 from .cross_sections import (
     CrossSection,
     CrossSectionProfile,
-    IsotropicMaterial,
-    MaterialProfile,
 )
 from .frames import (
     Frame,
@@ -25,6 +24,7 @@ from .frames import (
     Vector3,
     _FrameOwner,
 )
+from .materials import IsotropicMaterial, MaterialProfile
 from .quadrature import _integer
 from .strain_basis import _COMPONENTS
 
@@ -151,6 +151,8 @@ class LinkSpec(_FrameOwner):
     """Rod cross section in material axes."""
     material: IsotropicMaterial | MaterialProfile | None
     """Constitutive properties of the rod."""
+    constitutive_law: RodConstitutiveLaw | None
+    """Shear and torsion assumptions for isotropic material."""
     reference_strain: tuple[float, ...] | None
     """Reference curvature and twist [rad/m], then translational strain."""
     strain_plane: Literal["xy"] | None
@@ -172,6 +174,7 @@ class LinkSpec(_FrameOwner):
         density: float | None = None,
         cross_section: CrossSection | CrossSectionProfile | None = None,
         material: IsotropicMaterial | MaterialProfile | None = None,
+        constitutive_law: RodConstitutiveLaw | None = None,
         reference_strain: ArrayLike | None = None,
         strain_plane: Literal["xy"] | None = None,
         mass: float | None = None,
@@ -187,6 +190,7 @@ class LinkSpec(_FrameOwner):
             density: Rod density [kg/m³].
             cross_section: Cross section or profile perpendicular to the undeformed local x axis.
             material: Uniform elastic properties or a profile over link fractions.
+            constitutive_law: Sectional corrections for isotropic material.
             reference_strain: Six components ordered as curvature and twist
                 about x, y, z [rad/m], then translational strain along x, y, z.
                 The default (0, 0, 0, 1, 0, 0) describes a straight rod.
@@ -213,6 +217,11 @@ class LinkSpec(_FrameOwner):
                 or not isinstance(material, (IsotropicMaterial, MaterialProfile))
             ):
                 raise ValueError("A rod requires density, cross section and material")
+            if constitutive_law is None:
+                constitutive_law = RodConstitutiveLaw()
+            if not isinstance(constitutive_law, RodConstitutiveLaw):
+                raise TypeError("Expected a RodConstitutiveLaw")
+            constitutive_law.validate(cross_section)
             length = _positive_scalar(length, "length")
             density = _positive_scalar(density, "density")
             if reference_strain is None:
@@ -231,6 +240,7 @@ class LinkSpec(_FrameOwner):
                     density,
                     cross_section,
                     material,
+                    constitutive_law,
                     reference_strain,
                     strain_plane,
                 )
@@ -249,6 +259,7 @@ class LinkSpec(_FrameOwner):
         object.__setattr__(self, "density", density)
         object.__setattr__(self, "cross_section", cross_section)
         object.__setattr__(self, "material", material)
+        object.__setattr__(self, "constitutive_law", constitutive_law)
         object.__setattr__(self, "reference_strain", reference_strain)
         object.__setattr__(self, "strain_plane", strain_plane)
         object.__setattr__(self, "mass", mass)

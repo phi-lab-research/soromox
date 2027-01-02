@@ -70,7 +70,7 @@ def parameter_values(model: sm.Model) -> dict[tuple, np.ndarray]:
             continue
         for field in ("length", "density", "reference_strain"):
             add(item, field, getattr(item, field))
-        for field in ("young_modulus", "poisson_ratio"):
+        for field in item.material.parameter_names:
             add(
                 item,
                 field,

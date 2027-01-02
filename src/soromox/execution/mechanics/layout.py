@@ -7,6 +7,7 @@ import numpy as np
 from ... import model as sm
 from . import traversal
 from .blocks import BlockSchedule, elimination_schedule
+from .constitutive_laws import section_metadata
 from .coordinate_impedance import (
     CoordinateImpedanceTerms,
     assemble_coordinate_impedance,
@@ -25,6 +26,19 @@ SHAPE, FIELD, LENGTH, FRACTION, WEIGHT = range(5)
     INNER_Y,
     INNER_Z,
 ) = range(5, 13)
+(
+    SHEAR_MODULUS_INPUT,
+    SHEAR_Y,
+    SHEAR_Z,
+    TORSION,
+    TABLE_Y,
+    TABLE_Z,
+    COMPLIANCE_Y,
+    COMPLIANCE_Z,
+    SLOPE_Y,
+    SLOPE_Z,
+) = range(13, 23)
+SITE_WIDTH = 23
 
 
 def interval(knots: tuple[float, ...], fraction: float) -> tuple[int, int, float]:
@@ -229,8 +243,7 @@ def build_dynamics_layout(
         field = builder.width
         for name in (
             "density",
-            "young_modulus",
-            "poisson_ratio",
+            *material.parameter_names,
             "cross_section_angle",
         ):
             builder.add_field(
@@ -262,6 +275,10 @@ def build_dynamics_layout(
                     *interval(knots, fraction),
                     *interval(material_knots, fraction),
                     *inner,
+                    "shear_modulus" in material.parameter_names,
+                    *section_metadata(
+                        link.constitutive_law, sections, knots, fraction, inner
+                    ),
                 )
             )
     num_samples = len(mass_sites)
@@ -275,7 +292,7 @@ def build_dynamics_layout(
         *[(body, body.frame) for body in model.spec.inertias],
     ]:
         targets.append(builder.frame(frame))
-        mass_sites.append((BODY, builder.width, *([0.0] * 11)))
+        mass_sites.append((BODY, builder.width, *([0.0] * (SITE_WIDTH - 2))))
         builder.add_field(owner, "mass")
         builder.add_field(owner, "com", 3)
         builder.add_field(owner, "inertia_com", 9)

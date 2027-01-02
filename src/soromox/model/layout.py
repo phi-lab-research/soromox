@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .actuation.passive import CoordinateImpedance
-from .cross_sections import CrossSectionProfile, MaterialProfile
+from .cross_sections import CrossSectionProfile
+from .materials import MaterialProfile
 from .quadrature import QuadratureLayout
 from .spatial_discretization import GVS
 from .specs import Coordinate, JointSpec, LinkSpec

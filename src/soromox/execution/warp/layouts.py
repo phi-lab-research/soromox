@@ -70,16 +70,17 @@ def layout_signature(model: sm.Model) -> tuple:
             if isinstance(cross, sm.CrossSectionProfile)
             else (cross,)
         ):
-            editable.update((id(section), name) for name in ("dimensions", "angle"))
+            # Hollow ellipse spline coefficients depend on the outer axes.
+            if section.shape != "elliptical" or section.inner_dimensions is None:
+                editable.add((id(section), "dimensions"))
+            editable.add((id(section), "angle"))
         material = link.material
         for entry in (
             material.materials
             if isinstance(material, sm.MaterialProfile)
             else (material,)
         ):
-            editable.update(
-                (id(entry), name) for name in ("young_modulus", "poisson_ratio")
-            )
+            editable.update((id(entry), name) for name in entry.parameter_names)
 
     def freeze(value: Any, definition: bool = False) -> Any:
         """Replace ownership references by indices and omit device inputs.
