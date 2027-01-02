@@ -1,6 +1,7 @@
 """Check routing declarations and validation."""
 
 from dataclasses import replace
+from math import pi
 
 import pytest
 
@@ -118,3 +119,62 @@ def test_branch_divisors_and_foreign_frames() -> None:
         smx.Route([smx.Guide(a.tip), smx.Span(b.base, b.tip)])
     with pytest.raises(ValueError, match="two endpoints"):
         smx.Route([smx.Guide(a.tip)])
+
+
+def test_channel_geometry() -> None:
+    """Check rotated channels at a boundary, in both directions and worlds."""
+    rod = hinged_rod().root
+    section = smx.CrossSection.rectangular(height=0.002, width=0.004)
+    channel = smx.routing.Channel(section, offset_yz=(0.003, 0))
+    assert channel.residual((0.004, 0.002)) == pytest.approx(0.0)
+    path = smx.routing.ShortestPath(constraint=channel)
+    a = rod.frame(fraction=(0.0, 0.7), offset_yz=(0.003, 0))
+    b = rod.frame(fraction=(1.0, 0.2), offset_yz=(0.004, 0.002))
+    assert smx.Span(a, b, routing=path).end == b
+    with pytest.raises(ValueError, match="outside the channel"):
+        smx.Span(a, rod.tip, routing=path)
+    with pytest.raises(ValueError, match="distinct"):
+        smx.Span(a, rod.frame(fraction=(0.1, 0.7)), routing=path)
+    other = hinged_rod().root
+    with pytest.raises(ValueError, match="one rod"):
+        smx.Span(a, other.tip, routing=path)
+    smx.Route((smx.Span(a, b, routing=path), smx.Span(b, other.base)))
+
+
+def test_twisted_channel_and_profile_neck() -> None:
+    """Check principal axes and an interior violation between feasible ends."""
+
+    def section(radius: float, angle: float) -> smx.CrossSection:
+        """Make a rotated host ellipse.
+
+        Args:
+            radius: Horizontal semiaxis.
+            angle: Orientation in the material plane.
+
+        Returns:
+            Solid elliptical geometry.
+        """
+        return smx.CrossSection.elliptical(
+            semi_major=radius, semi_minor=0.01, angle=angle
+        )
+
+    channel = smx.routing.Channel(smx.CrossSection.circular(radius=0.001), (0.003, 0))
+    path = smx.routing.ShortestPath(constraint=channel)
+    for radius in (0.004, 0.0035):
+        profile = smx.CrossSectionProfile(
+            (0, 0.5, 1), (section(0.01, 0), section(radius, 0), section(0.01, pi / 2))
+        )
+        rod = smx.LinkSpec(
+            "link",
+            length=0.1,
+            density=1000,
+            material=smx.IsotropicMaterial(1e6, 0.3),
+            cross_section=profile,
+        )
+        a = rod.frame(s=0, offset_yz=(0.003, 0))
+        b = rod.frame(fraction=1, offset_yz=(0, 0.003))
+        if radius == 0.004:
+            smx.Span(a, b, routing=path)
+        else:
+            with pytest.raises(ValueError, match="outside the rod"):
+                smx.Span(a, b, routing=path)

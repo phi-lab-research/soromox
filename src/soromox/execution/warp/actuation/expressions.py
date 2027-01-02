@@ -122,6 +122,10 @@ def transmission_coordinate(
                 continue
             last = span.frame
         elif isinstance(span.routing, sm.routing.ShortestPath):
+            if span.routing.constraint is not None:
+                raise UnsupportedQueryError(
+                    "Constrained shortest path routing requires a channel solver"
+                )
             first, last = span.start, span.end
             previous = None
         else:

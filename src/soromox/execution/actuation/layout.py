@@ -358,6 +358,10 @@ def actuation_layout(model: sm.Model) -> ActuationLayout:
                 if isinstance(previous, sm.Guide):
                     chords.append((channel, previous.frame, item.frame))
             elif isinstance(item.routing, sm.routing.ShortestPath):
+                if item.routing.constraint is not None:
+                    raise UnsupportedQueryError(
+                        "Constrained shortest path routing requires a channel solver"
+                    )
                 chords.append((channel, item.start, item.end))
             previous = item
         # Identical tendon geometry can share quadrature even when command
@@ -452,6 +456,11 @@ def unsupported(model: sm.Model, name: str = "state_derivative") -> str | None:
                     continue
                 if not isinstance(span, sm.Span):
                     return f"{drive.name} requires a winding model"
+                if (
+                    isinstance(span.routing, sm.routing.ShortestPath)
+                    and span.routing.constraint is not None
+                ):
+                    return f"{drive.name} requires a channel solver for constrained shortest path routing"
                 if isinstance(span.routing, sm.routing.PrescribedPath):
                     if (
                         isinstance(span.routing.profile, sm.routing.CustomProfile)

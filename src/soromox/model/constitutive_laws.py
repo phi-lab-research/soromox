@@ -57,6 +57,9 @@ class RodConstitutiveLaw:
         Args:
             cross_section: Geometry before rotation into the link frame.
 
+        Returns:
+            None on successful validation.
+
         Raises:
             ValueError: If the chosen rules do not apply to this geometry.
         """

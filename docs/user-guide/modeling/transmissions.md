@@ -88,6 +88,27 @@ Use `run.route_geometry(params, state, span)` to inspect the route in world
 coordinates. For guides, wraps and custom profiles, see the
 [transmission reference](../../api/model/transmissions.md).
 
+### Restrict a span to a channel
+
+A channel describes where the tendon centerline may pass. Its center follows
+the principal axes of the rod cross section, including twist. The channel
+angle is relative to those axes. Both anchors must lie inside or on its
+boundary. Each channel span belongs to one link. Join the outlet of one
+link to the inlet of the next with an explicit crossing span.
+
+```python
+channel = smx.routing.Channel(
+    cross_section=smx.CrossSection.circular(radius=0.001),
+    offset_yz=(0.003, 0.0),
+)
+guided = smx.Span(inlet, outlet, routing=smx.routing.ShortestPath(constraint=channel))
+```
+
+The model checks the rod envelope over the entire reference span, including
+profile knots. The channel does not remove mass from the rod. Execution of
+constrained routes requires a shortest path solver. Both backends raise
+`UnsupportedQueryError` for this query until that solver is available.
+
 ## Inspect the tendon example in USD
 
 In the [draft USD profile](spatial-discretization.md#spatial-discretization-in-the-draft-usd-profile),

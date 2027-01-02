@@ -52,7 +52,11 @@ def ellipse_shear_factor(a: Scalar, b: Scalar, nu: Scalar) -> Scalar:
 
 @cache
 def _ellipse_table() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return the section spline coefficients, span starts and cubic weights."""
+    """Load the hollow ellipse surrogate.
+
+    Returns:
+        Section spline coefficients, span starts and cubic weights.
+    """
     path = files("soromox").joinpath("systems", "components", "_ellipse_surrogate.npz")
     with path.open("rb") as stream, np.load(stream) as data:
         coefficients = data["coefficients"]
