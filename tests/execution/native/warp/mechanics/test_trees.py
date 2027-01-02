@@ -338,16 +338,15 @@ def test_block_site_projection(device: str) -> None:
     np.testing.assert_array_equal(actual.numpy(), reference)
 
 
-@pytest.mark.parametrize(("order", "threads"), [(0, 4), (1, 16), (5, 32), (6, 32)])
+@pytest.mark.parametrize("order", [0, 1, 5, 6])
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
-def test_branch_elimination(device: str, order: int, threads: int, dtype: str) -> None:
+def test_branch_elimination(device: str, order: int, dtype: str) -> None:
     """Compare sibling blocks with dense dynamics across storage boundaries.
 
     Args:
         device: Warp CPU or CUDA device.
         dtype: Precision of public state and acceleration arrays.
         order: Polynomial degree on both children of the three-coordinate trunk.
-        threads: Expected CUDA group size for the widest block.
     """
     trunk, left, right = (uniform_rod(name, 0.2) for name in ("trunk", "left", "right"))
     branch = sm.GVS.legendre(order=order, quadrature=sm.GaussLegendre(points=order + 2))
@@ -365,7 +364,7 @@ def test_branch_elimination(device: str, order: int, threads: int, dtype: str) -
             }
         )
     )
-    worlds = 9  # Exercise a partial last warp for both subgroup sizes.
+    worlds = 9
     recursive, dense = (
         model.prepare(
             backend="warp",
@@ -395,7 +394,7 @@ def test_branch_elimination(device: str, order: int, threads: int, dtype: str) -
     work = api.allocate_workspace(recursive, "forward_dynamics")
     stages = work.groups[model].cuda_recursive_stages
     if device != "cpu":
-        assert stages.elimination_config.threads_per_group == threads
+        assert stages.elimination_config.threads_per_group == 32
         sites = stages.projected_sites
         if order == 6:
             # The two 42-coordinate blocks run concurrently in separate scratch.
@@ -487,22 +486,38 @@ def test_scalar_root_recovery() -> None:
         block_elimination.make_block_elimination_cuda(block_elimination.FUSED)
 
 
-@pytest.mark.parametrize(("order", "lanes"), [(0, 4), (1, 16), (3, 32)])
-def test_packed_branch_recovery(device: str, order: int, lanes: int) -> None:
+@pytest.mark.parametrize(
+    ("order", "plane"), [(0, "xy"), (0, None), (1, None), (3, None), (6, None)]
+)
+def test_packed_branch_recovery(device: str, order: int, plane: str | None) -> None:
     """Compare interleaved scalar and cooperative branch recovery.
 
     Args:
         device: Warp CPU or CUDA device.
         order: Polynomial degree of the three rod links.
-        lanes: Expected CUDA threads per rod world.
+        plane: Use three planar or six spatial boundary components.
     """
     rigid = hinged_tree()
-    trunk, left, right = (uniform_rod(name, 0.2) for name in ("trunk", "left", "right"))
+    trunk, left, right = (
+        uniform_rod(name, 0.2, strain_plane=plane)
+        for name in ("trunk", "left", "right")
+    )
+    components = (
+        ("kappa_z", "sigma_x", "sigma_y")
+        if plane
+        else ("kappa_x", "kappa_y", "kappa_z", "sigma_x", "sigma_y", "sigma_z")
+    )
     rod = (
         sm.ModelSpec(trunk)
         .attach(left, parent=trunk.tip)
         .attach(right, parent=trunk.tip)
-        .build(spatial_discretization=sm.GVS.legendre(order=order))
+        .build(
+            spatial_discretization=sm.GVS.legendre(
+                order=order,
+                strain_components=components,
+                quadrature=sm.GaussLegendre(points=order + 3),
+            )
+        )
     )
     run = ModelRuntime.from_models(
         [rigid, rod, rigid, rod, rod],
@@ -530,7 +545,7 @@ def test_packed_branch_recovery(device: str, order: int, lanes: int) -> None:
             workspace.groups[
                 rod
             ].cuda_recursive_stages.elimination_config.threads_per_group
-            == lanes
+            == 32
         )
     result = run.forward_dynamics(params, state, workspace=workspace)
     for model, ids in run.groups.items():

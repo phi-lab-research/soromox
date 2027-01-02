@@ -252,12 +252,15 @@ def floating_rod_with_payload() -> smx.Model:
     )
 
 
-def uniform_rod(name: str, length: float) -> smx.LinkSpec:
+def uniform_rod(
+    name: str, length: float, *, strain_plane: str | None = None
+) -> smx.LinkSpec:
     """Describe a uniform rod.
 
     Args:
         name: Unique link identifier.
         length: Reference length in meters.
+        strain_plane: Restrict strains to the xy plane when set to "xy".
 
     Returns:
         Physical link.
@@ -265,6 +268,7 @@ def uniform_rod(name: str, length: float) -> smx.LinkSpec:
     return smx.LinkSpec(
         name,
         length=length,
+        strain_plane=strain_plane,
         density=1000.0,
         cross_section=smx.CrossSection.circular(radius=0.01),
         material=smx.IsotropicMaterial(1.0e6, 0.3),

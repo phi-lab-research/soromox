@@ -103,11 +103,9 @@ def world_and_lane(thread: int, groups: int) -> tuple[int, int]:
 
 
 FUSED = EliminationConfig(1, 0)
-COOPERATIVE = (
-    EliminationConfig(4, 8),
-    EliminationConfig(16, 16),
-    EliminationConfig(32, 36),
-)
+# One warp owns the local triangle and the child boundary at every width.
+# The shared storage capacity affects only the placement of the triangle.
+COOPERATIVE = EliminationConfig(32, 36)
 
 _CUDA_SOURCE = Path(__file__).with_suffix(".cuh").read_text(encoding="utf-8")
 

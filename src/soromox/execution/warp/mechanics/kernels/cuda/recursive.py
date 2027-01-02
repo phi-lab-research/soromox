@@ -739,7 +739,7 @@ def _make_elimination_kernels(
 
         lane = int(0)
         if wp.static(use_projected_sites):
-            # Interleave worlds. A padded group exits with all its lanes.
+            # Each CUDA warp processes a world on one branch.
             world, lane = world_and_lane(world, groups)
             if world >= result.shape[0]:
                 return
@@ -935,7 +935,7 @@ def _make_elimination_kernels(
 
 _ELIMINATION = {
     elimination_config: _make_elimination_kernels(elimination_config)
-    for config in (FUSED, *COOPERATIVE)
+    for config in (FUSED, COOPERATIVE)
     for elimination_config in (config, replace(config, is_planar=True))
 }
 
