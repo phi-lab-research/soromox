@@ -52,7 +52,11 @@ class IsotropicMaterial:
 
     @property
     def parameter_names(self) -> tuple[str, ...]:
-        """Return the independent fields interpolated before resolving E, G and ν."""
+        """Identify the independent inputs.
+
+        Returns:
+            Elastic constants and viscosity in parameter storage order.
+        """
         return (
             "young_modulus",
             "poisson_ratio" if self.shear_modulus is None else "shear_modulus",
@@ -86,7 +90,11 @@ class SectionalLinearMaterial:
 
     @property
     def parameter_names(self) -> tuple[str, ...]:
-        """Return the two independent matrix fields of the material."""
+        """Identify the independent operators.
+
+        Returns:
+            The stiffness and damping field names.
+        """
         return ("stiffness", "damping")
 
 
@@ -141,5 +149,9 @@ class MaterialProfile:
 
     @property
     def parameter_names(self) -> tuple[str, ...]:
-        """Return the common independent fields of the material samples."""
+        """Identify inputs to interpolate along the link.
+
+        Returns:
+            Parameter names shared by all profile knots.
+        """
         return self.materials[0].parameter_names
