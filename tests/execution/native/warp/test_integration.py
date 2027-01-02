@@ -85,10 +85,11 @@ def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -
         return binding.rollout.sequences[0].scratch
 
     storage = stage_storage()
-    assert len(storage.stages) == len(storage.trials) == count
+    assert len(storage.stages) == count
+    assert len(storage.trials) == count - int(device != "cpu")
     assert len({s.acceleration.ptr for s in storage.stages}) == count
     assert all(s.acceleration.dtype == wp.float64 for s in storage.stages)
-    assert len({s.q.ptr for s in storage.trials}) == count
+    assert len({s.q.ptr for s in storage.trials}) == len(storage.trials)
     counts = []
     for duration in (0.0001, 0.0008):
         with patch.object(wp, "empty_like", wraps=wp.empty_like) as allocations:
@@ -606,10 +607,13 @@ def test_mixed_layout_steps(
             assert "update_velocities_cuda_kernel" not in kernels
             assert "commit_trial_states_cuda_kernel" not in kernels
         else:
-            assert storage.fused_step is None
+            assert storage.fused_step is not None
+            assert len(storage.trials) == 3
+            assert "combine_stages_cuda_kernel" in kernels
+            assert "_rk4_kernel" not in kernels
             assert "commit_euler_cuda_kernel" not in kernels
             assert "scatter_accelerations_cuda_kernel" in kernels
-            assert "commit_trial_states_cuda_kernel" in kernels
+            assert "commit_trial_states_cuda_kernel" not in kernels
         assert "contract_strain_components_cuda_kernel" in kernels
         assert "gather_dynamics_inputs_cuda_kernel" in kernels
         assert "project_actuation_kernel" not in kernels
@@ -659,7 +663,7 @@ def test_mixed_layout_steps(
                 actual.numpy(), target.numpy(), rtol=1e-9, atol=1e-11
             )
 
-    if device != "cpu" and not isinstance(method, smx.RK4):
+    if device != "cpu":
         params[second][second.spec.root].length.fill_(-1.0)
         wp.capture_launch(capture.graph)
         np.testing.assert_array_equal(np.flatnonzero(status.code.numpy()), [4])
@@ -888,3 +892,33 @@ def test_euler_recording_modes(device: str) -> None:
     np.testing.assert_array_equal(
         result.continuation.state[rod].v.numpy(), state[rod].v.numpy()
     )
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        smx.ExplicitRungeKutta(stages=(), weights=(1.0,)),
+        smx.ExplicitRungeKutta(stages=((0.0,), (0.0, 0.5)), weights=(0.0, 0.0, 1.0)),
+        smx.RK4(),
+        smx.LinearlyImplicitEuler(),
+    ],
+)
+def test_stage_acceptance(device: str, method: smx.IntegrationMethod) -> None:
+    """Compare prepared updates with direct stepping across a partial CUDA warp.
+
+    Args:
+        device: Warp execution device.
+        method: Fixed formula including intermediate stages with zero weights.
+    """
+    run = rotor().prepare(backend="warp", device=device, num_worlds=33, dtype="float64")
+    params = run.parameters()
+    state = run.state(params)
+    state.v.fill_(0.125)
+    control = run.control(motor=wp.array([[0.5]], device=device, dtype=wp.float64))
+    solver = run.integrator(method, dt=0.001)
+    expected = solver.step(params, state, control)
+    actual = solver.rollout(params, state, control, duration=0.001).continuation.state
+    for key, field in expected._leaves.items():
+        np.testing.assert_allclose(
+            actual._leaves[key].numpy(), field.numpy(), rtol=1e-13, atol=1e-14
+        )

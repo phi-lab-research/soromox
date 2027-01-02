@@ -9,6 +9,7 @@ from ...actuation.queries import StateDerivative
 from ...arrays import State
 from ...integration.runge_kutta import RK4_WEIGHTS
 from ..scheduling import commands as submit
+from .cuda.runge_kutta import combine_cuda
 from .state_updates import add_rate, destination
 
 
@@ -68,6 +69,16 @@ def combine(
         Trial state in caller precision, reusing out when supplied.
     """
     result = destination(state, out)
+    device = state.runtime.device
+    if (
+        out is not None
+        and device.is_cuda
+        and submit.is_preparing()
+        and device.runtime.tape is None
+        and not device.is_capturing
+        and all(x.dtype == wp.float64 for x in state._leaves.values())
+    ):
+        return combine_cuda(state, dt, stages, weights, elapsed, result)
     fields = result._leaves
     for model in state.runtime.groups:
         for name, i in (("v", 1), ("q", 0), ("actuator_state", 2), ("time", 3)):
