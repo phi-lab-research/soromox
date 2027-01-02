@@ -16,8 +16,8 @@ from ...scheduling.cuda.ranges import (
     layout_work_ranges,
 )
 from ..kernels.cuda import batches, independent_blocks, tree_batches
+from ..kernels.cuda.block_elimination import has_packed_strides
 from ..kernels.cuda.dense_solve import dense_threads_per_world
-from ..kernels.cuda.recursive import PACKED_ELIMINATION_KERNELS
 from ..mechanical_properties import MassProperties
 from ..motion import motion_columns as allocated_columns
 
@@ -549,20 +549,32 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             [s.blocks.levels[i] if i < len(s.blocks.levels) else (0, 0) for s in stages]
             for i in depths
         ]
-        for levels in reversed(levels_by_depth):
-            for config in dict.fromkeys(s.elimination_config for s in stages):
-                append(
-                    PACKED_ELIMINATION_KERNELS[config],
-                    [
-                        config.launch_width(n) * size
-                        if stage.elimination_config == config
-                        else 0
-                        for n, stage, (_, size) in zip(
-                            counts, stages, levels, strict=True
-                        )
-                    ],
-                    [first for first, _ in levels],
+        # Check strides once per layout. An isolated sibling can widen the
+        # factor arrays but never contributes to the connected branch solve.
+        by_config = {}
+        for index, stage in enumerate(stages):
+            if stage.blocks.levels:
+                by_config.setdefault(stage.elimination_config, []).append(index)
+        packed = {
+            i: has_packed_strides(rows[i])
+            for config, indices in by_config.items()
+            if config.threads_per_group > 1
+            for i in indices
+        }
+        for depth in reversed(depths):
+            levels = levels_by_depth[depth]
+            for config, indices in by_config.items():
+                active = [i for i in indices if levels[i][1]]
+                if not active:
+                    continue
+                width = max(stages[i].blocks.max_block_widths[depth] for i in active)
+                kernel = tree_batches.elimination_kernel(
+                    config, width, packed=all(packed.get(i, False) for i in active)
                 )
+                sizes = [0] * len(stages)
+                for i in active:
+                    sizes[i] = rows[i].elimination_width * levels[i][1]
+                append(kernel, sizes, [first for first, _ in levels])
         for levels in levels_by_depth[1:]:
             append(
                 tree_batches.recover_trees_cuda_kernel,

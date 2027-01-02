@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from string import Template
+from typing import Any, ClassVar
 
 import warp as wp
 
@@ -110,11 +111,81 @@ COOPERATIVE = EliminationConfig(32, 36)
 _CUDA_SOURCE = Path(__file__).with_suffix(".cuh").read_text(encoding="utf-8")
 
 
-def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Function:
+# The host check and the CUDA stride assignments use the same field lists.
+# Names are relative to the tree descriptor, including optional empty views.
+_CONTIGUOUS_VECTORS = (
+    "sites.ranges",
+    "sites.scratch_offsets",
+    "sites.elimination_offsets",
+    "dynamics.active_site_indices",
+    "dynamics.site_stiffness_ranges",
+    "dynamics.material_correction_rows",
+)
+_CONTIGUOUS_MATRICES = (
+    "operands",
+    "result",
+    "block_status",
+    "sites.inertia",
+    "sites.inertia_triangle",
+    "sites.wrench",
+    "sites.momentum",
+    "sites.passive_force",
+    "sites.effort",
+    "sites.elimination_scratch",
+    "dynamics.material_inertia_corrections",
+    "dynamics.terms",
+    "factors.elimination_blocks",
+    "factors.block_sources",
+    "factors.articulated_inertia",
+    "factors.boundary_vectors",
+    "factors.inertia_coupling_columns",
+)
+
+
+_PACKED_BLOCK_VIEWS = Template(
+    Path(__file__).with_name("packed_block_views.cuh").read_text(encoding="utf-8")
+).substitute(
+    vector_strides="\n".join(
+        f"vector_stride(row.{field});" for field in _CONTIGUOUS_VECTORS
+    ),
+    matrix_strides="\n".join(
+        f"matrix_strides(row.{field});" for field in _CONTIGUOUS_MATRICES
+    ),
+)
+
+
+def has_packed_strides(row: Any) -> bool:
+    """Check the strides used by the packed CUDA elimination function.
+
+    Args:
+        row: Bound tree descriptor of a connected cooperative layout.
+
+    Returns:
+        Whether all addressed arrays have the expected storage order.
+    """
+    for name in _CONTIGUOUS_VECTORS + _CONTIGUOUS_MATRICES:
+        owner, _, field = name.rpartition(".")
+        view = getattr(getattr(row, owner) if owner else row, field)
+        if view is not None and view.size and not view.is_contiguous:
+            return False
+    for view in (row.factors.local_ldl_factors, row.motion.motion_columns):
+        if (
+            view is not None
+            and view.size
+            and not view.transpose((1, 2, 0)).is_contiguous
+        ):
+            return False
+    return True
+
+
+def make_block_elimination_cuda(
+    elimination_config: EliminationConfig, *, packed_type: type | None = None
+) -> wp.Function:
     """Bind one group size independently of the GVS order or batch size.
 
     Args:
         elimination_config: Cooperative launch configuration for this kernel.
+        packed_type: Tree descriptor with verified storage, or None for general strides.
 
     Returns:
         Native function accepting the same factors as the fused inward pass.
@@ -143,6 +214,32 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
         f"constexpr int singular = {int(StatusCode.SINGULAR)};\n"
     )
 
+    if packed_type is not None:
+
+        @wp.func_native(constants + _PACKED_BLOCK_VIEWS + _CUDA_SOURCE)
+        def eliminate_packed_block_cuda(
+            rows: wp.array[packed_type],
+            index: int,
+            world: int,
+            block: int,
+            lane: int,
+        ) -> None:
+            """Load the current descriptor only for the duration of this block.
+
+            Args:
+                rows: Bound workspaces in the same boundary dimension.
+                index: Layout index in the descriptor table.
+                world: Local world index.
+                block: Coordinate block to condense.
+                lane: Thread within the cooperative group.
+
+            Returns:
+                None. Publish reduced terms and per-block status.
+            """
+            ...
+
+        return eliminate_packed_block_cuda
+
     @wp.func_native(constants + _CUDA_SOURCE)
     def eliminate_projected_block_cuda(
         packed_params: wp.array2d[wp.float64],
@@ -156,7 +253,6 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
         block: int,
         lane: int,
         result: wp.array2d[wp.float64],
-        code: int,
         block_status_codes: wp.array2d[int],
     ) -> None:
         """Assemble one projected block and condense it onto its parent.
@@ -173,7 +269,6 @@ def make_block_elimination_cuda(elimination_config: EliminationConfig) -> wp.Fun
             block: Coordinate block in the elimination schedule.
             lane: Thread index within the cooperating group.
             result: Reduced generalized efforts.
-            code: Input or child failure inherited by this block.
             block_status_codes: Per-block diagnostics consumed by parents.
 
         Returns:
