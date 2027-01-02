@@ -214,7 +214,7 @@ def assemble(
         rotation = frames[:, :3, :3]
         world = rotation @ inertia @ rotation.transpose(0, 2, 1)
         if physical_inertia is None:
-            matrix += project_spatial_inertia(angular, linear, world, mass)
+            matrix += project_spatial_inertia(J, world, mass)
         if acceleration is not None:
             omega = angular @ v
             moment = jnp.einsum("sij,sj->si", world, acceleration[:, :3]) + jnp.cross(

@@ -130,14 +130,19 @@ def test_combined_projection(boundary_width: int) -> None:
                 np.testing.assert_allclose(value, reference, atol=1e-12, rtol=1e-12)
 
 
-def test_spatial_inertia_contraction() -> None:
-    """Check grouped kinetic forms and their derivatives against a sum over sites."""
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_spatial_inertia_contraction(dtype: type[np.floating]) -> None:
+    """Check grouped kinetic forms and their derivatives against a sum over sites.
+
+    Args:
+        dtype: Precision of the motion maps, inertia tensors and masses.
+    """
     rng = np.random.default_rng(18)
-    with jax.enable_x64(True):
-        columns = jnp.asarray(rng.normal(size=(2, 5, 6, 9)))
-        factors = jnp.asarray(rng.normal(size=(2, 5, 3, 3)))
+    with jax.enable_x64(True), jax.default_matmul_precision("highest"):
+        columns = jnp.asarray(rng.normal(size=(2, 5, 6, 9)), dtype=dtype)
+        factors = jnp.asarray(rng.normal(size=(2, 5, 3, 3)), dtype=dtype)
         tensors = factors @ factors.mT
-        masses = jnp.asarray(rng.uniform(size=(2, 5)))
+        masses = jnp.asarray(rng.uniform(size=(2, 5)), dtype=dtype)
 
         def project(motion: jax.Array, mass: jax.Array) -> jax.Array:
             """Project two blocks independently.
@@ -149,9 +154,7 @@ def test_spatial_inertia_contraction() -> None:
             Returns:
                 Generalized inertia matrices in block order.
             """
-            return jax.vmap(project_spatial_inertia)(
-                motion[:, :, :3], motion[:, :, 3:], tensors, mass
-            )
+            return jax.vmap(project_spatial_inertia)(motion, tensors, mass)
 
         value, derivative = jax.jvp(
             project, (columns, masses), (columns, jnp.ones_like(masses))
@@ -161,8 +164,11 @@ def test_spatial_inertia_contraction() -> None:
         expected = (
             angular.mT @ tensors @ angular + masses[..., None, None] * gram
         ).sum(1)
-        np.testing.assert_allclose(value, expected, atol=1e-12)
-        np.testing.assert_allclose(derivative, 2 * expected + gram.sum(1), atol=1e-12)
+        tolerance = 2e-5 if dtype == np.float32 else 1e-12
+        np.testing.assert_allclose(value, expected, atol=tolerance, rtol=tolerance)
+        np.testing.assert_allclose(
+            derivative, 2 * expected + gram.sum(1), atol=tolerance, rtol=tolerance
+        )
 
 
 @pytest.mark.parametrize("count", [1, 3, 8])

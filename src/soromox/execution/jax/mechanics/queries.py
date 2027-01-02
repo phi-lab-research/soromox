@@ -26,7 +26,7 @@ from ...queries import Query, UnsupportedQueryError
 from ...runtime import ModelRuntime
 from ...status import OPERATION_IDS, Status, StatusCode
 from ..devices import primary_device
-from ..operands import map_worlds
+from ..operands import map_worlds, partition_worlds
 from ..status import make_status
 from .assembly import assemble
 from .dense import eval_forward_dynamics, solve_inertia
@@ -297,6 +297,15 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
         if workspace is not None or out is not None or status is not None:
             raise UnsupportedQueryError(
                 "JAX does not support workspace, out or status buffers"
+            )
+        if (
+            isinstance(runtime.device, jax.sharding.NamedSharding)
+            and runtime.num_worlds % runtime.device.mesh.size == 0
+        ):
+            # Eager JVPs and gradients also trace. Their inputs must divide evenly
+            # across the mesh for an explicit world partition.
+            params, state, generalized_input = partition_worlds(
+                runtime.device, (params, state, generalized_input)
             )
         if query_name == "strain":
             assert target is not None

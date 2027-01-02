@@ -1,15 +1,18 @@
 """JAX device and operand bindings."""
 
-from typing import Any
+from typing import Any, TypeVar
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+from jax.sharding import NamedSharding, PartitionSpec
 
 from ..arrays import Control, Parameters, State
 from ..runtime import ModelRuntime
 from .devices import primary_device
 from .status import make_status
+
+_Fields = TypeVar("_Fields")
 
 
 def _register(cls: type) -> None:
@@ -222,6 +225,37 @@ def status(runtime: ModelRuntime) -> Any:
     return make_status(
         jnp.zeros(runtime.num_worlds, dtype=jnp.int32, device=runtime.device)
     )
+
+
+def partition_worlds(device: NamedSharding, fields: _Fields) -> _Fields:
+    """Distribute independent rows inside a compiled query or rollout.
+
+    Args:
+        device: Replicated placement on the user supplied world mesh.
+        fields: Array tree with a leading world axis on each leaf.
+
+    Returns:
+        Globally shaped fields with shared rows replicated. XLA handles
+        uneven partitions inside the compiled operation.
+    """
+    rows = NamedSharding(device.mesh, PartitionSpec("world"))
+
+    def partition(value: jax.Array) -> jax.Array:
+        """Place one numeric field on the mesh.
+
+        Args:
+            value: A singleton or one row per world.
+
+        Returns:
+            The same global field with its partitioning specified.
+        """
+        if not is_tracer(value):
+            return value
+        return jax.lax.with_sharding_constraint(
+            value, rows if value.shape[0] > 1 else device
+        )
+
+    return jax.tree.map(partition, fields)
 
 
 def map_worlds(function: Any, num_worlds: int, *values: jax.Array) -> Any:
