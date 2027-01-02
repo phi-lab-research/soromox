@@ -12,9 +12,9 @@ from ...assembly import (
     has_projection,
     planar_point_dynamics,
     point_dynamics,
+    project_strain_force,
 )
 from ...motion import MotionWorkspace, load_column, point_column
-from ...strain_basis import strain_basis_column
 from .motion import propagate_planar_node
 
 wp.set_module_options({"enable_backward": False})
@@ -167,45 +167,6 @@ def project_site(
         0,
         num_dofs,
     )
-
-
-@wp.func
-def project_strain_force(
-    motion: MotionWorkspace,
-    packed_params: wp.array2d[wp.float64],
-    world: int,
-    node: int,
-    coordinate: int,
-    fraction: wp.float64,
-    stress: Vec6d,
-    ds: wp.float64,
-) -> wp.float64:
-    """Project the material wrench onto a strain coordinate at one mass site.
-
-    Args:
-        motion: Traversal and strain basis.
-        packed_params: Physical fields for all worlds.
-        world: Local world index.
-        node: Material node at the sample.
-        coordinate: Generalized velocity column.
-        fraction: Normalized material abscissa.
-        stress: Material wrench per unit length.
-        ds: Quadrature weight in length units.
-
-    Returns:
-        Contribution to the passive force.
-    """
-    column = strain_basis_column(
-        motion.steps,
-        motion.strain_basis,
-        world,
-        packed_params[world, int(motion.steps[node, traversal.FIELD])],
-        node,
-        coordinate,
-        fraction,
-        traversal.END,
-    )
-    return ds * wp.dot(column, stress)
 
 
 @wp.func

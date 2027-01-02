@@ -14,6 +14,7 @@ from ...assembly import (
     DynamicsWorkspace,
     eval_site_mass_properties,
     has_projection,
+    project_strain_force,
 )
 from ...kinematics import active_columns
 from ...mechanical_properties import update_cached_params
@@ -48,7 +49,6 @@ from .block_elimination import (
 from .motion import compose_block_poses, compose_cuda_node_pose, initialize_cuda_motion
 from .projection import (
     eval_cuda_projection_site,
-    project_strain_force,
     resolve_cuda_site_index,
 )
 

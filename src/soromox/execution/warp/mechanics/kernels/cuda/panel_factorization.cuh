@@ -84,6 +84,10 @@ const bool inertia_only = dynamics.inertia_only;
             // Diagonal panels own pivots. Remaining row panels reuse them.
             if (diagonal) {
                 for (int j = 0; j < count; ++j) {
+                    // The row owner already has its pivot in a register.
+                    // Broadcast it before the load update. The barrier at the
+                    // end of this column publishes all off-diagonal entries.
+                    double local_pivot = 0.;
                     for (int i = lane; i < rows; i += width) {
                         if (i >= j) {
                             double v = fields(i, j, diagonal);
@@ -91,10 +95,11 @@ const bool inertia_only = dynamics.inertia_only;
                             for (int k = 0; k < j; ++k)
                                 v -= (fields(i, k, diagonal) * pivots[k]) * fields(j, k, diagonal);
                             fields(i, j, diagonal) = v;
+                            if (i == j)
+                                local_pivot = v;
                         }
                     }
-                    __syncwarp(mask);
-                    double pivot = fields(j, j, diagonal);
+                    const double pivot = __shfl_sync(mask, local_pivot, first + (j & (width - 1)));
                     if (!(pivot > 0.) || !isfinite(pivot)) {
                         code = singular;
                         break;
