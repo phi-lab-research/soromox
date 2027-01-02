@@ -648,10 +648,12 @@ class _PreparedRollout:
         self.sample_count = 0
 
     def _allocate_endpoint(self) -> State:
-        """Allocate an independent endpoint in the public precision.
+        """Allocate storage for the last accepted state returned for continuation.
 
         Returns:
-            State with the same field layout as the integration buffers.
+            An uninitialized state with the runtime dtype and the same field
+            shapes and devices as the working state. Its arrays are separate
+            from the buffers reused during integration.
         """
         initial = self.states[0]
         return State(
