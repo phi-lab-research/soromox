@@ -6,6 +6,22 @@ import warp as wp
 
 
 @wp.func
+def is_finite_state_value(value: wp.float64, single_precision: bool) -> bool:
+    """Check a candidate value in working and public precision.
+
+    Args:
+        value: Continuous state component.
+        single_precision: Require a finite float32 representation.
+
+    Returns:
+        Whether the component can be committed.
+    """
+    return wp.isfinite(value) and (
+        not single_precision or wp.isfinite(wp.float32(value))
+    )
+
+
+@wp.func
 def _state_field_is_finite(
     values: wp.array2d[Any], local_world_id: int, single_precision: bool
 ) -> bool:
@@ -20,9 +36,8 @@ def _state_field_is_finite(
         Whether all entries are finite.
     """
     for column in range(values.shape[1]):  # noqa: SIM110 - Warp requires an explicit device loop.
-        if not wp.isfinite(values[local_world_id, column]) or (
-            single_precision
-            and not wp.isfinite(wp.float32(values[local_world_id, column]))
+        if not is_finite_state_value(
+            wp.float64(values[local_world_id, column]), single_precision
         ):
             return False
     return True

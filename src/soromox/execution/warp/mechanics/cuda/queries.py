@@ -465,6 +465,9 @@ def launch_packed_dynamics(
             if state.runtime.dtype == "float32"
             else transfers.TermsTransferBuffers64
         )
+    tables = submit.current_tables()
+    local_codes = tables.local_solve_codes if loads is not None else None
+    reuse_fields = local_codes is not None
     descriptors = []
     sizes = []
     counts = []
@@ -492,21 +495,45 @@ def launch_packed_dynamics(
         transfer.world_ids = buffers.world_ids
         transfer.status = buffers.status_codes
         descriptors.append(transfer)
-        sizes.append((transfer.fields.size + 3) * transfer.world_ids.size)
+        blocks = 3 if reuse_fields else transfer.fields.size + 3
+        sizes.append(blocks * transfer.world_ids.size)
         counts.append(
             transfer.world_ids.size if loads is not None else transfer.result.size
         )
 
     table = bind_layout_descriptors(descriptor, descriptors, device)
+    if reuse_fields and not tables.pack_physical_fields:
+        # Both alternating steps consume the same physical rows. Refresh them
+        # once at rollout entry, including on every captured replay.
+        with submit.prepare(tables) as packing:
+            launch_layout_batch(
+                transfers.gather_dynamics_inputs_cuda_kernel,
+                table,
+                [row.fields.size * row.world_ids.size for row in descriptors],
+                device,
+                False,
+                True,
+                False,
+            )
+        tables.pack_physical_fields = packing
     launch_layout_batch(
         transfers.gather_dynamics_inputs_cuda_kernel,
         table,
         sizes,
         device,
         loads is not None,
+        not reuse_fields,
+        True,
     )
     for kernel, size, inputs in launches:
         submit.launch(kernel, dim=size, inputs=inputs, device=device, block_dim=32)
+    if local_codes is not None:
+        # The single Euler stage consumes the solver result before it can
+        # be overwritten. Its commit also handles the solver status.
+        for model, buffers in buffers_by_model.items():
+            assert outputs[model] is buffers.result
+            local_codes[model] = buffers.status_codes
+        return
     launch_layout_batch(
         transfers.scatter_accelerations_cuda_kernel
         if loads is not None

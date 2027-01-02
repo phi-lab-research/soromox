@@ -58,7 +58,11 @@ DynamicsTransferBuffers64 = _make_dynamics_transfer_buffers(_Field64)
 
 @wp.kernel(enable_backward=False)
 def gather_dynamics_inputs_cuda_kernel(
-    layout_buffers: wp.array[Any], ends: wp.array[int], has_load: bool
+    layout_buffers: wp.array[Any],
+    ends: wp.array[int],
+    has_load: bool,
+    include_fields: bool,
+    include_state: bool,
 ) -> None:
     """Gather independent input blocks across prepared integration layouts.
 
@@ -66,17 +70,20 @@ def gather_dynamics_inputs_cuda_kernel(
         layout_buffers: Device views of working states, fields and loads.
         ends: Inclusive final input block per layout.
         has_load: Gather supplied forces for a solve or zero them for terms.
+        include_fields: Copy the physical parameters of each layout.
+        include_state: Copy configuration, velocity and load blocks.
 
     Returns:
         None. Write a block into its model's packed row.
     """
     index, local = locate_work(ends, wp.tid())
     buffers = layout_buffers[index]
-    blocks = buffers.fields.shape[0] + 3
+    first = wp.where(include_fields, 0, buffers.fields.shape[0])
+    blocks = buffers.fields.shape[0] + wp.where(include_state, 3, 0) - first
     # Full stage velocities use identity indexing for every coordinate.
     pack_operand_block(
         local // blocks,
-        local % blocks,
+        first + local % blocks,
         buffers.world_ids,
         buffers.fields,
         buffers.q,

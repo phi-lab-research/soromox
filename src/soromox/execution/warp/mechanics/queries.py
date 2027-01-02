@@ -915,7 +915,8 @@ def resolve(runtime: ModelRuntime, name: str) -> Query:
                     batch.launches,
                 )
             ):
-                status.record(workspace.status_codes, operation_id)
+                if not submit.current_tables().local_solve_codes:
+                    status.record(workspace.status_codes, operation_id)
                 return
             for group in workspace.groups.values():
                 if isinstance(group, _MechanicsBuffers) and (

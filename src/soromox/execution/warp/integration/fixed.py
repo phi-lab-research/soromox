@@ -1,6 +1,7 @@
 # ruff: noqa: UP018
 """Warp proposal validation, rollback and sparse endpoint recording."""
 
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -20,9 +21,13 @@ from ..scheduling.cpu.capture import can_capture_cpu, capture_step, cpu_rollout
 from ..scheduling.cpu.partitions import WorldPartition, world_ranges
 from ..scheduling.cpu.workers import run_world_ranges
 from ..scheduling.cuda.streams import current_stream
+from ..scheduling.queries import retain_for_capture
 from ..status import WarpStatus
 from .acceptance import commit_trial_state_kernel
-from .cuda.partitioned import try_commit_trial_states
+from .cuda.partitioned import (
+    bind_fused_step,
+    try_commit_trial_states,
+)
 
 
 @dataclass
@@ -53,6 +58,7 @@ class _StepStorage:
     stages: tuple[_Stage, ...]
     trials: tuple[State, ...]
     world_ids: dict
+    fused_step: Callable | None
 
 
 class _WorkingState(State):
@@ -273,7 +279,12 @@ def commit(
 
 
 def allocate_step_storage(
-    integrator: Any, state: State, status: WarpStatus, validation_codes: wp.array
+    integrator: Any,
+    state: State,
+    status: WarpStatus,
+    validation_codes: wp.array,
+    *,
+    rollout: bool = False,
 ) -> _StepStorage:
     """Allocate one set of trial and stage buffers for sequential launches.
 
@@ -282,12 +293,23 @@ def allocate_step_storage(
         state: State layout.
         status: Sticky diagnostics.
         validation_codes: Temporary validation results.
+        rollout: Allow direct commit into alternating private state buffers.
 
     Returns:
         Private integration scratch with shared mechanical workspace.
     """
     run = integrator.runtime
     workspace = allocate_step_workspace(integrator)
+
+    world_ids = {
+        model: wp.array(rows, dtype=int, device=run.device)
+        for model, rows in run.groups.items()
+    }
+    fused_step = (
+        bind_fused_step(integrator.operator, state, world_ids)
+        if rollout and workspace._cuda_batch is not None
+        else None
+    )
 
     def empty_state() -> State:
         """Allocate independent state fields.
@@ -326,11 +348,11 @@ def allocate_step_storage(
 
     return _StepStorage(
         tuple(stage() for _ in range(integrator.operator.rate_count)),
-        tuple(empty_state() for _ in range(integrator.operator.trial_count)),
-        {
-            m: wp.array(rows, dtype=int, device=run.device)
-            for m, rows in run.groups.items()
-        },
+        ()
+        if fused_step is not None
+        else tuple(empty_state() for _ in range(integrator.operator.trial_count)),
+        world_ids,
+        fused_step,
     )
 
 
@@ -339,7 +361,7 @@ def step_index(step: int, num_bindings: int) -> int:
 
     Args:
         step: Zero-based time step.
-        num_bindings: A third binding reuses the first buffer after projection.
+        num_bindings: A third binding reuses the first buffer after the entry step.
 
     Returns:
         Binding zero at entry, then alternating reverse and forward bindings.
@@ -407,7 +429,7 @@ class _StepSequence:
         if run.has_constraints:
             self.tables.frame_configurations = {}
         self.scratch = allocate_step_storage(
-            integrator, self.states[0], self.status, self.validation_codes
+            integrator, self.states[0], self.status, self.validation_codes, rollout=True
         )
         if (
             run.has_constraints
@@ -443,7 +465,7 @@ class _StepSequence:
             directions = ((0, 1), (1, 1)) if run.has_constraints else ((0, 0),)
         else:
             directions = ((0, 1), (1, 0))
-            if run.has_constraints:
+            if self.has_entry_step:
                 directions += ((0, 1),)
         for source_index, destination_index in directions:
             source = self.states[source_index]
@@ -455,6 +477,7 @@ class _StepSequence:
                     self.status,
                     self.states[destination_index],
                     scratch=self.scratch,
+                    fused_step=self.scratch.fused_step,
                     projected=source if run.has_constraints and self.steps else None,
                 )
             self.steps.append(
@@ -528,6 +551,8 @@ class _StepSequence:
         Returns:
             None. Write samples and update private state buffers.
         """
+        if count and self.tables.pack_physical_fields:
+            run_sequence(self.tables.pack_physical_fields)
         step = 0
         for slot, stop in enumerate((*ids, count)):
             if self.capture_cpu:
@@ -828,7 +853,11 @@ def rollout(
     )
     with guard:
         private_cpu = can_capture_cpu(run.device)
-        if private_cpu:
+        recording_tape = run.device.runtime.tape is not None
+        if recording_tape:
+            # Tape preparation may require different kernels and output aliases.
+            binding = None
+        elif private_cpu:
             binding = scratch.cpu_bindings.get(controlled)
         else:
             key = (current_stream(run.device), controlled)
@@ -836,12 +865,18 @@ def rollout(
         fresh = binding is None
         if fresh:
             binding = _RolloutBinding(integrator, params, state, control)
+        if run.device.is_capturing:
+            # Transfer the warmed binding to the graph. Later eager calls must
+            # never refresh the descriptor tables referenced by this capture.
+            if not fresh:
+                scratch.key, scratch.binding = None, None
+            retain_for_capture(run.device, binding, params, state, control, valid)
         result = _execute_rollout(
             binding, integrator, params, state, control, count, ids, valid
         )
         # Grouped execution records each layout on first use. Publish only
         # after every layout has finished recording successfully.
-        if fresh:
+        if fresh and not (recording_tape or run.device.is_capturing):
             if private_cpu:
                 scratch.cpu_bindings[controlled] = binding
             else:
