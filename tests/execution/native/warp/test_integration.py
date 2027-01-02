@@ -623,11 +623,11 @@ def test_mixed_layout_steps(
         assert "contract_strain_components_cuda_kernel" in kernels
         assert "gather_dynamics_inputs_cuda_kernel" in kernels
         assert "project_actuation_kernel" not in kernels
-        assert (
-            "compose_mixed_trees_cuda_kernel"
-            if solver == "recursive"
-            else "solve_dense_groups_cuda_kernel"
-        ) in kernels
+        if solver == "recursive":
+            assert "compose_group_columns_cuda_kernel" in kernels
+            assert "compose_trees_cuda_kernel" in kernels
+        else:
+            assert "solve_dense_groups_cuda_kernel" in kernels
     status.raise_if_failed()
     if device != "cpu":
         with wp.ScopedCapture(device=device) as capture:

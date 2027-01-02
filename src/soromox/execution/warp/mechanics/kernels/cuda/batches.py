@@ -11,6 +11,7 @@ from ...motion import MotionWorkspace
 from .assembly import assemble_tile_or_force, validate_term
 from .dense_solve import factor_dense_cuda
 from .motion import (
+    compose_block_column,
     compose_motion_column_cuda,
     compose_motion_cuda,
     compose_terminal_motion_cuda,
@@ -37,6 +38,7 @@ class MotionGroup:
         num_dofs: Number of velocity coordinates in each world.
         motion: Strain basis and local increment buffers.
         valid: Per-increment validity flags.
+        has_fixed_transforms: Inherit parent columns at fixed transforms in the recursive pass.
         compute_rates: Include velocity and bias terms.
         compute_deviation: Include endpoint strain for passive forces.
         dt: Duration for the implicit material correction, zero for explicit forces.
@@ -51,6 +53,7 @@ class MotionGroup:
     num_dofs: int
     motion: MotionWorkspace
     valid: wp.array2d[int]
+    has_fixed_transforms: bool
     compute_rates: bool
     compute_deviation: bool
     dt: wp.float64
@@ -425,3 +428,24 @@ def evaluate_groups_columns_cuda_kernel(
     row = motion_groups[index]
     count = row.operands.shape[0]
     evaluate_strain_column_cuda(row.motion, row.operands, local // count, local % count)
+
+
+@wp.kernel
+def compose_group_columns_cuda_kernel(
+    motion_groups: wp.array[MotionGroup], work_ends: wp.array[int]
+) -> None:
+    """Transport independent planar and spatial columns across layouts.
+
+    Args:
+        motion_groups: Block poses and velocity columns in layout order.
+        work_ends: Inclusive last column and world pair for each layout.
+
+    Returns:
+        None. Write composed columns before projecting mass sites.
+    """
+    index, local = locate_work(work_ends, wp.tid())
+    group = motion_groups[index]
+    count = group.operands.shape[0]
+    compose_block_column(
+        group.motion, local % count, local // count, group.has_fixed_transforms
+    )

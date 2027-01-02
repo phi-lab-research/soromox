@@ -49,6 +49,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
             dynamics: Inertial and passive properties.
             valid: Increment validity.
             fixed_sites: Sites outside deformable blocks.
+            parallel_motion_columns: Compose poses when initializing aligned blocks.
             prefixes: Previous interval index for column accumulation.
             nodes: Motion nodes in branch order.
             ranges: Half-open motion ranges.
@@ -74,6 +75,7 @@ def _tree_group(factors_type: type, sites_type: type) -> Any:
         dynamics: DynamicsWorkspace
         valid: wp.array2d[int]
         fixed_sites: wp.array[int]
+        parallel_motion_columns: bool
         prefixes: wp.array[int]
         nodes: wp.array[int]
         ranges: wp.array[int]
@@ -119,6 +121,7 @@ def _initialize_trees(thread: int, rows: wp.array[Any], ends: wp.array[int]) -> 
         row.dynamics,
         row.valid,
         row.fixed_sites,
+        row.parallel_motion_columns,
         row.status,
     )
 

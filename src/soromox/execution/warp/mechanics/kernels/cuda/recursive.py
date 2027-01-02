@@ -45,7 +45,7 @@ from .block_elimination import (
     sync_recovery_cuda,
     world_and_lane,
 )
-from .motion import compose_cuda_node_pose, initialize_cuda_motion
+from .motion import compose_block_poses, compose_cuda_node_pose, initialize_cuda_motion
 from .projection import (
     eval_cuda_projection_site,
     project_strain_force,
@@ -66,6 +66,7 @@ def initialize_tree_cuda(
     dynamics_workspace: DynamicsWorkspace,
     valid: wp.array2d[int],
     fixed_sites: wp.array[int],
+    parallel_motion_columns: bool,
     status_codes: wp.array[int],
 ) -> None:
     """Initialize loads and validate masses outside deformable blocks.
@@ -79,6 +80,7 @@ def initialize_tree_cuda(
         dynamics_workspace: Joint, mass and effort storage.
         valid: Per-increment validity.
         fixed_sites: Rigid aggregates and sites without an owning block.
+        parallel_motion_columns: Propagate poses before independent column transport.
         status_codes: Group diagnostics.
 
     Returns:
@@ -94,6 +96,21 @@ def initialize_tree_cuda(
         valid,
         world,
     )
+    if parallel_motion_columns:
+        if motion_workspace.planar_poses.shape[0] > 0:
+            compose_block_poses(
+                motion_workspace.steps,
+                motion_workspace.planar_poses,
+                world,
+                not dynamics_workspace.inertia_only,
+            )
+        else:
+            compose_block_poses(
+                motion_workspace.steps,
+                motion_workspace.poses,
+                world,
+                not dynamics_workspace.inertia_only,
+            )
     refresh = update_cached_params(dynamics_workspace, packed_params, world)
     for index in range(fixed_sites.shape[0]):
         site = fixed_sites[index]
@@ -122,6 +139,7 @@ def initialize_tree_cuda_kernel(
     dynamics_workspace: DynamicsWorkspace,
     valid: wp.array2d[int],
     fixed_sites: wp.array[int],
+    parallel_motion_columns: bool,
     status_codes: wp.array[int],
 ) -> None:
     """Initialize loads and validate masses outside deformable blocks.
@@ -134,6 +152,7 @@ def initialize_tree_cuda_kernel(
         dynamics_workspace: Joint, mass and effort storage.
         valid: Per-increment validity.
         fixed_sites: Rigid aggregates and sites without an owning block.
+        parallel_motion_columns: Propagate poses before independent column transport.
         status_codes: Group diagnostics.
 
     Returns:
@@ -149,6 +168,7 @@ def initialize_tree_cuda_kernel(
         dynamics_workspace,
         valid,
         fixed_sites,
+        parallel_motion_columns,
         status_codes,
     )
 

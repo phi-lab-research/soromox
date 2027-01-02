@@ -176,13 +176,13 @@ class _CudaBranchSchedule:
     """Group serial stretches between forks for concurrent execution on CUDA.
 
     Attributes:
-        nodes: Flattened nodes within branches in parent order.
-        ranges: Start of each branch and final exclusive end.
+        nodes: Flattened nodes in parent order, or None when no branches run.
+        ranges: Branch starts and final exclusive end, or None without branches.
         levels: First branch and number of parallel branches per launch.
     """
 
-    nodes: wp.array
-    ranges: wp.array
+    nodes: wp.array | None
+    ranges: wp.array | None
     levels: tuple[tuple[int, int], ...]
 
 
@@ -199,6 +199,8 @@ def _build_cuda_branch_schedule(
     Returns:
         Device tables and launch boundaries at each fork depth.
     """
+    if skip is not None and np.all(skip):
+        return _CudaBranchSchedule(None, None, ())
     children = np.bincount(parents[parents >= 0], minlength=len(parents))
     owners = np.empty(len(parents), np.int32)
     branches: list[list[int]] = []
@@ -246,7 +248,8 @@ class CudaRecursiveStages:
         elimination_config: CUDA launch and storage settings for branch elimination.
         projected_sites: Per-site scratch for the inward pass, empty for rigid trees.
         traversal: Motion rows used for shared sampled contractions.
-        parallel_spatial_columns: One spatial block with aligned local columns.
+        parallel_motion_columns: Propagate independent columns after composing poses.
+        has_fixed_transforms: Inherit parent columns at fixed increments in this pass.
     """
 
     motion: _CudaBranchSchedule
@@ -262,7 +265,8 @@ class CudaRecursiveStages:
     elimination_config: EliminationConfig
     projected_sites: SpatialBlockSiteContributions | PlanarBlockSiteContributions
     traversal: traversal.Traversal
-    parallel_spatial_columns: bool
+    parallel_motion_columns: bool
+    has_fixed_transforms: bool
 
     @property
     def sole_independent_block(self) -> bool:
@@ -403,10 +407,6 @@ def allocate_cuda_tree_stages(
     sources = sites[sites >= 0]
     owned[sources if active_sites is None else active_sites[sources]] = True
     fixed_sites = np.flatnonzero((rigid_sizes > 0) | (~owned & (rigid_sizes == 0)))
-    motion = _build_cuda_branch_schedule(parents, device)
-    # Node zero is initialized separately. A fork at the identity needs no launch.
-    if np.count_nonzero(parents == 0) > 1:
-        motion = _CudaBranchSchedule(motion.nodes, motion.ranges, motion.levels[1:])
     elimination_config = COOPERATIVE if active_sites is not None else FUSED
     if use_planar_storage:
         elimination_config = replace(elimination_config, is_planar=True)
@@ -437,6 +437,25 @@ def allocate_cuda_tree_stages(
         independent_entries = wp.array(
             np.concatenate(entries).astype(np.int32), dtype=wp.vec3i, device=device
         )
+    # A fixed transform inherits the parent's column. All other increments
+    # must supply the complete local range in the same coordinate order.
+    fixed = motion_traversal.steps[1:, traversal.KIND] == traversal.FIXED
+    aligned = (
+        independent_entries is not None
+        and len(block_schedule.blocks) == 1
+        and not np.any(block_schedule.prefixes[:, 2])
+        and np.all(
+            motion_traversal.velocity_ranges()[1:][~fixed] == (0, block_schedule.width)
+        )
+    )
+    has_fixed_transforms = bool(np.any(fixed))
+    if aligned:
+        motion = _CudaBranchSchedule(None, None, ())
+    else:
+        motion = _build_cuda_branch_schedule(parents, device)
+        # The identity at a fork is initialized before the first branch.
+        if np.count_nonzero(parents == 0) > 1:
+            motion = replace(motion, levels=motion.levels[1:])
     return CudaRecursiveStages(
         motion,
         _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device, skip=isolated),
@@ -464,8 +483,6 @@ def allocate_cuda_tree_stages(
             else SpatialBlockSiteContributions()
         ),
         motion_traversal,
-        independent_entries is not None
-        and len(block_schedule.blocks) == 1
-        and not use_planar_storage
-        and not np.any(block_schedule.prefixes[:, 2]),
+        bool(aligned and (has_fixed_transforms or np.any(parents[1:] > 0))),
+        has_fixed_transforms,
     )

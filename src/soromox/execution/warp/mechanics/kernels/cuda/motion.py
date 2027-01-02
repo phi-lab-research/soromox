@@ -293,47 +293,136 @@ def _compose_poses(
             previous = node
 
 
-@wp.kernel
-def compose_block_poses_cuda_kernel(
-    motion: MotionWorkspace, compute_bias: bool
+@wp.func
+def compose_block_poses(
+    steps: wp.array2d[wp.float64],
+    poses: wp.array2d[Any],
+    world: int,
+    compute_bias: bool,
 ) -> None:
-    """Propagate an independent spatial block before column transport.
+    """Propagate poses for one planar or spatial block during initialization.
 
     Args:
-        motion: Block workspace including the identity root.
-        compute_bias: Include velocity dependent bias acceleration.
+        steps: Parent ordered increments with the identity at node zero.
+        poses: Relative poses and rates in the block's native representation.
+        world: Local world index.
+        compute_bias: Include velocity and bias acceleration.
 
     Returns:
-        None. Write all poses in parent order.
+        None. Store composed poses for subsequent column transport.
     """
-    _compose_poses(motion, wp.tid(), motion.steps.shape[0] - 1, compute_bias)
+    current = poses[world, 1]
+    for node in range(2, steps.shape[0]):
+        parent = int(steps[node, traversal.PARENT])
+        if parent == 0:
+            current = poses[world, node]
+        else:
+            if parent != node - 1:
+                current = poses[world, parent]
+            current = compose(current, poses[world, node], compute_bias)
+            poses[world, node] = current
+
+
+@wp.func
+def _transport_block_column(
+    steps: wp.array2d[wp.float64],
+    poses: wp.array2d[Any],
+    columns: wp.array3d[Any],
+    world: int,
+    column: int,
+    has_fixed_transforms: bool,
+) -> None:
+    """Carry a complete velocity column along an independent block.
+
+    Args:
+        steps: Parent indices in traversal order.
+        poses: Composed planar or spatial poses.
+        columns: Full local columns at each moving node.
+        world: Local world index.
+        column: Local velocity index.
+        has_fixed_transforms: Inherit columns at increments without local motion.
+
+    Returns:
+        None. Restore the parent at forks and store each composed column.
+    """
+    if has_fixed_transforms:
+        # Fixed increments have no local column. Restore the parent at
+        # forks, including the zero column at the identity root.
+        value = columns[world, 0, column]
+        for node in range(1, steps.shape[0]):
+            parent = int(steps[node, traversal.PARENT])
+            if parent != node - 1:
+                value = columns[world, parent, column]
+            if int(steps[node, traversal.KIND]) != traversal.FIXED:
+                value += transport(poses[world, parent], columns[world, node, column])
+            columns[world, node, column] = value
+        return
+
+    value = columns[world, 1, column]
+    for node in range(2, steps.shape[0]):
+        parent = int(steps[node, traversal.PARENT])
+        if parent == 0:
+            value = columns[world, node, column]
+        else:
+            if parent != node - 1:
+                value = columns[world, parent, column]
+            value += transport(poses[world, parent], columns[world, node, column])
+            columns[world, node, column] = value
+
+
+@wp.func
+def compose_block_column(
+    motion_workspace: MotionWorkspace,
+    world: int,
+    column: int,
+    has_fixed_transforms: bool,
+) -> None:
+    """Compose a velocity column using its native boundary dimension.
+
+    Args:
+        motion_workspace: Completed block poses and local velocity columns.
+        world: Local world index.
+        column: Unshifted local velocity index.
+        has_fixed_transforms: Whether the traversal includes fixed increments.
+
+    Returns:
+        None. Write one column across the block.
+    """
+    if motion_workspace.planar_poses.shape[0] > 0:
+        _transport_block_column(
+            motion_workspace.steps,
+            motion_workspace.planar_poses,
+            motion_workspace.planar_columns,
+            world,
+            column,
+            has_fixed_transforms,
+        )
+    else:
+        _transport_block_column(
+            motion_workspace.steps,
+            motion_workspace.poses,
+            motion_workspace.motion_columns,
+            world,
+            column,
+            has_fixed_transforms,
+        )
 
 
 @wp.kernel
-def compose_block_columns_cuda_kernel(motion: MotionWorkspace) -> None:
-    """Transport one unshifted spatial column per thread.
+def compose_block_columns_cuda_kernel(
+    motion_workspace: MotionWorkspace, has_fixed_transforms: bool
+) -> None:
+    """Transport independent motion columns across a single layout.
 
     Args:
-        motion: Completed poses and relative motion columns in a single block.
+        motion_workspace: Completed poses and local velocity columns.
+        has_fixed_transforms: Whether the traversal includes fixed increments.
 
     Returns:
-        None. Store each accumulated column, restoring its parent at forks.
+        None. Store each accumulated column in traversal order.
     """
     column, world = wp.tid()
-    previous = int(0)
-    value = Vec6d()
-    for node in range(1, motion.steps.shape[0]):
-        parent = int(motion.steps[node, traversal.PARENT])
-        if previous != parent:
-            value = load_column(motion, world, parent, column)
-        start, stop = active_columns(motion, node)
-        if column >= start and column < stop:
-            value += transport(
-                load_motion(motion, world, parent),
-                load_column(motion, world, node, column),
-            )
-        store_column(motion, world, node, column, value)
-        previous = node
+    compose_block_column(motion_workspace, world, column, has_fixed_transforms)
 
 
 @wp.func
@@ -503,7 +592,7 @@ def compose_motion_column_cuda(
 
 @wp.func
 def compose_terminal_motion_cuda(
-    motion: MotionWorkspace,
+    motion_workspace: MotionWorkspace,
     world: int,
     terminal: int,
     component: int,
@@ -512,7 +601,7 @@ def compose_terminal_motion_cuda(
     """Compose an independent leaf with no outgoing dependencies.
 
     Args:
-        motion: Parent motions and local increments.
+        motion_workspace: Parent motions and local increments.
         world: Local world index.
         terminal: Index in the terminal node list.
         component: Zero for pose and rates, otherwise the column plus one.
@@ -521,28 +610,30 @@ def compose_terminal_motion_cuda(
     Returns:
         None. Pose and column workers write disjoint destinations.
     """
-    node = motion.terminal_nodes[terminal]
+    node = motion_workspace.terminal_nodes[terminal]
     if component == 0:
-        _compose_pose(motion, world, node, compute_bias)
+        _compose_pose(motion_workspace, world, node, compute_bias)
     else:
-        _compose_column(motion, world, node, component - 1)
+        _compose_column(motion_workspace, world, node, component - 1)
 
 
 @wp.kernel
 def compose_terminal_motion_cuda_kernel(
-    motion: MotionWorkspace, compute_bias: bool
+    motion_workspace: MotionWorkspace, compute_bias: bool
 ) -> None:
     """Compose all independent poses and velocity columns.
 
     Args:
-        motion: Dense buffers after parent composition.
+        motion_workspace: Dense buffers after parent composition.
         compute_bias: Propagate velocities and bias accelerations.
 
     Returns:
         None. Populate the remaining motion rows before projection.
     """
     terminal, component, world = wp.tid()
-    compose_terminal_motion_cuda(motion, world, terminal, component, compute_bias)
+    compose_terminal_motion_cuda(
+        motion_workspace, world, terminal, component, compute_bias
+    )
 
 
 @wp.kernel
@@ -561,64 +652,69 @@ def compose_motion_columns_cuda_kernel(motion_workspace: MotionWorkspace) -> Non
 
 @wp.func
 def evaluate_strain_column_cuda(
-    motion: MotionWorkspace, packed: wp.array2d[wp.float64], task: int, world: int
+    motion_workspace: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
+    task: int,
+    world: int,
 ) -> None:
     """Evaluate a disjoint local velocity column from shared Magnus samples.
 
     Args:
-        motion: Traversal and column storage.
-        packed: Physical parameters in local world order.
+        motion_workspace: Traversal and column storage.
+        packed_params: Physical parameters in local world order.
         task: Index into the variable strain column table.
         world: Local world index.
 
     Returns:
         None. Store the column before composing parent motion.
     """
-    item = motion.strain_columns[task]
+    item = motion_workspace.strain_columns[task]
     node = item[0]
     j = item[1]
-    data = motion.strain_increments[item[2], world]
+    data = motion_workspace.strain_increments[item[2], world]
     left, right = sample_strain_column(
-        motion, packed, world, node, j, data.samples, False
+        motion_workspace, packed_params, world, node, j, data.samples, False
     )
-    planar = int(motion.steps[node, traversal.IS_PLANAR]) == 1
+    planar = int(motion_workspace.steps[node, traversal.IS_PLANAR]) == 1
     c = data.coefficients
-    if motion.planar_columns.shape[0] > 0:
+    if motion_workspace.planar_columns.shape[0] > 0:
         destination = j
-        if motion.recursive:
-            destination -= int(motion.steps[node, traversal.START])
-        motion.planar_columns[world, node, destination] = planar_velocity_column(
-            data.samples,
-            planar_components(data.xi),
-            left,
-            right,
-            False,
-            wp.vec3d(c[0], c[1], c[2]),
+        if motion_workspace.recursive:
+            destination -= int(motion_workspace.steps[node, traversal.START])
+        motion_workspace.planar_columns[world, node, destination] = (
+            planar_velocity_column(
+                data.samples,
+                planar_components(data.xi),
+                left,
+                right,
+                False,
+                wp.vec3d(c[0], c[1], c[2]),
+            )
         )
         return
     column = strain_increment_velocity_column(
         data.samples, data.xi, left, right, False, planar, wp.vec3d(c[0], c[1], c[2]), c
     )
-    if motion.recursive:
-        j -= int(motion.steps[node, traversal.START])
-    store_column(motion, world, node, j, column)
+    if motion_workspace.recursive:
+        j -= int(motion_workspace.steps[node, traversal.START])
+    store_column(motion_workspace, world, node, j, column)
 
 
 @wp.kernel
 def evaluate_strain_columns_cuda_kernel(
-    motion: MotionWorkspace, packed: wp.array2d[wp.float64]
+    motion_workspace: MotionWorkspace, packed_params: wp.array2d[wp.float64]
 ) -> None:
     """Evaluate independent velocity columns across the group's worlds.
 
     Args:
-        motion: Shared motion workspace.
-        packed: World parameters.
+        motion_workspace: Shared motion workspace.
+        packed_params: World parameters.
 
     Returns:
         None. Launch over active strain columns and worlds.
     """
     task, world = wp.tid()
-    evaluate_strain_column_cuda(motion, packed, task, world)
+    evaluate_strain_column_cuda(motion_workspace, packed_params, task, world)
 
 
 @wp.func
@@ -626,7 +722,7 @@ def propagate_planar_node(
     packed_params: wp.array2d[wp.float64],
     configuration_offset: int,
     num_dofs: int,
-    motion: MotionWorkspace,
+    motion_workspace: MotionWorkspace,
     world: int,
     node: int,
 ) -> bool:
@@ -636,7 +732,7 @@ def propagate_planar_node(
         packed_params: Physical fields, configuration and velocity.
         configuration_offset: First configuration column.
         num_dofs: Width of the velocity vector.
-        motion: Parent poses and their velocity columns.
+        motion_workspace: Parent poses and their velocity columns.
         world: Row in this layout.
         node: Destination in the backbone traversal.
 
@@ -644,23 +740,23 @@ def propagate_planar_node(
         Whether strain and rotation are valid.
     """
     samples, left_rate, right_rate, valid = eval_link_motion(
-        motion.steps,
-        motion.strain_basis,
+        motion_workspace.steps,
+        motion_workspace.strain_basis,
         packed_params,
         world,
         node,
         configuration_offset,
-        motion.reference_abscissas[world, node],
+        motion_workspace.reference_abscissas[world, node],
         configuration_offset + num_dofs,
         True,
     )
     return (
         eval_planar_increment(
-            motion,
+            motion_workspace,
             packed_params,
             world,
             node,
-            int(motion.steps[node, traversal.PARENT]),
+            int(motion_workspace.steps[node, traversal.PARENT]),
             num_dofs,
             samples,
             left_rate,
@@ -695,8 +791,8 @@ def pack_planar_inputs_cuda_kernel(
     q: wp.array2d[Any],
     v: wp.array2d[Any],
     configuration_offset: int,
-    motion: MotionWorkspace,
-    dynamics: DynamicsWorkspace,
+    motion_workspace: MotionWorkspace,
+    dynamics_workspace: DynamicsWorkspace,
     dof_indices: wp.array[int],
     increment_validity: wp.array2d[int],
     packed_params: wp.array2d[wp.float64],
@@ -710,8 +806,8 @@ def pack_planar_inputs_cuda_kernel(
         q: Generalized coordinates.
         v: Generalized velocities.
         configuration_offset: First configuration column.
-        motion: Root pose and velocity columns.
-        dynamics: Material and passive force buffers.
+        motion_workspace: Root pose and velocity columns.
+        dynamics_workspace: Material and passive force buffers.
         dof_indices: Optional column selection for the common gather operation.
         increment_validity: Empty for sites that validate motion during projection.
         packed_params: Packed fields for the mass site workers.
@@ -746,10 +842,10 @@ def pack_planar_inputs_cuda_kernel(
             packed_params,
             configuration_offset,
             num_dofs,
-            motion,
-            dynamics,
+            motion_workspace,
+            dynamics_workspace,
             increment_validity,
             world,
         )
-        update_cached_params(dynamics, packed_params, world)
+        update_cached_params(dynamics_workspace, packed_params, world)
         status_codes[world] = wp.where(valid, 0, _INVALID_INPUT)
