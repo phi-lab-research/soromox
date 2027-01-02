@@ -14,7 +14,7 @@ from .mechanical_properties import (
     sectional_response,
 )
 from .motion import MotionWorkspace, load_column, load_motion, point_column
-from .strain_basis import strain_basis_column
+from .strain_basis import strain_basis_column, strain_basis_value
 
 
 @wp.func
@@ -220,6 +220,45 @@ def initialize_armature_and_passive_terms(
 
 
 @wp.func
+def project_strain_force(
+    motion: MotionWorkspace,
+    packed_params: wp.array2d[wp.float64],
+    world: int,
+    node: int,
+    coordinate: int,
+    fraction: wp.float64,
+    stress: Vec6d,
+    ds: wp.float64,
+) -> wp.float64:
+    """Project the material wrench onto a strain coordinate at one mass site.
+
+    Args:
+        motion: Traversal and strain basis.
+        packed_params: Physical fields for all worlds.
+        world: Local world index.
+        node: Material node at the sample.
+        coordinate: Generalized velocity column.
+        fraction: Normalized material abscissa.
+        stress: Material wrench per unit length.
+        ds: Quadrature weight in length units.
+
+    Returns:
+        Contribution to the passive force.
+    """
+    value = strain_basis_value(
+        motion.steps,
+        motion.strain_basis,
+        world,
+        packed_params[world, int(motion.steps[node, traversal.FIELD])],
+        node,
+        coordinate,
+        fraction,
+        traversal.END,
+    )
+    return ds * (value * stress[motion.strain_basis.components[coordinate]])
+
+
+@wp.func
 def eval_mass_site(
     dynamics_workspace: DynamicsWorkspace,
     motion_workspace: MotionWorkspace,
@@ -229,7 +268,7 @@ def eval_mass_site(
     num_dofs: int,
     site: int,
 ) -> tuple[MassProperties, Vec6d, wp.float64]:
-    """Evaluate central inertia and elastic stress at a mass site.
+    """Evaluate central inertia and material stress at a mass site.
 
     Args:
         dynamics_workspace: Mass site descriptors and term buffers.
@@ -277,35 +316,43 @@ def eval_mass_site(
     h = dynamics_workspace.dt
     delta_xi = Vec6d()
     values = motion_workspace.strain_basis.contractions
-    if values.shape[0] > 0 and motion_workspace.steps[
+    contracted = values.shape[0] > 0 and motion_workspace.steps[
         node, traversal.SAMPLE_START
-    ] >= wp.float64(0.0):
+    ] >= wp.float64(0.0)
+    rate = Vec6d()
+    viscous = not dynamics_workspace.elastic_only and (
+        section.viscosity_scales[0] != wp.float64(0.0)
+        or dynamics_workspace.mass_sites[site, layout.PRESCRIBED] != wp.float64(0.0)
+    )
+    if contracted:
         for component in range(6):
             slot = motion_workspace.strain_basis.component_slots[node, component]
             if slot >= 0:
                 delta_xi[component] = values[slot, 4, world]
-    else:
+    if not contracted or viscous:
+        length = packed_params[
+            world, int(motion_workspace.steps[node, traversal.FIELD])
+        ]
         for j in range(first, stop):
-            coordinate = packed_params[world, configuration_offset + j]
-            if h > wp.float64(0.0):
-                coordinate += (
-                    h * packed_params[world, configuration_offset + num_dofs + j]
-                )
-            delta_xi += (
-                strain_basis_column(
-                    motion_workspace.steps,
-                    motion_workspace.strain_basis,
-                    world,
-                    packed_params[
-                        world, int(motion_workspace.steps[node, traversal.FIELD])
-                    ],
-                    node,
-                    j,
-                    fraction,
-                    traversal.END,
-                )
-                * coordinate
+            component = motion_workspace.strain_basis.components[j]
+            value = strain_basis_value(
+                motion_workspace.steps,
+                motion_workspace.strain_basis,
+                world,
+                length,
+                node,
+                j,
+                fraction,
+                traversal.END,
             )
+            velocity = packed_params[world, configuration_offset + num_dofs + j]
+            if not contracted:
+                coordinate = packed_params[world, configuration_offset + j]
+                if h > wp.float64(0.0):
+                    coordinate += h * velocity
+                delta_xi[component] += value * coordinate
+            if viscous:
+                rate[component] += value * velocity
     compute_matrix = (
         dynamics_workspace.compute_stiffness or dynamics_workspace.compute_damping
     )
@@ -360,19 +407,16 @@ def eval_mass_site(
                     )
                 material_entry = wp.float64(0.0)
                 if not ready or compute_matrix:
-                    column_basis = strain_basis_column(
-                        motion_workspace.steps,
-                        motion_workspace.strain_basis,
+                    material_entry = project_strain_force(
+                        motion_workspace,
+                        packed_params,
                         world,
-                        packed_params[
-                            world, int(motion_workspace.steps[node, traversal.FIELD])
-                        ],
                         node,
                         k,
                         fraction,
-                        traversal.END,
+                        response,
+                        ds,
                     )
-                    material_entry = ds * wp.dot(column_basis, response)
                 if compute_matrix:
                     dynamics_workspace.terms[world, j * num_dofs + k] += material_entry
                 else:
@@ -400,25 +444,6 @@ def eval_mass_site(
                                 )
         if compute_matrix:
             return out, Vec6d(), wp.float64(0.0)
-    rate = Vec6d()
-    if not dynamics_workspace.elastic_only and (
-        section.viscosity_scales[0] != wp.float64(0.0)
-        or dynamics_workspace.mass_sites[site, layout.PRESCRIBED] != wp.float64(0.0)
-    ):
-        for j in range(first, stop):
-            column = strain_basis_column(
-                motion_workspace.steps,
-                motion_workspace.strain_basis,
-                world,
-                packed_params[
-                    world, int(motion_workspace.steps[node, traversal.FIELD])
-                ],
-                node,
-                j,
-                fraction,
-                traversal.END,
-            )
-            rate += column * packed_params[world, configuration_offset + num_dofs + j]
     if dynamics_workspace.damping_force_only:
         delta_xi = Vec6d()
     stress = sectional_response(
@@ -443,10 +468,10 @@ def accumulate_site_terms(
     num_dofs: int,
     site: int,
 ) -> MassProperties:
-    """Return the mass properties and add elastic effort at one mass site.
+    """Return the mass properties and add passive effort at one mass site.
 
     A site is either a rod quadrature point or an attached rigid body.
-    Only the quadrature point contributes elastic stress.
+    Only the quadrature point contributes material stress.
 
     Args:
         dynamics_workspace: Mass site descriptors and term buffers.
@@ -481,17 +506,9 @@ def accumulate_site_terms(
     if dynamics_workspace.recursive:
         row = 0
     for j in range(first, stop):
-        column = strain_basis_column(
-            motion_workspace.steps,
-            motion_workspace.strain_basis,
-            world,
-            packed_params[world, int(motion_workspace.steps[node, traversal.FIELD])],
-            node,
-            j,
-            fraction,
-            traversal.END,
+        dynamics_workspace.terms[world, row + j] += project_strain_force(
+            motion_workspace, packed_params, world, node, j, fraction, stress, ds
         )
-        dynamics_workspace.terms[world, row + j] += ds * wp.dot(column, stress)
     return out
 
 

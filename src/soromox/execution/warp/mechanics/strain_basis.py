@@ -27,7 +27,7 @@ class StrainBasisTable:
 
 
 @wp.func
-def strain_basis_column(
+def strain_basis_value(
     steps: wp.array2d[wp.float64],
     strain_basis: StrainBasisTable,
     world: int,
@@ -36,7 +36,7 @@ def strain_basis_column(
     column_index: int,
     fraction: wp.float64,
     slot: int,
-) -> Vec6d:
+) -> wp.float64:
     """Read a sampled column or evaluate a built-in polynomial.
 
     Args:
@@ -50,7 +50,7 @@ def strain_basis_column(
         slot: Left or right integration sample, or the material endpoint.
 
     Returns:
-        Spatial derivative of strain with respect to this coordinate.
+        Value of the single active component of the column.
     """
     components = strain_basis.components
     start = int(steps[node, traversal.SAMPLE_START])
@@ -90,6 +90,38 @@ def strain_basis_column(
         0.0
     ):
         value = value / length
+    return value
+
+
+@wp.func
+def strain_basis_column(
+    steps: wp.array2d[wp.float64],
+    strain_basis: StrainBasisTable,
+    world: int,
+    length: wp.float64,
+    node: int,
+    column_index: int,
+    fraction: wp.float64,
+    slot: int,
+) -> Vec6d:
+    """Read a sampled column or evaluate a built-in polynomial.
+
+    Args:
+        steps: Increment descriptors.
+        strain_basis: Native strain tables.
+        world: Local world row.
+        length: Current reference link length.
+        node: Current increment.
+        column_index: Generalized velocity index.
+        fraction: Reference link fraction.
+        slot: Left or right integration sample, or the material endpoint.
+
+    Returns:
+        Spatial derivative of strain with respect to this coordinate.
+    """
+    value = strain_basis_value(
+        steps, strain_basis, world, length, node, column_index, fraction, slot
+    )
     out = Vec6d()
-    out[components[column_index]] = value
+    out[strain_basis.components[column_index]] = value
     return out

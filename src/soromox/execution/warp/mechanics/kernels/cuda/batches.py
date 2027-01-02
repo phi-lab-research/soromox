@@ -217,13 +217,11 @@ def contract_strain_components_cuda_kernel(
     left_rate = wp.float64(0.0)
     right_rate = wp.float64(0.0)
     deviation = wp.float64(0.0)
+    normalize = component < 3 and steps[node, traversal.NORMALIZE] != wp.float64(0.0)
     for i in range(span[2], span[3]):
         column = group.strain_column_indices[i]
         a = basis.samples[row, column + shift, traversal.LEFT]
         b = basis.samples[row, column + shift, traversal.RIGHT]
-        normalize = component < 3 and steps[node, traversal.NORMALIZE] != wp.float64(
-            0.0
-        )
         if normalize:
             a = a / length
             b = b / length
