@@ -2,6 +2,7 @@
 
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 from jax import Array
 
@@ -60,8 +61,13 @@ def project_planar_wrench(
     return angular_z.T @ moment_z + jnp.einsum("sin,si->n", linear_xy, force_xy)
 
 
-def project_spatial_inertia_components(
-    angular: Array, linear: Array, inertia: Array, mass: Array
+def project_spatial_inertia(
+    angular: Array,
+    linear: Array,
+    inertia: Array,
+    mass: Array,
+    *,
+    independent: bool = False,
 ) -> Array:
     """Project angular and translational inertia with separate reductions.
 
@@ -70,36 +76,42 @@ def project_spatial_inertia_components(
         linear: Center velocity maps with the same shape.
         inertia: Center inertia tensor per site in world axes.
         mass: Mass of each site.
+        independent: A recursive block with no incoming motion columns.
 
     Returns:
         Kinetic form without concatenating the two motion maps.
     """
-    return jnp.einsum("sin,sij,sjm->nm", angular, inertia, angular) + jnp.einsum(
-        "s,sin,sim->nm", mass, linear, linear
-    )
 
+    def contract_sites() -> Array:
+        """Project inertia in the original order.
 
-def project_spatial_inertia(columns: Array, inertia: Array, mass: Array) -> Array:
-    """Accumulate spatial inertia without materializing a matrix per site.
+        Returns:
+            Angular and translational contributions summed over sites.
+        """
+        return jnp.einsum("sin,sij,sjm->nm", angular, inertia, angular) + jnp.einsum(
+            "s,sin,sim->nm", mass, linear, linear
+        )
 
-    Args:
-        columns: Angular and center velocity maps with shape (sites, 6, columns).
-        inertia: Center inertia tensors in world axes, one per site.
-        mass: Mass at each center.
+    def project_momentum() -> Array:
+        """Apply site inertia before reducing over sites and axes.
 
-    Returns:
-        Kinetic form in the supplied motion columns.
-    """
-    angular, linear = columns[:, :3], columns[:, 3:]
-    # Keep separate reductions in single precision. Combining them changes
-    # the rounding of weak bending modes before the inertia solve.
+        Returns:
+            The kinetic form without a transposed six-component temporary.
+        """
+        angular_momentum = inertia @ angular
+        linear_momentum = mass[:, None, None] * linear
+        return jnp.einsum("sin,sim->nm", angular, angular_momentum) + jnp.einsum(
+            "sin,sim->nm", linear, linear_momentum
+        )
+
     if angular.dtype != jnp.float64:
-        return project_spatial_inertia_components(angular, linear, inertia, mass)
-    # Sum angular and linear momentum in one contraction over all sites.
-    momentum = jnp.concatenate(
-        (inertia @ angular, mass[:, None, None] * linear), axis=1
-    )
-    return jnp.einsum("sin,sim->nm", columns, momentum)
+        # Preserve the original reduction order for weak motion components.
+        return contract_sites()
+    if independent:
+        # GPU root blocks can avoid allocating a BLAS workspace when XLA
+        # chooses the contraction order. The CPU benefits from explicit order.
+        return jax.lax.platform_dependent(cpu=project_momentum, default=contract_sites)
+    return project_momentum()
 
 
 def project_spatial_wrench(

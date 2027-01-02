@@ -131,15 +131,17 @@ def test_combined_projection(boundary_width: int) -> None:
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_spatial_inertia_contraction(dtype: type[np.floating]) -> None:
+@pytest.mark.parametrize("width", [9, 30])
+def test_spatial_inertia_contraction(dtype: type[np.floating], width: int) -> None:
     """Check grouped kinetic forms and their derivatives against a sum over sites.
 
     Args:
         dtype: Precision of the motion maps, inertia tensors and masses.
+        width: Combined boundary and local motion width.
     """
     rng = np.random.default_rng(18)
     with jax.enable_x64(True), jax.default_matmul_precision("highest"):
-        columns = jnp.asarray(rng.normal(size=(2, 5, 6, 9)), dtype=dtype)
+        columns = jnp.asarray(rng.normal(size=(2, 5, 6, width)), dtype=dtype)
         factors = jnp.asarray(rng.normal(size=(2, 5, 3, 3)), dtype=dtype)
         tensors = factors @ factors.mT
         masses = jnp.asarray(rng.uniform(size=(2, 5)), dtype=dtype)
@@ -154,7 +156,9 @@ def test_spatial_inertia_contraction(dtype: type[np.floating]) -> None:
             Returns:
                 Generalized inertia matrices in block order.
             """
-            return jax.vmap(project_spatial_inertia)(motion, tensors, mass)
+            return jax.vmap(project_spatial_inertia)(
+                motion[:, :, :3], motion[:, :, 3:], tensors, mass
+            )
 
         value, derivative = jax.jvp(
             project, (columns, masses), (columns, jnp.ones_like(masses))
