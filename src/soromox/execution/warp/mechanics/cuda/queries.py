@@ -20,6 +20,9 @@ from ..kernels.cuda.motion import (
     compose_terminal_motion_cuda_kernel,
     evaluate_strain_columns_cuda_kernel,
 )
+from ..kernels.cuda.projection import (
+    project_planar_leaves_cuda_kernel,
+)
 from ..motion import motion_columns as allocated_columns
 from ..workspace import _MechanicsBuffers
 from .scheduling import bind_independent_blocks
@@ -162,7 +165,9 @@ def launch_cuda_dense_dynamics(
     operands = [group.packed_params, configuration_offset, num_dofs]
     motion = [*operands, group.motion_workspace]
     submit.launch(
-        kernels.project_sites_cuda_kernel,
+        project_planar_leaves_cuda_kernel
+        if dense_stages.fuse_planar_motion_and_projection
+        else kernels.project_sites_cuda_kernel,
         dim=(dense_stages.sites.loads.shape[0], num_worlds),
         inputs=[*motion, dynamics_workspace, dense_stages.sites],
         device=device,

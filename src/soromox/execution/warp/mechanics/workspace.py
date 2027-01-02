@@ -863,6 +863,8 @@ def _allocate_workspace(
                     cache.site_tables,
                     name,
                     use_planar_storage=use_planar_storage,
+                    direct_layout=len(runtime.groups) == 1
+                    and not description.site_layout.rigid_site_ranges,
                 )
                 dynamics_workspace.inertia_only = name == "inertia_matrix"
                 dynamics_workspace.force_only = name in (
@@ -1005,7 +1007,10 @@ def _allocate_workspace(
                 dynamics_workspace.site_inertia_corrections = _allocate_site_cache(
                     entry_count, num_worlds, wp.float64, device
                 )
-        if cuda_dense_stages is not None:
+        if (
+            cuda_dense_stages is not None
+            and not cuda_dense_stages.fuse_planar_motion_and_projection
+        ):
             internal, terminal = motion_traversal.partition_motion_nodes()
             if len(terminal):
                 motion_workspace.internal_nodes = wp.array(

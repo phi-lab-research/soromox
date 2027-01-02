@@ -40,6 +40,7 @@ from .kernels.cuda.coordinate_impedance import (
     solve_impedance_directions_cuda_kernel,
     solve_impedance_efforts_cuda_kernel,
 )
+from .kernels.cuda.motion import pack_planar_inputs_cuda_kernel
 from .kernels.operands import validate_float32_output_kernel
 from .motion import motion_columns as allocated_columns
 from .strain import evaluate_strain_kernel
@@ -79,6 +80,29 @@ def launch_pack_operands(
     fields = submit.fields(group.bind_params, params)
     if not submit.is_preparing() and device.is_capturing:
         retain_for_capture(device, fields, params, group)
+    if (
+        group.cuda_dense_stages is not None
+        and group.cuda_dense_stages.fuse_planar_motion_and_projection
+    ):
+        submit.launch(
+            pack_planar_inputs_cuda_kernel,
+            dim=num_worlds * 32,
+            inputs=[
+                group.world_ids,
+                fields,
+                q,
+                v,
+                group.config_start,
+                group.motion_workspace,
+                group.dynamics_workspace,
+                group.dof_indices,
+                group.cuda_dense_stages.valid,
+            ],
+            outputs=[group.packed_params, group.status_codes],
+            device=device,
+            block_dim=32,
+        )
+        return
     submit.launch(
         kernels.pack_operands_kernel,
         dim=(num_worlds, len(group.layout.fields) + 3),
@@ -375,7 +399,8 @@ def _launch_packed(
                 group.bound_commands[operation_id] = partial(run_sequence, calls)
             submit.execute(group.bound_commands[operation_id])
     elif not assembled and group.cuda_dense_stages is not None:
-        launch_cuda_dense_motion(group, configuration_offset, num_dofs)
+        if not group.cuda_dense_stages.fuse_planar_motion_and_projection:
+            launch_cuda_dense_motion(group, configuration_offset, num_dofs)
         launch_cuda_dense_dynamics(
             group,
             configuration_offset,

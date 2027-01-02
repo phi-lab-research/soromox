@@ -15,6 +15,7 @@ from ...assembly import (
 )
 from ...motion import MotionWorkspace, load_column, point_column
 from ...strain_basis import strain_basis_column
+from .motion import propagate_planar_node
 
 wp.set_module_options({"enable_backward": False})
 
@@ -352,3 +353,48 @@ def project_sites_cuda_kernel(
         dynamics_workspace,
         sites,
     )
+
+
+@wp.kernel
+def project_planar_leaves_cuda_kernel(
+    packed_params: wp.array2d[wp.float64],
+    configuration_offset: int,
+    num_dofs: int,
+    motion: MotionWorkspace,
+    dynamics: DynamicsWorkspace,
+    sites: CudaSiteContributions,
+) -> None:
+    """Compute a terminal motion and its inertia and force contributions.
+
+    Args:
+        packed_params: Physical inputs and state for each world.
+        configuration_offset: First configuration column.
+        num_dofs: Number of velocity columns.
+        motion: Planar motion buffers with completed parent nodes.
+        dynamics: Material and mass descriptors.
+        sites: Private columns and loads for the shared assembly kernel.
+
+    Returns:
+        None. Flag invalid motion through the mass validation field.
+    """
+    site, world = wp.tid()
+    valid = propagate_planar_node(
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion,
+        world,
+        motion.targets[site],
+    )
+    project_site(
+        site,
+        world,
+        packed_params,
+        configuration_offset,
+        num_dofs,
+        motion,
+        dynamics,
+        sites,
+    )
+    if not valid:
+        sites.loads[site, world, sites.loads.shape[2] - 1] = wp.float64(-1.0)

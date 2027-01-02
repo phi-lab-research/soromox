@@ -32,6 +32,7 @@ class CudaDenseStages:
         num_inertia_tiles: Lower triangle work items per world.
         assembly_size: Number of inertia tiles and load entries per world.
         traversal: Static mass traversal used to bind component ranges.
+        fuse_planar_motion_and_projection: Compute each independent leaf motion in its projection thread.
     """
 
     valid: wp.array
@@ -42,6 +43,7 @@ class CudaDenseStages:
     num_inertia_tiles: int
     assembly_size: int
     traversal: traversal.Traversal
+    fuse_planar_motion_and_projection: bool
 
 
 def use_cuda_projection(num_dofs: int, motion_traversal: traversal.Traversal) -> bool:
@@ -76,6 +78,7 @@ def allocate_cuda_dense_stages(
     site_tables: dict[tuple, tuple[wp.array, wp.array]],
     name: str = "forward_dynamics",
     use_planar_storage: bool = False,
+    direct_layout: bool = False,
 ) -> CudaDenseStages:
     """Allocate dense projection scratch for active sites only.
 
@@ -87,6 +90,7 @@ def allocate_cuda_dense_stages(
         site_tables: Immutable index arrays shared on this runtime stream.
         name: Mechanical query selecting the required columns.
         use_planar_storage: Store angular z and linear xy components at each mass site.
+        direct_layout: One layout without packed transfers or aggregated rigid sites.
 
     Returns:
         Private buffers reused by direct queries and prepared launches.
@@ -133,14 +137,37 @@ def allocate_cuda_dense_stages(
     sites.loads = wp.empty(
         (num_sites, num_loads + 1, num_worlds), dtype=wp.float64, device=device
     ).transpose((0, 2, 1))
+    # A site may advance its own motion only if no other site reads or
+    # writes that node. Internal nodes require the ordered traversal.
+    steps = motion_traversal.steps[1:]
+    fuse_planar_motion_and_projection = bool(
+        direct_layout
+        and use_planar_storage
+        and name == "dynamics_terms"
+        and np.all(steps[:, traversal.PARENT] == 0)
+        and np.all(steps[:, traversal.KIND] == traversal.BACKBONE)
+        and not np.any(steps[:, traversal.IS_VARIABLE_STRAIN])
+        and np.array_equal(
+            np.sort(motion_traversal.targets), np.arange(1, len(steps) + 1)
+        )
+    )
+    # Independent sites report failure through the existing mass field.
     valid = wp.empty(
-        (len(motion_traversal.steps) - 1, num_worlds), dtype=wp.int32, device=device
+        (0 if fuse_planar_motion_and_projection else len(steps), num_worlds),
+        dtype=wp.int32,
+        device=device,
     )
     count = num_loads if force_only else num_dofs**2 + num_loads
     side = (num_dofs + 1) // 2
     tiles = 0 if force_only else side * (side + 1) // 2
     return CudaDenseStages(
-        valid, sites, count, tiles, tiles + num_loads, motion_traversal
+        valid,
+        sites,
+        count,
+        tiles,
+        tiles + num_loads,
+        motion_traversal,
+        fuse_planar_motion_and_projection,
     )
 
 
