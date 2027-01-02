@@ -22,7 +22,7 @@ where:
 
 All operational-space controllers inherit from `OperationalSpaceBaseController`:
 
-::: soromox.control.OperationalSpaceBaseController
+::: soromox.control.legacy.OperationalSpaceBaseController
     options:
       show_root_heading: true
       show_source: false
@@ -118,7 +118,7 @@ The control law implements six key terms:
     - **Invertible actuation matrix**: \(A(q)\) must be full rank
     - **Stable null space**: Typically satisfied when stiffness and damping matrices are positive definite
 
-::: soromox.control.OperationalSpaceImpedanceControlTracker
+::: soromox.control.legacy.OperationalSpaceImpedanceControlTracker
     options:
       show_root_heading: true
       show_source: false
@@ -175,7 +175,7 @@ The key insight is the use of a dynamically-consistent synergistic projector \(P
     - **Under-actuated soft robots** where the number of actuators is less than the number of DOFs
     - **Exact task execution** when the task dimension matches the actuation dimension
 
-::: soromox.control.OperationalSpaceSynergisticController
+::: soromox.control.legacy.OperationalSpaceSynergisticController
     options:
       show_root_heading: true
       show_source: false
@@ -192,7 +192,7 @@ The key insight is the use of a dynamically-consistent synergistic projector \(P
 
 ```python
 import jax.numpy as jnp
-from soromox.control import OperationalSpaceImpedanceControlTracker, ReferenceTrajectory
+from soromox.control.legacy import OperationalSpaceImpedanceControlTracker, ReferenceTrajectory
 from soromox.coordinate_transformations import OperationalSpaceDynamics
 
 # Create operational space dynamics (defines the task space)
@@ -222,7 +222,7 @@ controller = OperationalSpaceImpedanceControlTracker(
 
 ```python
 import jax.numpy as jnp
-from soromox.control import (
+from soromox.control.legacy import (
     OperationalSpaceSynergisticController,
     PIDControl,
     ReferenceTrajectory,

@@ -6,7 +6,7 @@ jax.config.update("jax_enable_x64", True)  # double precision
 import jax.numpy as jnp
 import pytest
 
-from soromox.control import PIDControl
+from soromox.control.legacy import PIDControl
 
 
 class TestPIDControlInitialization:

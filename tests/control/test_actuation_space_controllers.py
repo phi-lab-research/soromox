@@ -1,13 +1,13 @@
 import jax.numpy as jnp
 import pytest
 
-from soromox.control import PIDControl, PIDControllerState
 from soromox.control.actuation_space import (
     FeedforwardCompensationTracker,
 )
 from soromox.control.actuation_space import (
     PIDController as ActuationSpacePIDController,
 )
+from soromox.control.legacy import PIDControl, PIDControllerState
 from soromox.systems.system_state import SystemState
 
 

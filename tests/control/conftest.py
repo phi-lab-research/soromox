@@ -6,7 +6,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import pytest
 
-from soromox.control import ReferenceTrajectory
+from soromox.control.legacy import ReferenceTrajectory
 
 
 class FakeRobot:

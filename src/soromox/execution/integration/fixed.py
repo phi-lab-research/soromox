@@ -147,6 +147,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
         out=None,
         *,
         scratch=None,
+        feedback: Callable | None = None,
         fused_step: Callable | None = None,
         projected: State | None = None,
         projected_inertia_cache: InitialConstraintResponse | None = None,
@@ -160,6 +161,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
             previous: Earlier failures to preserve.
             out: Optional Warp destination.
             scratch: Optional rollout storage for stage values and trial states.
+            feedback: Stage command and diagnostic evaluator.
             fused_step: Backend implementation of the complete unconstrained step,
                 including rate evaluation, validation and rollback.
             projected: Accepted entry state within a rollout. Keep state for rollback.
@@ -172,6 +174,7 @@ class FixedStepIntegrator(ConstrainedIntegrator):
         query = self.runtime.query("state_derivative")
         if (
             previous is None
+            and feedback is None
             and out is None
             and scratch is None
             and len(self.runtime.groups) > 1
@@ -205,11 +208,15 @@ class FixedStepIntegrator(ConstrainedIntegrator):
             if self.runtime.has_constraints and current is not initial_state:
                 current, status = self.project_trial_state(params, current, status)
             stage = None if scratch is None else scratch.stages[index]
+            command = control
+            if feedback is not None:
+                command, check = feedback(current)
+                status = check if status is None else ops.merge_status(status, check)
             value, diagnostics = actuation.evaluate(
                 query,
                 params,
                 current,
-                control,
+                command,
                 None,
                 "return",
                 stage=stage,

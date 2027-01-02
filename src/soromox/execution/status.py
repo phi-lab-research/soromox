@@ -40,6 +40,7 @@ OPERATION_IDS = {
     "inertia_product": 504,
     # Actuation
     "actuation": 601,
+    "allocation": 602,
     # Integration
     "fixed_step": 701,
     "diffrax": 702,

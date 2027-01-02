@@ -37,7 +37,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from jax import Array
 
-from soromox.control import PIDControl, ReferenceTrajectory
+from soromox.control.legacy import PIDControl, ReferenceTrajectory
 from soromox.control.configuration_space import FeedforwardCompensationTracker
 from soromox.rendering.umarm import UMArmViserRenderer
 from soromox.systems import McKibbenActuatedUMArm, SystemState

@@ -31,7 +31,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from jax import Array
 
-from soromox.control import (
+from soromox.control.legacy import (
     OperationalSpaceImpedanceControlTracker,
     ReferenceTrajectory,
 )

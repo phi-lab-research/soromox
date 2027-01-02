@@ -1,7 +1,6 @@
 import jax.numpy as jnp
 import pytest
 
-from soromox.control import PIDControl, PIDControllerState
 from soromox.control.configuration_space import (
     ComputedTorqueTracker,
     FeedforwardCompensationTracker,
@@ -13,6 +12,7 @@ from soromox.control.configuration_space import (
 from soromox.control.configuration_space import (
     PIDController as ConfigurationSpacePIDController,
 )
+from soromox.control.legacy import PIDControl, PIDControllerState
 from soromox.systems.system_state import SystemState
 
 

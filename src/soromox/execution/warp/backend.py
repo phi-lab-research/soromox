@@ -8,7 +8,7 @@ from ..actuation import queries as actuation
 from ..actuation.geometry import RouteGeometry
 from ..mechanics import queries as mechanics
 from ..queries import Query
-from . import constraints, groups, integration
+from . import constraints, feedback, groups, integration
 from .actuation import queries as projection
 from .derivatives import products
 from .derivatives.instructions import _DerivativeInstructionCache
@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from ..runtime import ModelRuntime
 
 __all__ = [
+    "feedback",
     "constraints",
     "groups",
     "replace_models",

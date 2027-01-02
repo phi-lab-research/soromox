@@ -822,7 +822,7 @@ BaseController (abstract)
 The `BaseController` class provides the fundamental interface for all controllers:
 
 ```python
-from soromox.control import BaseController
+from soromox.control.legacy import BaseController
 from soromox.systems import SystemState
 
 class BaseController(eqx.Module):
@@ -862,7 +862,7 @@ class BaseController(eqx.Module):
 For model-based controllers that decompose control into feedforward and feedback terms:
 
 ```python
-from soromox.control import ClosedFormModelBasedController
+from soromox.control.legacy import ClosedFormModelBasedController
 from soromox.systems import SystemState
 
 class ClosedFormModelBasedController(BaseController):
@@ -933,7 +933,7 @@ class ClosedFormModelBasedController(BaseController):
 import equinox as eqx
 import jax.numpy as jnp
 from jax import Array
-from soromox.control import ClosedFormModelBasedController, ReferenceTrajectory
+from soromox.control.legacy import ClosedFormModelBasedController, ReferenceTrajectory
 from soromox.systems import SoftRobot, SystemState
 
 class MyCustomController(ClosedFormModelBasedController):
@@ -1033,7 +1033,7 @@ def error_based_feedback_term(
 
 ```python
 from soromox.systems import LinkSpec, PlanarPCS
-from soromox.control import ReferenceTrajectory
+from soromox.control.legacy import ReferenceTrajectory
 
 # Create robot
 robot = PlanarPCS.from_links([
