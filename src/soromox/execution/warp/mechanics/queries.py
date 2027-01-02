@@ -33,6 +33,7 @@ from .cuda.queries import (
     try_launch_batched_forward_dynamics,
 )
 from .dynamics_terms import evaluate_dynamics_term_kernel
+from .kernels.cpu.assembly import export_terms_cpu_kernel
 from .kernels.cpu.coordinate_impedance import forward_dynamics_with_impedance_cpu_kernel
 from .kernels.cpu.motion import evaluate_projection_motion_cpu_kernel
 from .kernels.cuda.assembly import export_terms_cuda_kernel
@@ -498,6 +499,18 @@ def _export_result(group: _MechanicsBuffers, output: Any) -> None:
             inputs=[group.result, group.status_codes],
             device=device,
         )
+    if device.is_cpu and isinstance(output, DynamicsTerms):
+        submit.launch(
+            export_terms_cpu_kernel,
+            dim=num_worlds,
+            inputs=[group.result],
+            outputs=[
+                dest.reshape((num_worlds, prod(dest.shape[1:])))
+                for dest in destinations
+            ],
+            device=device,
+        )
+        return
     output_offset = 0
     for dest in destinations:
         width = prod(dest.shape[1:])

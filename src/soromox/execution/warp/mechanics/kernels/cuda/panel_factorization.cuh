@@ -216,6 +216,7 @@ for (int base = 0; base < n && !code; base += width) {
         for (int k = 0; k < start; ++k) {
             double a = i < n ? entry(i, k) : 0.0;
             double b = lane < count ? entry(start + lane, k) : 0.0;
+#pragma unroll 4
             for (int col = 0; col < count; ++col) {
                 double l = __shfl_sync(mask, b, first + col);
                 if (i < n && start + col <= i)
@@ -230,6 +231,7 @@ for (int base = 0; base < n && !code; base += width) {
             double value = 0.0;
             if (i >= j && i < n) {
                 value = tile[lane][col];
+#pragma unroll 8
                 for (int k = 0; k < col; ++k) {
                     double l = diagonal ? tile[col][k] : entry(j, start + k);
                     double a = tile[lane][k];
@@ -243,13 +245,19 @@ for (int base = 0; base < n && !code; base += width) {
             }
             double d = diagonal ? sqrt(pivot) : pivot;
             if (i >= j && i < n) {
-                value = i == j ? d : value / d;
+                // The diagonal lane scales the load alongside the column.
+                // A factor-only query initializes rhs to zero and discards it.
+                const double normalized = (i == j ? rhs : value) / d;
+                if (i == j) {
+                    rhs = normalized;
+                    value = d;
+                } else {
+                    value = normalized;
+                }
                 tile[lane][col] = value;
             }
             __syncwarp(mask);
             if (!inertia_only) {
-                if (i == j)
-                    rhs /= d;
                 double load = diagonal ? __shfl_sync(mask, rhs, first + col) : x(j);
                 if (i > j)
                     rhs -= value * load;

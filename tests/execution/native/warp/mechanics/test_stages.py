@@ -1046,3 +1046,37 @@ def test_asymmetric_tree_depths(device: str, deeper_plane: str | None) -> None:
                 rtol=1e-9,
                 atol=1e-11,
             )
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_term_export_recovery(device: str, dtype: str) -> None:
+    """Check every destination after a single invalid input and recovery.
+
+    Args:
+        device: CPU or CUDA device.
+        dtype: Precision of the four destination arrays.
+    """
+    model = bending_rod(rolling=False)
+    runtime = model.prepare(backend="warp", num_worlds=3, device=device, dtype=dtype)
+    params = runtime.parameters()
+    state = runtime.state(params)
+    output = api.allocate_output(runtime, "dynamics_terms")
+    status = runtime.status()
+    operation = runtime.query("dynamics_terms").bind(
+        params, state, out=output, status=status
+    )
+    for value in (0.2, np.nan, 0.3):
+        state.q.assign(np.array([[0.1], [value], [0.25]], dtype=dtype))
+        status.clear()
+        operation.launch()
+        failed = np.array([False, np.isnan(value), False])
+        np.testing.assert_array_equal(status.code.numpy() != 0, failed)
+        for name in (
+            "inertia_matrix",
+            "coriolis_force",
+            "gravity_force",
+            "passive_force",
+        ):
+            entries = getattr(output, name).numpy()
+            assert np.isfinite(entries[~failed]).all()
+            assert np.isnan(entries[failed]).all()
