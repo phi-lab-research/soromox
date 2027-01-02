@@ -38,7 +38,8 @@ SHAPE, FIELD, LENGTH, FRACTION, WEIGHT = range(5)
     SLOPE_Y,
     SLOPE_Z,
 ) = range(13, 23)
-SITE_WIDTH = 23
+PRESCRIBED = 23
+SITE_WIDTH = 24
 
 
 def interval(knots: tuple[float, ...], fraction: float) -> tuple[int, int, float]:
@@ -241,20 +242,13 @@ def build_dynamics_layout(
             "elliptical": (ELLIPSE, ("semi_major", "semi_minor")),
         }[section.shape]
         field = builder.width
-        for name in (
-            "density",
-            *material.parameter_names,
-            "cross_section_angle",
-        ):
+        prescribed = "stiffness" in material.parameter_names
+        builder.add_field(link, "density")
+        for name in material.parameter_names:
             builder.add_field(
-                link,
-                name,
-                1
-                if name == "density"
-                else len(knots)
-                if name == "cross_section_angle"
-                else len(material_knots),
+                link, name, (36 if prescribed else 1) * len(material_knots)
             )
+        builder.add_field(link, "cross_section_angle", len(knots))
         for dimension in dimensions:
             builder.add_field(link, "cross_section_" + dimension, len(knots))
         rigid = reduce_rigid and link_layout.spatial_discretization.basis is None
@@ -279,6 +273,7 @@ def build_dynamics_layout(
                     *section_metadata(
                         link.constitutive_law, sections, knots, fraction, inner
                     ),
+                    prescribed,
                 )
             )
     num_samples = len(mass_sites)

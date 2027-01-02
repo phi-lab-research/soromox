@@ -15,6 +15,7 @@ from tests.execution.constitutive_cases import (
     check_constitutive_terms,
     check_custom_modes,
     check_mixed_modes,
+    check_passive_materials,
     check_sectional_laws,
     check_static_balance,
 )
@@ -174,3 +175,47 @@ def test_sectional_laws(device: str) -> None:
         device: CPU or CUDA device.
     """
     check_sectional_laws("warp", device, lambda x: x.numpy())
+
+
+def test_passive_materials(device: str) -> None:
+    """Check material effort, energy and implicit dynamics on Warp.
+
+    Args:
+        device: CPU or CUDA device.
+    """
+    check_passive_materials("warp", device, lambda x: x.numpy())
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_mixed_materials(device: str, dtype: str) -> None:
+    """Keep prescribed and isotropic materials distinct across interleaved models.
+
+    Args:
+        device: CPU or CUDA device.
+        dtype: Precision for both models.
+    """
+    section = sm.CrossSection.circular(radius=0.01)
+    spatial = sm.GVS.legendre(order=0, strain_components=("sigma_x",))
+    models = []
+    for material in (
+        sm.SectionalLinearMaterial(np.eye(6), 2 * np.eye(6)),
+        sm.IsotropicMaterial(1.0e6, 0.3, viscosity=20.0),
+    ):
+        link = sm.LinkSpec(
+            "tube", length=0.2, density=1000.0, cross_section=section, material=material
+        )
+        models.append(sm.ModelSpec(link).build(spatial_discretization=spatial))
+    a, b = models
+    run = ModelRuntime.from_models(
+        [a, b, a], backend="warp", device=device, dtype=dtype
+    )
+    params = run.parameters()
+    state = run.state(params)
+    result = run.damping_matrix(params, state)
+    np.testing.assert_allclose(result[a].numpy(), 0.4, rtol=1e-6)
+    np.testing.assert_allclose(result[b].numpy(), 0.2 * 60 * np.pi * 1.0e-4, rtol=1e-6)
+    invalid = params.at[a][a.spec.root].set(
+        damping=run.import_arrays(np.stack((np.eye(6), -np.eye(6))).astype(dtype))
+    )
+    _, status = run.damping_matrix(invalid, state, errors="return")
+    np.testing.assert_array_equal(status.code.numpy(), [0, 0, StatusCode.INVALID_INPUT])

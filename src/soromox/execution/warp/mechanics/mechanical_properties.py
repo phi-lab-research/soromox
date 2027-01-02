@@ -5,7 +5,7 @@ import warp as wp
 
 from ...mechanics import layout
 from ..math.lie_algebra import so3
-from ..math.spatial import Vec6d
+from ..math.spatial import Mat6, Vec6d
 
 MATERIAL_SECTION, RIGID_AGGREGATE, ATTACHED_BODY = 1, 2, 3
 
@@ -33,12 +33,14 @@ class SectionProperties:
         mass_properties: Central inertia and mass in local axes.
         angular_modulus: Twist and bending stiffness in section axes.
         linear_modulus: Extension and shear stiffness in section axes.
+        viscosity_scales: Viscous to elastic ratios for shear and extension [s].
         weight: Integration weight in meters.
     """
 
     mass_properties: MassProperties
     angular_modulus: wp.mat33d
     linear_modulus: wp.mat33d
+    viscosity_scales: wp.vec2d
     weight: wp.float64
 
 
@@ -52,7 +54,10 @@ class DynamicsWorkspace:
         force_only: Project one generalized force without inertia or passive terms.
         gravity_only: Omit velocity and acceleration during gravity projection.
         inertia_only: Factor physical inertia without computing free acceleration.
-        compute_stiffness: Whether to assemble elastic stiffness terms.
+        compute_stiffness: Whether to assemble a stiffness matrix.
+        compute_damping: Whether to assemble a damping matrix.
+        damping_force_only: Project only the viscous material effort.
+        elastic_only: Omit rate terms for energy and elastic force queries.
         dt: Step duration for implicit passive loads, or zero.
         max_block_dofs: Local column capacity for recursive step corrections.
         mass_sites: Quadrature and mass site descriptors in traversal order.
@@ -96,6 +101,9 @@ class DynamicsWorkspace:
     gravity_only: bool
     inertia_only: bool
     compute_stiffness: bool
+    compute_damping: bool
+    damping_force_only: bool
+    elastic_only: bool
     dt: wp.float64
     max_block_dofs: int
     mass_sites: wp.array2d[wp.float64]
@@ -224,6 +232,106 @@ def sample(
 
 
 @wp.func
+def valid_sectional_matrix(
+    packed_params: wp.array2d[wp.float64], world: int, start: int
+) -> bool:
+    """Validate a prescribed operator after parameter updates.
+
+    Args:
+        packed_params: Physical rows.
+        world: Local row.
+        start: First of the 36 matrix entries.
+
+    Returns:
+        Whether the matrix is symmetric and positive semidefinite. A small
+        diagonal shift is used only for checking semidefinite pivots.
+    """
+    scale = wp.float64(0.0)
+    for i in range(36):
+        scale = wp.max(scale, wp.abs(packed_params[world, start + i]))
+    if scale == wp.float64(0.0):
+        return True
+    tolerance = scale * wp.float64(1.0e-12)
+    factors = Mat6()
+    for i in range(6):
+        for j in range(i + 1):
+            value = packed_params[world, start + 6 * i + j]
+            if wp.abs(value - packed_params[world, start + 6 * j + i]) > tolerance:
+                return False
+            for k in range(j):
+                value -= factors[i, k] * factors[j, k]
+            if i == j:
+                if value + tolerance <= wp.float64(0.0):
+                    return False
+                factors[i, j] = wp.sqrt(value + tolerance)
+            else:
+                factors[i, j] = value / factors[j, j]
+    return True
+
+
+@wp.func
+def sectional_response(
+    data: wp.array2d[wp.float64],
+    packed_params: wp.array2d[wp.float64],
+    site: int,
+    world: int,
+    section: SectionProperties,
+    strain: Vec6d,
+    rate: Vec6d,
+) -> Vec6d:
+    """Apply the same sectional operators to force inputs and implicit columns.
+
+    Args:
+        data: Profile offsets and sample weights.
+        packed_params: Material fields and state.
+        site: Quadrature index.
+        world: Local world index.
+        section: Cached geometry and principal elastic response.
+        strain: Strain deviation or a scaled basis column.
+        rate: Strain rate or a scaled basis column.
+
+    Returns:
+        Internal moment and force in the material frame.
+    """
+    if data[site, layout.PRESCRIBED] != wp.float64(0.0):
+        count = int(data[site, layout.MATERIAL_COUNT])
+        left = (
+            int(data[site, layout.FIELD])
+            + 1
+            + 36 * int(data[site, layout.MATERIAL_LEFT])
+        )
+        weight = data[site, layout.MATERIAL_WEIGHT]
+        result = Vec6d()
+        for i in range(6):
+            value = wp.float64(0.0)
+            for j in range(6):
+                k = left + 6 * i + j
+                d = k + 36 * count
+                stiffness = packed_params[world, k]
+                damping = packed_params[world, d]
+                if count > 1:
+                    stiffness += weight * (packed_params[world, k + 36] - stiffness)
+                    damping += weight * (packed_params[world, d + 36] - damping)
+                value += stiffness * strain[j] + damping * rate[j]
+            result[i] = value
+        return result
+    shear, extension = section.viscosity_scales[0], section.viscosity_scales[1]
+    angular = wp.vec3d(
+        strain[0] + shear * rate[0],
+        strain[1] + extension * rate[1],
+        strain[2] + extension * rate[2],
+    )
+    linear = wp.vec3d(
+        strain[3] + extension * rate[3],
+        strain[4] + shear * rate[4],
+        strain[5] + shear * rate[5],
+    )
+    moment = section.angular_modulus * angular
+    force = section.linear_modulus * linear
+    return Vec6d(moment[0], moment[1], moment[2], force[0], force[1], force[2])
+
+
+@wp.func
 def eval_section_properties(
     dynamics_workspace: DynamicsWorkspace,
     packed_params: wp.array2d[wp.float64],
@@ -263,7 +371,10 @@ def eval_section_properties(
     rho = packed_params[world, field + layout.DENSITY]
     m = int(dynamics_workspace.mass_sites[site, layout.MATERIAL_COUNT])
     n = int(dynamics_workspace.mass_sites[site, layout.SECTION_COUNT])
-    base = field + 1 + 2 * m
+    prescribed = dynamics_workspace.mass_sites[site, layout.PRESCRIBED] != wp.float64(
+        0.0
+    )
+    base = field + 1 + wp.where(prescribed, 72, 3) * m
     young = sample(
         dynamics_workspace, packed_params, site, world, field + 1, layout.MATERIAL_COUNT
     )
@@ -297,6 +408,16 @@ def eval_section_properties(
     one = wp.float64(1.0)
     two = wp.float64(2.0)
     four = wp.float64(4.0)
+    viscosity = sample(
+        dynamics_workspace,
+        packed_params,
+        site,
+        world,
+        field + 1 + 2 * m,
+        layout.MATERIAL_COUNT,
+    )
+    if prescribed:
+        young, second, viscosity = one, zero, zero
     nu = second
     if dynamics_workspace.mass_sites[site, layout.SHEAR_MODULUS_INPUT] != zero:
         if second <= zero:
@@ -309,6 +430,7 @@ def eval_section_properties(
         or h <= hi
         or w <= wi
         or rho < zero
+        or viscosity < zero
         or young <= zero
         or nu <= -one
         or nu > wp.float64(0.5)
@@ -327,6 +449,27 @@ def eval_section_properties(
     area *= scale
     iy = (h * w * w * w - hi * wi * wi * wi) * scale / divisor
     iz = (w * h * h * h - wi * hi * hi * hi) * scale / divisor
+    rotation = so3.exp(wp.vec3d(angle, zero, zero))
+    out.mass = rho * area * ds
+    out.inertia_com = (
+        rotation
+        * wp.diag(wp.vec3d(iy + iz, iy, iz) * (rho * ds))
+        * wp.transpose(rotation)
+    )
+    if prescribed:
+        left = int(data[site, layout.MATERIAL_LEFT])
+        for i in range(left, left + wp.min(2, m)):
+            if not valid_sectional_matrix(
+                packed_params, world, field + 1 + 36 * i
+            ) or not valid_sectional_matrix(
+                packed_params, world, field + 1 + 36 * (m + i)
+            ):
+                out.mass = -one
+                section.mass_properties = out
+                return section
+        section.mass_properties = out
+        section.weight = ds
+        return section
     torsion = data[site, layout.TORSION]
     if torsion < zero:
         torsion = iy + iz
@@ -394,13 +537,6 @@ def eval_section_properties(
         out.mass = -one
         section.mass_properties = out
         return section
-    rotation = so3.exp(wp.vec3d(angle, zero, zero))
-    out.mass = rho * area * ds
-    out.inertia_com = (
-        rotation
-        * wp.diag(wp.vec3d(iy + iz, iy, iz) * (rho * ds))
-        * wp.transpose(rotation)
-    )
     shear = young / (two * (one + nu))
     if data[site, layout.SHEAR_MODULUS_INPUT] != zero:
         shear = second
@@ -415,6 +551,9 @@ def eval_section_properties(
         * wp.transpose(rotation)
     )
     section.mass_properties = out
+    section.viscosity_scales = wp.vec2d(
+        viscosity / shear, wp.float64(3.0) * viscosity / young
+    )
     section.angular_modulus = angular_modulus
     section.linear_modulus = linear_modulus
     section.weight = ds

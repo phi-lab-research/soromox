@@ -272,6 +272,7 @@ def record_recursive_dynamics(
             poses[node],
             site,
             passive_force,
+            passive_velocity,
         )
         r = pose[:3, 3]
         inertia = pose[:3, :3] @ tensor @ pose[:3, :3].T

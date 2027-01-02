@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+import soromox as smx
 from soromox import model as sm
 from soromox.execution import UnsupportedQueryError
 from soromox.execution.status import OPERATION_IDS, StatusCode
@@ -404,3 +405,114 @@ def check_sectional_laws(
         * (4 * (0.038 * 0.018) ** 2 * 0.002 / perimeter + perimeter * 0.002**3 / 3),
     )
     assert stiffness[4, 4] != stiffness[5, 5]
+
+
+def check_passive_materials(
+    backend: str, device: str, host: Callable[[Any], np.ndarray]
+) -> None:
+    """Compare both solvers with projected coupled matrices and a viscous tube.
+
+    Args:
+        backend: Backend to exercise.
+        device: CPU or CUDA device.
+        host: Convert native arrays to NumPy.
+    """
+
+    k = np.diag([0.02, 0.03, 0.05, 40.0, 50.0, 60.0])
+    k[2, 3] = k[3, 2] = 0.4
+    d = k * 0.02
+    d[2, 3] = d[3, 2] = -0.01
+    material = sm.MaterialProfile(
+        (0.0, 1.0),
+        (sm.SectionalLinearMaterial(k, d), sm.SectionalLinearMaterial(3 * k, 2 * d)),
+    )
+    section = sm.CrossSection.rectangular(height=0.04, width=0.02, angle=0.4)
+    link = sm.LinkSpec(
+        "rod", length=0.2, density=1020, cross_section=section, material=material
+    )
+    model = sm.ModelSpec(link).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=0, strain_components=("kappa_z", "sigma_x")
+        )
+    )
+    q, v = np.array([0.2, 0.03]), np.array([0.5, -0.15])
+    expected_k, expected_d = 0.4 * k[2:4, 2:4], 0.3 * d[2:4, 2:4]
+    for solver in ("dense", "recursive"):
+        run = model.prepare(
+            backend=backend,
+            device=device,
+            dtype="float64",
+            forward_dynamics_solver=solver,
+        )
+        params = run.parameters()
+        state = run.state(
+            params, q=run.import_arrays(q[None]), v=run.import_arrays(v[None])
+        )
+        terms = run.dynamics_terms(params, state)
+        np.testing.assert_allclose(
+            host(run.stiffness_matrix(params, state))[0], expected_k
+        )
+        np.testing.assert_allclose(
+            host(run.damping_matrix(params, state))[0], expected_d
+        )
+        np.testing.assert_allclose(
+            host(terms.passive_force)[0], expected_k @ q + expected_d @ v
+        )
+        np.testing.assert_allclose(
+            host(run.damping_force(params, state))[0], expected_d @ v
+        )
+        np.testing.assert_allclose(
+            host(run.elastic_energy(params, state)), 0.5 * q @ expected_k @ q
+        )
+        h = 0.002
+        stepper = run.integrator(smx.LinearlyImplicitEuler(), dt=h)
+        step = stepper.step(params, state)
+        force = -sum(
+            host(field)[0]
+            for field in (
+                terms.coriolis_force,
+                terms.gravity_force,
+                terms.passive_force,
+            )
+        )
+        reference = v + np.linalg.solve(
+            host(terms.inertia_matrix)[0] + h * expected_d + h * h * expected_k,
+            h * (force - h * expected_k @ v),
+        )
+        np.testing.assert_allclose(host(step.v)[0], reference, rtol=1e-9)
+        changed = params.at[link].set(damping=run.import_arrays(np.stack((d, d))[None]))
+        np.testing.assert_allclose(
+            host(run.damping_matrix(changed, state))[0], 0.2 * d[2:4, 2:4]
+        )
+        assert not np.allclose(host(stepper.step(changed, state).v)[0], reference)
+    _, grad = run.query("elastic_energy", wrt=("state",)).vjp(
+        params, state, seed=run.import_arrays(np.ones(1))
+    )
+    np.testing.assert_allclose(host(grad.state.q)[0], expected_k @ q)
+
+    tube = sm.LinkSpec(
+        "tube",
+        length=0.2,
+        density=1000,
+        cross_section=sm.CrossSection.circular(radius=0.01),
+        material=sm.IsotropicMaterial(1.0e6, 0.4, viscosity=300.0),
+    )
+    model = sm.ModelSpec(tube).build(spatial_discretization=sm.GVS.legendre(order=0))
+    run = model.prepare(backend=backend, device=device, dtype="float64", num_worlds=2)
+    params = (
+        run.parameters()
+        .at[tube]
+        .set(viscosity=run.import_arrays(np.array([0.0, 300.0])))
+    )
+    state = run.state(params)
+    loss = host(run.damping_matrix(params, state))
+    np.testing.assert_array_equal(loss[0], 0.0)
+    area = np.pi * 1.0e-4
+    moment = area * 1.0e-4 / 4
+    effective = area * 8.4 / 9.4
+    np.testing.assert_allclose(
+        loss[1],
+        60
+        * np.diag([2 * moment, 3 * moment, 3 * moment, 3 * area, effective, effective]),
+        atol=1.0e-12,
+    )

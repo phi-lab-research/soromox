@@ -121,6 +121,8 @@ class ParameterSelection:
     """Reference curvature and linear strain, shape (6,)."""
     young_modulus = _Field()
     """Isotropic Young's modulus [Pa]."""
+    viscosity = _Field()
+    """Isotropic viscosity [Pa·s]."""
     shear_modulus = _Field()
     """Independent shear modulus [Pa]."""
     poisson_ratio = _Field()
@@ -150,9 +152,9 @@ class ParameterSelection:
     rest = _Field()
     """Scalar joint rest coordinate [rad or m]."""
     stiffness = _Field()
-    """Scalar joint stiffness [Nm/rad or N/m]."""
+    """Scalar joint stiffness or 6 × 6 sectional stiffness."""
     damping = _Field()
-    """Scalar joint damping [Nm s/rad or N s/m]."""
+    """Scalar joint damping or 6 × 6 sectional damping."""
     armature = _Field()
     """Scalar joint armature [kg m² or kg]."""
     time_constant = _Field()
@@ -213,9 +215,10 @@ def _field_shape(entity: Entity, name: str) -> tuple[int, ...]:
     elif isinstance(entity, Link):
         material = entity.spec.material
         if material is not None and name in material.parameter_names:
-            return (
+            prefix = (
                 (len(material.knots),) if isinstance(material, MaterialProfile) else ()
             )
+            return (*prefix, 6, 6) if name in ("stiffness", "damping") else prefix
         if name in ("length", "density"):
             return ()
         if name == "reference_strain":

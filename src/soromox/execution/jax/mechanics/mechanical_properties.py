@@ -11,21 +11,45 @@ from ..math.lie_algebra import se3
 from .strain_basis import eval_strain_basis
 
 
-def _elastic_force(
-    rows: np.ndarray, basis: Array, rotation: Array, moduli: Array, q: Array
+def _project(operator: Array, inputs: Array, modes: Array) -> Array:
+    """Apply a projected matrix to a block of displacements or rates.
+
+    Args:
+        operator: Diagonal or full weighted sectional matrices.
+        inputs: Generalized coordinates or velocities.
+        modes: Corresponding basis columns.
+
+    Returns:
+        Local restoring or viscous effort columns.
+    """
+    weighted = operator[..., None] * modes if operator.ndim == 3 else operator @ modes
+    projected = jnp.einsum("bsij,bsik->bjk", modes, weighted)
+    return jnp.einsum("bij,bj...->bi...", projected, inputs)
+
+
+def _sectional_force(
+    rows: np.ndarray,
+    basis: Array,
+    rotation: Array,
+    stiffness: Array,
+    damping: Array,
+    q: Array,
+    v: Array,
 ) -> Array:
-    """Project sectional stiffness in independent coordinate blocks.
+    """Project sectional stiffness and damping in independent coordinate blocks.
 
     Args:
         rows: Traversal rows at material abscissas.
         basis: Strain columns at the material sites.
         rotation: Principal axes in the section frame.
-        moduli: Principal stiffness components including quadrature weights.
+        stiffness: Principal diagonal or full material stiffness with quadrature weights.
+        damping: Corresponding viscous coefficients.
         q: Internal coordinates or displacement columns in velocity order.
+        v: Velocity or rate columns in velocity order.
 
     Returns:
-        Elastic compensation in generalized coordinates. Only the final
-        block products depend on q, so scans can lift the projections.
+        Passive compensation in generalized coordinates. The projections
+        depend only on physical inputs, so scans can lift them.
     """
     bounds = rows[:, [traversal.START, traversal.STOP]].astype(int)
     # Split at changes of cell, including rigid spans with no strain coordinates.
@@ -40,28 +64,33 @@ def _elastic_force(
         sites = starts[cells, None] + np.arange(count)
         columns = first[cells, None] + np.arange(width)
         local = basis[sites[:, :, None], :, columns[:, None, :]].transpose(0, 1, 3, 2)
-        bending = jnp.swapaxes(rotation[sites], -1, -2) @ local[:, :, :3]
-        extension = jnp.swapaxes(rotation[sites], -1, -2) @ local[:, :, 3:]
-        modes = jnp.concatenate((bending, extension), axis=2)
-        weighted = moduli[sites, ..., None] * modes
-        stiffness = jnp.einsum("bsij,bsik->bjk", modes, weighted)
-        effort = jnp.einsum("bij,bj...->bi...", stiffness, q[columns])
+        modes = local
+        if stiffness.ndim == 2:
+            axes = jnp.swapaxes(rotation[sites], -1, -2)
+            modes = jnp.concatenate(
+                (axes @ local[:, :, :3], axes @ local[:, :, 3:]), axis=2
+            )
+
+        effort = _project(stiffness[sites], q[columns], modes) + _project(
+            damping[sites], v[columns], modes
+        )
         force = force.at[columns].add(effort)
     return force
 
 
 def _mass_properties(
-    dynamics_layout: layout.DynamicsLayout, packed_params: Array, q: Array
+    dynamics_layout: layout.DynamicsLayout, packed_params: Array, q: Array, v: Array
 ) -> tuple[Array, Array, Array, Array, Array]:
-    """Integrate material properties and project elastic stresses.
+    """Integrate material properties and project passive stresses.
 
     Args:
         dynamics_layout: Mass sites in quadrature order followed by discrete bodies.
         packed_params: One packed physical row.
         q: Configuration or displacement columns in velocity order.
+        v: Corresponding velocity columns.
 
     Returns:
-        Mass, local center, central inertia, elastic force and domain check.
+        Mass, local center, central inertia, passive force and domain check.
     """
     rods = dynamics_layout.mass_sites[
         dynamics_layout.mass_sites[:, layout.SHAPE] != layout.BODY
@@ -108,9 +137,14 @@ def _mass_properties(
 
     m = rods[:, layout.MATERIAL_COUNT].astype(int)
     n = rods[:, layout.SECTION_COUNT].astype(int)
-    base = field + 1 + 2 * m
-    young = sample(field + 1, layout.MATERIAL_COUNT)
-    second = sample(field + 1 + m, layout.MATERIAL_COUNT)
+    prescribed = rods[:, layout.PRESCRIBED] != 0
+    base = field + 1 + np.where(prescribed, 72, 3) * m
+    young = jnp.where(prescribed, 1.0, sample(field + 1, layout.MATERIAL_COUNT))
+    second = jnp.where(prescribed, 0.0, sample(field + 1 + m, layout.MATERIAL_COUNT))
+    viscosity = jnp.where(
+        prescribed, 0.0, sample(field + 1 + 2 * m, layout.MATERIAL_COUNT)
+    )
+    valid &= jnp.all(viscosity >= 0)
     supplied_shear = rods[:, layout.SHEAR_MODULUS_INPUT] != 0
     nu = jnp.where(
         supplied_shear, young / (2 * jnp.where(supplied_shear, second, 1.0)) - 1, second
@@ -145,7 +179,8 @@ def _mass_properties(
     thickness = jnp.where(hi > 0, h - hi, jnp.minimum(h, w)) * 0.5
     perimeter = 2 * (h + w - 2 * thickness)
     valid &= jnp.all(
-        ~rect
+        prescribed
+        | ~rect
         | (hi == 0)
         | (override != 0)
         | jnp.isclose(h - hi, w - wi, rtol=1e-6, atol=1e-7 * jnp.maximum(h, w))
@@ -207,7 +242,7 @@ def _mass_properties(
     sz = jnp.where(
         metadata[:, layout.SHEAR_Z] > 0, area * metadata[:, layout.SHEAR_Z], sz
     )
-    valid &= jnp.all((sy > 0) & (sz > 0) & (torsion > 0))
+    valid &= jnp.all(prescribed | ((sy > 0) & (sz > 0) & (torsion > 0)))
     c, s = jnp.cos(angle), jnp.sin(angle)
     zero = jnp.zeros_like(c)
     unit = jnp.ones_like(c)
@@ -235,12 +270,59 @@ def _mass_properties(
         B = B.at[sites].set(0.0)
     angular = jnp.stack([shear * torsion, young * iy, young * iz], axis=1)
     linear = jnp.stack([young * area, shear * sy, shear * sz], axis=1)
-    elastic_force = _elastic_force(
+    stiffness = jnp.concatenate((angular, linear), axis=1) * ds[:, None]
+    damping = (
+        jnp.stack([torsion, 3 * iy, 3 * iz, 3 * area, sy, sz], axis=1)
+        * (viscosity * ds)[:, None]
+    )
+    if np.any(prescribed):
+        # Rotate only isotropic diagonal operators. Prescribed matrices
+        # already use the link's material frame, including cross terms.
+        axes = jnp.zeros((len(rods), 6, 6), dtype=q.dtype)
+        axes = axes.at[:, :3, :3].set(rotation).at[:, 3:, 3:].set(rotation)
+        selected = np.flatnonzero(prescribed)
+        left = rods[selected, layout.MATERIAL_LEFT].astype(int)
+        weight = jnp.asarray(rods[selected, layout.MATERIAL_WEIGHT], dtype=q.dtype)
+
+        def operator(diagonal: Array, offset: int) -> tuple[Array, Array]:
+            """Interpolate and insert coupled operators into a mixed batch.
+
+            Args:
+                diagonal: Integrated isotropic diagonal entries.
+                offset: Zero for stiffness or one for damping.
+
+            Returns:
+                Weighted matrices in material axes and their validity.
+            """
+            full = (axes * diagonal[:, None, :]) @ axes.transpose(0, 2, 1)
+            start = field[selected] + 1 + 36 * (m[selected] * offset + left)
+            indices = start[:, None, None] + np.arange(36).reshape(6, 6)
+            values = packed_params[indices]
+            right = packed_params[indices + 36 * (m[selected, None, None] > 1)]
+            data = values + weight[:, None, None] * (right - values)
+            knots = jnp.concatenate((values, right))
+            tol = jnp.max(jnp.abs(knots), axis=(1, 2)) * max(
+                1.0e-12, 8 * jnp.finfo(q.dtype).eps
+            )
+            symmetric = jnp.all(
+                jnp.abs(knots - knots.transpose(0, 2, 1)) <= tol[:, None, None]
+            )
+            passive = jnp.all(jnp.linalg.eigvalsh(knots)[:, 0] >= -tol)
+            return full.at[selected].set(
+                data * ds[selected, None, None]
+            ), symmetric & passive
+
+        stiffness, valid_k = operator(stiffness, 0)
+        damping, valid_d = operator(damping, 1)
+        valid &= valid_k & valid_d
+    material_force = _sectional_force(
         dynamics_layout.motion_traversal.steps[nodes],
         B,
         rotation,
-        jnp.concatenate((angular, linear), axis=1) * ds[:, None],
+        stiffness,
+        damping,
         q,
+        v,
     )
     weights = area * rho * ds
     centers = jnp.zeros((len(rods), 3), q.dtype)
@@ -294,7 +376,7 @@ def _mass_properties(
         jnp.concatenate([weights, mass])[active],
         jnp.concatenate([centers, com])[active],
         jnp.concatenate([tensor, inertia])[active],
-        elastic_force,
+        material_force,
         valid,
     )
 
@@ -394,8 +476,8 @@ def passive_matrix(
     identity = jnp.eye(v.size, dtype=v.dtype)
     zeros = jnp.zeros_like(identity)
     displacements, speeds = (zeros, identity) if damping else (identity, zeros)
-    _, _, _, elastic, valid = _mass_properties(
-        dynamics_layout, packed_params, displacements
+    _, _, _, material_force, valid = _mass_properties(
+        dynamics_layout, packed_params, displacements, speeds
     )
     _, axes, _ = dynamics_layout.scalar_joint_offsets.T
     axis = packed_params[axes[:, None] + np.arange(3)]
@@ -410,7 +492,7 @@ def passive_matrix(
         packed_params,
         displacements,
         speeds,
-        elastic,
+        material_force,
         include_preload=False,
     ), valid
 
@@ -440,13 +522,14 @@ def mechanical_properties(
     """
 
     position = q + dt * v if dt else q
-    displacements = position
+    displacements, speeds = position, v
     if dt:
         if velocity_directions is None:
             velocity_directions = jnp.eye(v.size, dtype=v.dtype)
-        displacements = jnp.column_stack((position, velocity_directions))
-    mass, com, inertia, elastic, valid = _mass_properties(
-        dynamics_layout, packed_params, displacements
+        displacements = jnp.column_stack((position, dt**2 * velocity_directions))
+        speeds = jnp.column_stack((v, dt * velocity_directions))
+    mass, com, inertia, material_force, valid = _mass_properties(
+        dynamics_layout, packed_params, displacements, speeds
     )
     effective_inertia_correction = None
     if dt:
@@ -455,12 +538,12 @@ def mechanical_properties(
             packed_params,
             dt**2 * velocity_directions,
             dt * velocity_directions,
-            dt**2 * elastic[:, 1:],
+            material_force[:, 1:],
             include_preload=False,
         )
-        elastic = elastic[:, 0]
+        material_force = material_force[:, 0]
     joint_armature, passive_force, joints_valid = eval_armature_and_passive_terms(
-        dynamics_layout, packed_params, position, v, elastic
+        dynamics_layout, packed_params, position, v, material_force
     )
     valid &= joints_valid
     return (

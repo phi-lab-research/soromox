@@ -9,3 +9,5 @@
 ::: soromox.model.MaterialProfile
 
 ::: soromox.model.RodConstitutiveLaw
+
+::: soromox.model.SectionalLinearMaterial

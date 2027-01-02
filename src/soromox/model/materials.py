@@ -2,7 +2,9 @@
 
 from dataclasses import KW_ONLY, dataclass
 
-from ._validation import _as_vector, _positive_scalar
+import numpy as np
+
+from ._validation import _as_vector, _finite, _Matrix, _matrix, _positive_scalar
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,6 +15,7 @@ class IsotropicMaterial:
         young_modulus: Positive Young's modulus [Pa].
         poisson_ratio: Poisson ratio in (-1, 0.5].
         shear_modulus: Positive shear modulus [Pa] in place of Poisson ratio.
+        viscosity: Nonnegative dynamic viscosity [Pa·s].
 
     Raises:
         ValueError: If the constants are missing, redundant or nonphysical.
@@ -25,9 +28,14 @@ class IsotropicMaterial:
     _: KW_ONLY
     shear_modulus: float | None = None
     """Supplied shear modulus [Pa], if independent."""
+    viscosity: float = 0.0
+    """Dynamic viscosity in Pa·s."""
 
     def __post_init__(self) -> None:
         """Check the selected pair while preserving the independent inputs."""
+        object.__setattr__(
+            self, "viscosity", _finite(self.viscosity, "viscosity", minimum=0)
+        )
         young = _positive_scalar(self.young_modulus, "young_modulus")
         object.__setattr__(self, "young_modulus", young)
         if (self.poisson_ratio is None) == (self.shear_modulus is None):
@@ -48,12 +56,43 @@ class IsotropicMaterial:
         return (
             "young_modulus",
             "poisson_ratio" if self.shear_modulus is None else "shear_modulus",
+            "viscosity",
         )
 
 
 @dataclass(frozen=True, slots=True)
+class SectionalLinearMaterial:
+    """Prescribe stiffness and damping in the material frame.
+
+    Args:
+        stiffness: Symmetric positive semidefinite 6 × 6 operator mapping
+            curvature and translational strain to moment and force in SI units.
+        damping: Corresponding rate operator. Omit for zero damping.
+
+    Raises:
+        ValueError: If either matrix has invalid dimensions, symmetry or passivity.
+    """
+
+    stiffness: _Matrix
+    """Angular then linear stiffness, including coupling."""
+    damping: _Matrix | None = None
+    """Angular then linear damping in the same axes."""
+
+    def __post_init__(self) -> None:
+        """Freeze the two validated operators in angular then linear order."""
+        object.__setattr__(self, "stiffness", _matrix(self.stiffness, 6, "stiffness"))
+        damping = np.zeros((6, 6)) if self.damping is None else self.damping
+        object.__setattr__(self, "damping", _matrix(damping, 6, "damping"))
+
+    @property
+    def parameter_names(self) -> tuple[str, ...]:
+        """Return the two independent matrix fields of the material."""
+        return ("stiffness", "damping")
+
+
+@dataclass(frozen=True, slots=True)
 class MaterialProfile:
-    """Interpolate isotropic properties linearly in material coordinates.
+    """Interpolate independent material properties linearly along a link.
 
     Args:
         knots: Strictly increasing link fractions including zero and one.
@@ -66,8 +105,8 @@ class MaterialProfile:
 
     knots: tuple[float, ...]
     """Normalized material positions."""
-    materials: tuple[IsotropicMaterial, ...]
-    """Isotropic Young moduli and Poisson ratios."""
+    materials: tuple[IsotropicMaterial | SectionalLinearMaterial, ...]
+    """Elastic and viscous constants or pairs of sectional matrices."""
 
     def __post_init__(self) -> None:
         """Check the interval and freeze the knot values.
@@ -77,7 +116,7 @@ class MaterialProfile:
 
         Raises:
             ValueError: If the knot count, order or endpoints are invalid.
-            TypeError: If a sample is not an isotropic material.
+            TypeError: If a sample is not a supported material.
         """
         materials = tuple(self.materials)
         knots = _as_vector(self.knots, len(materials), "material knots")
@@ -88,8 +127,11 @@ class MaterialProfile:
             or any(b <= a for a, b in zip(knots[:-1], knots[1:], strict=True))
         ):
             raise ValueError("Material knots must increase from 0 to 1")
-        if not all(isinstance(x, IsotropicMaterial) for x in materials):
-            raise TypeError("Expected isotropic material at each knot")
+        if not all(
+            isinstance(x, (IsotropicMaterial, SectionalLinearMaterial))
+            for x in materials
+        ):
+            raise TypeError("Expected rod material at each knot")
         if any(x.parameter_names != materials[0].parameter_names for x in materials):
             raise ValueError(
                 "Use the same independent material parameters at every knot"

@@ -72,7 +72,13 @@ def assemble(
         joint_armature,
         valid,
         effective_inertia_correction,
-    ) = mechanical_properties(dynamics_layout, packed_params, q, v, dt)
+    ) = mechanical_properties(
+        dynamics_layout,
+        packed_params,
+        q,
+        jnp.zeros_like(v) if components is not None else v,
+        dt,
+    )
     valid &= (
         jnp.isfinite(packed_params).all()
         & jnp.isfinite(physical).all()
@@ -100,19 +106,8 @@ def assemble(
                     * packed_params[fields + layout.REST] ** 2
                 )
             )
-            damping_force = jnp.zeros_like(v)
-            if len(impedance.pairs):
-                rows, columns = impedance.pairs.T
-                damping = jnp.asarray(impedance.coefficients[:, 1], dtype=v.dtype)
-                damping_force = damping_force.at[rows].add(
-                    damping * v[columns], indices_are_sorted=True
-                )
-            damping_force = damping_force.at[indices].add(
-                packed_params[fields + layout.DAMPING] * v[indices]
-            )
             energy += (
-                0.5 * q @ (passive_force - damping_force - coordinate_preload)
-                + elastic_energy_offset
+                0.5 * q @ (passive_force - coordinate_preload) + elastic_energy_offset
             )
         if "kinetic" in components or "gravitational" in components:
             kinetic = "kinetic" in components

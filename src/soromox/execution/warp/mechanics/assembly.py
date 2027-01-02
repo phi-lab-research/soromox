@@ -11,6 +11,7 @@ from .mechanical_properties import (
     MassProperties,
     SectionProperties,
     eval_section_properties,
+    sectional_response,
 )
 from .motion import MotionWorkspace, load_column, load_motion, point_column
 from .strain_basis import strain_basis_column
@@ -263,8 +264,6 @@ def eval_mass_site(
     ds = section.weight
     if ds == wp.float64(0.0):
         return out, Vec6d(), ds
-    angular_modulus = section.angular_modulus
-    linear_modulus = section.linear_modulus
     if (
         dynamics_workspace.inertia_only
         or dynamics_workspace.force_only
@@ -307,18 +306,24 @@ def eval_mass_site(
                 )
                 * coordinate
             )
+    compute_matrix = (
+        dynamics_workspace.compute_stiffness or dynamics_workspace.compute_damping
+    )
+    displacement_scale = h * h
+    velocity_scale = h
+    if dynamics_workspace.compute_stiffness:
+        displacement_scale = wp.float64(1.0)
+    if dynamics_workspace.compute_damping:
+        velocity_scale = wp.float64(1.0)
     projected = dynamics_workspace.site_stiffness_ranges.shape[0] > 0
     if cached:
         dynamics_workspace.section_ready[site, world] = 1
-    if dynamics_workspace.compute_stiffness or (
-        h > wp.float64(0.0) and not (ready and projected)
-    ):
+    if compute_matrix or (h > wp.float64(0.0) and not (ready and projected)):
         # The constitutive law is linear in the active strain coefficients.
         # Contract only the basis columns belonging to this material cell.
         for j in range(first, stop):
-            column_moment = wp.vec3d()
-            force = wp.vec3d()
-            if not ready or dynamics_workspace.compute_stiffness:
+            response = Vec6d()
+            if not ready or compute_matrix:
                 row_basis = strain_basis_column(
                     motion_workspace.steps,
                     motion_workspace.strain_basis,
@@ -331,8 +336,15 @@ def eval_mass_site(
                     fraction,
                     traversal.END,
                 )
-                column_moment = angular_modulus * angular_part(row_basis)
-                force = linear_modulus * linear_part(row_basis)
+                response = sectional_response(
+                    dynamics_workspace.mass_sites,
+                    packed_params,
+                    site,
+                    world,
+                    section,
+                    row_basis * displacement_scale,
+                    row_basis * velocity_scale,
+                )
             end = stop
             if dynamics_workspace.recursive or projected or h > wp.float64(0.0):
                 end = j + 1
@@ -346,8 +358,8 @@ def eval_mass_site(
                         + k
                         - first
                     )
-                stiffness_entry = wp.float64(0.0)
-                if not ready or dynamics_workspace.compute_stiffness:
+                material_entry = wp.float64(0.0)
+                if not ready or compute_matrix:
                     column_basis = strain_basis_column(
                         motion_workspace.steps,
                         motion_workspace.strain_basis,
@@ -360,18 +372,15 @@ def eval_mass_site(
                         fraction,
                         traversal.END,
                     )
-                    stiffness_entry = ds * (
-                        wp.dot(angular_part(column_basis), column_moment)
-                        + wp.dot(linear_part(column_basis), force)
-                    )
-                if dynamics_workspace.compute_stiffness:
-                    dynamics_workspace.terms[world, j * num_dofs + k] += stiffness_entry
+                    material_entry = ds * wp.dot(column_basis, response)
+                if compute_matrix:
+                    dynamics_workspace.terms[world, j * num_dofs + k] += material_entry
                 else:
                     # Store one symmetric correction per site. CPU and fused
                     # kernels add it to fresh terms. CUDA reduces it separately.
                     if not ready:
                         dynamics_workspace.site_inertia_corrections[slot, world] = (
-                            h * h * stiffness_entry
+                            material_entry
                         )
                     if not projected:
                         value = dynamics_workspace.site_inertia_corrections[slot, world]
@@ -389,12 +398,37 @@ def eval_mass_site(
                                 dynamics_workspace.terms[world, k * num_dofs + j] += (
                                     value
                                 )
-        if dynamics_workspace.compute_stiffness:
+        if compute_matrix:
             return out, Vec6d(), wp.float64(0.0)
-    bending = angular_modulus * angular_part(delta_xi)
-    tension = linear_modulus * linear_part(delta_xi)
-    stress = Vec6d(
-        bending[0], bending[1], bending[2], tension[0], tension[1], tension[2]
+    rate = Vec6d()
+    if not dynamics_workspace.elastic_only and (
+        section.viscosity_scales[0] != wp.float64(0.0)
+        or dynamics_workspace.mass_sites[site, layout.PRESCRIBED] != wp.float64(0.0)
+    ):
+        for j in range(first, stop):
+            column = strain_basis_column(
+                motion_workspace.steps,
+                motion_workspace.strain_basis,
+                world,
+                packed_params[
+                    world, int(motion_workspace.steps[node, traversal.FIELD])
+                ],
+                node,
+                j,
+                fraction,
+                traversal.END,
+            )
+            rate += column * packed_params[world, configuration_offset + num_dofs + j]
+    if dynamics_workspace.damping_force_only:
+        delta_xi = Vec6d()
+    stress = sectional_response(
+        dynamics_workspace.mass_sites,
+        packed_params,
+        site,
+        world,
+        section,
+        delta_xi,
+        rate,
     )
     return out, stress, ds
 
@@ -442,6 +476,8 @@ def accumulate_site_terms(
     stop = int(motion_workspace.steps[node, traversal.STOP])
     fraction = dynamics_workspace.mass_sites[site, layout.FRACTION]
     row = num_dofs * num_dofs + 2 * num_dofs
+    if dynamics_workspace.damping_force_only:
+        row = num_dofs * num_dofs
     if dynamics_workspace.recursive:
         row = 0
     for j in range(first, stop):

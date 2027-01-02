@@ -770,6 +770,15 @@ def _allocate_workspace(
                 implicit_integrator.dt if implicit_integrator else 0.0
             )
             dynamics_workspace.compute_stiffness = name == "stiffness_matrix"
+            dynamics_workspace.compute_damping = name == "damping_matrix"
+            dynamics_workspace.damping_force_only = name == "damping_force"
+            dynamics_workspace.elastic_only = name in (
+                "elastic_force",
+                "elastic_energy",
+                "potential_energy",
+                "total_energy",
+                "static_residual",
+            )
             dynamics_workspace.mass_sites = wp.array(
                 description.mass_sites, dtype=wp.float64, device=device
             )

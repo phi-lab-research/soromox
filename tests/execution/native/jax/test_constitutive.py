@@ -16,6 +16,7 @@ from tests.execution.constitutive_cases import (
     check_constitutive_terms,
     check_custom_modes,
     check_mixed_modes,
+    check_passive_materials,
     check_sectional_laws,
     check_static_balance,
 )
@@ -97,3 +98,9 @@ def test_sectional_laws() -> None:
     """Check geometric and calibrated rod stiffness on JAX."""
     with jax.enable_x64(True):
         check_sectional_laws("jax", "cpu", np.asarray)
+
+
+def test_passive_materials() -> None:
+    """Check material effort, energy and implicit dynamics on JAX."""
+    with jax.enable_x64(True):
+        check_passive_materials("jax", "cpu", np.asarray)
