@@ -10,9 +10,15 @@ import warp as wp
 
 import soromox as smx
 from soromox import model as sm
-from soromox.execution.status import OPERATION_IDS
+from soromox.execution.status import OPERATION_IDS, StatusCode
 from soromox.execution.warp.integration import fixed
+from soromox.execution.warp.integration.cuda import partitioned, runge_kutta
+from soromox.execution.warp.integration.cuda.state_updates import (
+    StateUpdate,
+    state_update_thread_count,
+)
 from soromox.execution.warp.mechanics import queries, workspace
+from soromox.execution.warp.scheduling.cuda.ranges import lanes_per_world
 from tests.cases.mechanisms import (
     bending_rod,
     filtered_flexor,
@@ -85,10 +91,11 @@ def test_stage_storage(device: str, method: smx.IntegrationMethod, count: int) -
         return binding.rollout.sequences[0].scratch
 
     storage = stage_storage()
-    assert len(storage.stages) == len(storage.trials) == count
+    assert len(storage.stages) == count
+    assert len(storage.trials) == count - int(device != "cpu")
     assert len({s.acceleration.ptr for s in storage.stages}) == count
     assert all(s.acceleration.dtype == wp.float64 for s in storage.stages)
-    assert len({s.q.ptr for s in storage.trials}) == count
+    assert len({s.q.ptr for s in storage.trials}) == len(storage.trials)
     counts = []
     for duration in (0.0001, 0.0008):
         with patch.object(wp, "empty_like", wraps=wp.empty_like) as allocations:
@@ -606,10 +613,13 @@ def test_mixed_layout_steps(
             assert "update_velocities_cuda_kernel" not in kernels
             assert "commit_trial_states_cuda_kernel" not in kernels
         else:
-            assert storage.fused_step is None
+            assert storage.fused_step is not None
+            assert len(storage.trials) == 3
+            assert "combine_stage_rates_cuda_kernel" in kernels
+            assert "_rk4_kernel" not in kernels
             assert "commit_euler_cuda_kernel" not in kernels
             assert "scatter_accelerations_cuda_kernel" in kernels
-            assert "commit_trial_states_cuda_kernel" in kernels
+            assert "commit_trial_states_cuda_kernel" not in kernels
         assert "contract_strain_components_cuda_kernel" in kernels
         assert "gather_dynamics_inputs_cuda_kernel" in kernels
         assert "project_actuation_kernel" not in kernels
@@ -659,7 +669,7 @@ def test_mixed_layout_steps(
                 actual.numpy(), target.numpy(), rtol=1e-9, atol=1e-11
             )
 
-    if device != "cpu" and not isinstance(method, smx.RK4):
+    if device != "cpu":
         params[second][second.spec.root].length.fill_(-1.0)
         wp.capture_launch(capture.graph)
         np.testing.assert_array_equal(np.flatnonzero(status.code.numpy()), [4])
@@ -888,3 +898,114 @@ def test_euler_recording_modes(device: str) -> None:
     np.testing.assert_array_equal(
         result.continuation.state[rod].v.numpy(), state[rod].v.numpy()
     )
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        smx.ExplicitRungeKutta(stages=(), weights=(1.0,)),
+        smx.ExplicitRungeKutta(stages=((0.0,), (0.0, 0.5)), weights=(0.0, 0.0, 1.0)),
+        smx.RK4(),
+        smx.LinearlyImplicitEuler(),
+    ],
+)
+def test_stage_acceptance(device: str, method: smx.IntegrationMethod) -> None:
+    """Compare prepared updates with direct stepping across a partial CUDA warp.
+
+    Args:
+        device: Warp execution device.
+        method: Fixed formula including intermediate stages with zero weights.
+    """
+    run = rotor().prepare(backend="warp", device=device, num_worlds=33, dtype="float64")
+    params = run.parameters()
+    state = run.state(params)
+    state.v.fill_(0.125)
+    control = run.control(motor=wp.array([[0.5]], device=device, dtype=wp.float64))
+    solver = run.integrator(method, dt=0.001)
+    expected = solver.step(params, state, control)
+    actual = solver.rollout(params, state, control, duration=0.001).continuation.state
+    for key, field in expected._leaves.items():
+        np.testing.assert_allclose(
+            actual._leaves[key].numpy(), field.numpy(), rtol=1e-13, atol=1e-14
+        )
+
+
+@pytest.mark.parametrize("num_dofs", [3, 12, 36])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_endpoint_overflow(device: str, num_dofs: int, explicit: bool) -> None:
+    """Roll back the entire world when a nonzero lane overflows float32.
+
+    Args:
+        device: Warp device alias.
+        num_dofs: Coordinates per world, including a second pass over a row.
+        explicit: Use the explicit tableau kernel or the partitioned update.
+    """
+    if device == "cpu":
+        pytest.skip("Cooperative acceptance requires CUDA")
+    count = 33
+    fields = StateUpdate()
+    fields.lanes_per_world = lanes_per_world(num_dofs)
+    fields.world_ids = wp.array(np.arange(count)[::-1].copy(), dtype=int, device=device)
+    widths = {"q": num_dofs, "v": num_dofs, "actuator_state": 3, "time": 1}
+    for field, width in widths.items():
+        initial = wp.ones((count, width), dtype=wp.float64, device=device)
+        setattr(fields, field, initial)
+        setattr(fields, "next_" + field, wp.zeros_like(initial))
+    values = np.ones((count, num_dofs))
+    values[-1, -1] = 1e39
+    acceleration = wp.array(values, dtype=wp.float64, device=device)
+    codes = wp.zeros(count, dtype=int, device=device)
+    operations = wp.zeros_like(codes)
+    threads = state_update_thread_count(fields)
+    ends = wp.array([threads - 1], dtype=int, device=device)
+    step = OPERATION_IDS["fixed_step"]
+    dt = wp.float64(1.0)
+    if explicit:
+        rates = []
+        for rate in (fields.v, acceleration, fields.actuator_state):
+            entry = runge_kutta._WeightedRate()
+            entry.values = rate
+            entry.scale = dt
+            rates.append(entry)
+        kernel = runge_kutta.combine_stage_rates_cuda_kernel
+        inputs = [
+            wp.array([fields], dtype=StateUpdate, device=device),
+            ends,
+            wp.array(rates, dtype=runge_kutta._WeightedRate, device=device),
+            1,
+            False,
+            dt,
+            dt,
+            True,
+            True,
+            codes,
+            operations,
+            step,
+        ]
+    else:
+        update = partitioned._EulerUpdate()
+        update.fields = fields
+        update.acceleration = acceleration
+        update.actuator_rate = fields.actuator_state
+        kernel = partitioned.commit_euler_cuda_kernel
+        inputs = [
+            wp.array([update], dtype=partitioned._EulerUpdate, device=device),
+            ends,
+            dt,
+            True,
+            codes,
+            operations,
+            OPERATION_IDS["forward_dynamics"],
+            step,
+        ]
+    wp.launch(kernel, dim=threads, inputs=inputs, device=device)
+    np.testing.assert_array_equal(
+        codes.numpy(), [StatusCode.INVALID_INPUT] + [0] * (count - 1)
+    )
+    np.testing.assert_array_equal(operations.numpy(), [step] + [0] * (count - 1))
+    for field in widths:
+        actual = getattr(fields, "next_" + field).numpy()
+        np.testing.assert_array_equal(actual[-1], 1.0)
+        np.testing.assert_array_equal(
+            actual[:-1], 3.0 if field == "q" and not explicit else 2.0
+        )

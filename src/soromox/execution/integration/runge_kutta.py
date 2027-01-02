@@ -93,15 +93,38 @@ class ExplicitRungeKutta:
         Returns:
             Complete candidate for a single commit.
         """
+        stages = self._evaluate_stages(state, dt, rates, updates, trial)
+        return updates.combine(
+            state, dt, stages, self.weights, elapsed=dt, out=trial(len(self.stages))
+        )
+
+    def _evaluate_stages(
+        self,
+        state: Any,
+        dt: float,
+        rates: Callable,
+        updates: StateUpdates,
+        trial: Callable,
+    ) -> list:
+        """Evaluate all coupled rates before forming or committing an endpoint.
+
+        Args:
+            state: Initial configuration and continuous state.
+            dt: Duration of the interval.
+            rates: Coupled rate evaluation with stage diagnostics.
+            updates: Backend operations for intermediate proposals.
+            trial: Private buffer lookup for each intermediate stage.
+
+        Returns:
+            Rates in tableau order, including the initial rate.
+        """
         stages = [rates(state, 0)]
         for index, row in enumerate(self.stages):
             candidate = updates.combine(
                 state, dt, stages, row, elapsed=dt * sum(row), out=trial(index)
             )
             stages.append(rates(candidate, index + 1))
-        return updates.combine(
-            state, dt, stages, self.weights, elapsed=dt, out=trial(len(self.stages))
-        )
+        return stages
 
 
 class RK4(ExplicitRungeKutta):

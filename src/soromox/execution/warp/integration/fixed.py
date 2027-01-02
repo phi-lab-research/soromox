@@ -12,6 +12,8 @@ import warp as wp
 from ...arrays import Control, Parameters, State
 from ...constraints import is_unilateral
 from ...integration import Continuation, Rollout
+from ...integration.partitioned import LinearlyImplicitEuler, SemiImplicitEuler
+from ...integration.runge_kutta import RK4, ExplicitRungeKutta
 from ...status import OPERATION_IDS
 from .. import groups
 from ..mechanics.workspace import Workspace, allocate_step_workspace, runtime_workspace
@@ -24,10 +26,9 @@ from ..scheduling.cuda.streams import current_stream
 from ..scheduling.queries import retain_for_capture
 from ..status import WarpStatus
 from .acceptance import commit_trial_state_kernel
-from .cuda.partitioned import (
-    bind_fused_step,
-    try_commit_trial_states,
-)
+from .cuda.acceptance import try_commit_trial_states
+from .cuda.partitioned import advance_partitioned_cuda
+from .cuda.runge_kutta import advance_runge_kutta_cuda
 
 
 @dataclass
@@ -305,11 +306,6 @@ def allocate_step_storage(
         model: wp.array(rows, dtype=int, device=run.device)
         for model, rows in run.groups.items()
     }
-    fused_step = (
-        bind_fused_step(integrator.operator, state, world_ids)
-        if rollout and workspace._cuda_batch is not None
-        else None
-    )
 
     def empty_state() -> State:
         """Allocate independent state fields.
@@ -346,11 +342,33 @@ def allocate_step_storage(
             workspace,
         )
 
+    operator = integrator.operator
+    # Only the terminal proposal can write the alternating destination.
+    # Keep every intermediate state alive until the final weighted sum.
+    direct_endpoint = (
+        rollout
+        and run.device.is_cuda
+        and not run.has_constraints
+        and run.device.runtime.tape is None
+        and not run.device.is_capturing
+    )
+    explicit = type(operator) in (RK4, ExplicitRungeKutta)
+    partitioned = type(operator) in (SemiImplicitEuler, LinearlyImplicitEuler)
+    fuse = direct_endpoint and (explicit or partitioned)
+    trials = tuple(empty_state() for _ in range(operator.trial_count - int(fuse)))
+    fused_step = None
+    if fuse and explicit:
+        fused_step = partial(
+            advance_runge_kutta_cuda,
+            operator=operator,
+            trials=trials,
+            world_ids=world_ids,
+        )
+    elif fuse:
+        fused_step = partial(advance_partitioned_cuda, world_ids=world_ids)
     return _StepStorage(
         tuple(stage() for _ in range(integrator.operator.rate_count)),
-        ()
-        if fused_step is not None
-        else tuple(empty_state() for _ in range(integrator.operator.trial_count)),
+        trials,
         world_ids,
         fused_step,
     )
