@@ -214,3 +214,44 @@ def test_composite_inertia_triangle(count: int) -> None:
         np.testing.assert_allclose(
             matrix @ actual, np.column_stack((force, extra.T)), atol=1e-11
         )
+
+
+def test_composite_inertia_derivative() -> None:
+    """Check that both triangles contribute equally to the acceleration derivative."""
+    blocks = np.tile(np.eye(5), (2, 1, 1))
+    links = np.zeros((2, 3, 5))
+    links[1, 0, 3] = 1.0
+    blocks[1, 0, 3] = blocks[1, 3, 0] = 0.25
+    loads = np.zeros((2, 5))
+    loads[:, 3:] = [[1.0, 2.0], [3.0, 4.0]]
+    # Only the last local diagonal block changes. The assembled inertia
+    # includes the transfer from the last link to its predecessor.
+    inertia = np.diag([2.0, 1.0, 1.0, 1.0])
+    inertia[0, 2] = inertia[2, 0] = 0.25
+    delta = np.zeros_like(inertia)
+    delta[2, 3] = delta[3, 2] = 0.5
+    acceleration = np.linalg.solve(inertia, loads[:, 3:].ravel())
+    expected = np.linalg.solve(inertia, -delta @ acceleration)
+
+    def solve(local: jax.Array) -> jax.Array:
+        """Solve the two coupled blocks.
+
+        Args:
+            local: Kinetic blocks on boundary and internal velocities.
+
+        Returns:
+            The four internal accelerations.
+        """
+        return recursive.solve_composite_inertia(
+            local, jnp.asarray(loads), jnp.asarray(links), None, None
+        )[0]
+
+    with jax.enable_x64(True):
+        for row, column in ((3, 4), (4, 3)):
+            direction = np.zeros_like(blocks)
+            direction[1, row, column] = 1.0
+            actual, derivative = jax.jvp(
+                solve, (jnp.asarray(blocks),), (jnp.asarray(direction),)
+            )
+            np.testing.assert_allclose(actual, acceleration, atol=1e-13)
+            np.testing.assert_allclose(derivative, expected, atol=1e-13)

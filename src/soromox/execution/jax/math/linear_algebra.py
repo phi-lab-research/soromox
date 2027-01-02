@@ -35,16 +35,19 @@ def _substitute_columns(
     return jnp.concatenate((primary, secondary), axis=1)
 
 
-def _checked_cholesky(matrix: Array) -> tuple[Array, Array]:
+def _checked_cholesky(
+    matrix: Array, *, symmetrize_input: bool = True
+) -> tuple[Array, Array]:
     """Factor a symmetric matrix and detect unresolved pivots.
 
     Args:
         matrix: Square coefficient matrix for one world.
+        symmetrize_input: Average the input with its transpose before factoring.
 
     Returns:
         Lower triangle and failure flag. Failed worlds use an identity factor.
     """
-    factor = jnp.linalg.cholesky(matrix)
+    factor = jnp.linalg.cholesky(matrix, symmetrize_input=symmetrize_input)
     singular = ~jnp.isfinite(factor).all()
     if matrix.dtype == jnp.float32:
         # A pivot within the rounding error of scaling and subtraction
@@ -57,7 +60,11 @@ def _checked_cholesky(matrix: Array) -> tuple[Array, Array]:
 
 
 def cholesky_solve(
-    matrix: Array, rhs: Array, solve_additional_loads: Array | None = None
+    matrix: Array,
+    rhs: Array,
+    solve_additional_loads: Array | None = None,
+    *,
+    symmetrize_input: bool = True,
 ) -> tuple[Array, Array]:
     """Solve a symmetric positive definite system in one world.
 
@@ -65,6 +72,7 @@ def cholesky_solve(
         matrix: Square coefficient matrix of shape ``(n, n)``.
         rhs: One load of shape ``(n,)`` or columns of shape ``(n, k)``.
         solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
+        symmetrize_input: Set to False when assembly already guarantees exact symmetry.
 
     Returns:
         Solution and a scalar failure flag. A failed factorization substitutes
@@ -75,7 +83,7 @@ def cholesky_solve(
         valid = (pivot > 0) & jnp.isfinite(pivot)
         root = jnp.sqrt(jnp.where(valid, pivot, 1.0))
         return (rhs / root) / root, ~valid
-    safe, singular = _checked_cholesky(matrix)
+    safe, singular = _checked_cholesky(matrix, symmetrize_input=symmetrize_input)
     return _substitute_columns(safe, rhs, solve_additional_loads), singular
 
 

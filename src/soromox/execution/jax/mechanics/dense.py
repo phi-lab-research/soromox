@@ -143,7 +143,16 @@ def solve_composite_inertia(
     lower_row, lower_column = np.tril_indices(count, -1)
     incoming = maps.reshape(count - 1, boundary, count, width).transpose(0, 2, 1, 3)
     lower = rows[lower_row, :, :boundary] @ incoming[lower_row - 1, lower_column]
-    blocks_by_index = jnp.concatenate((rows[:, :, boundary:], lower, lower.mT))
+    # Off-diagonal blocks already come in exact transpose pairs. Only
+    # diagonal blocks need averaging. Preserve the order of equilibration
+    # in single precision and the implicit derivative rule in mixed mode.
+    diagonal = rows[:, :, boundary:]
+    symmetrize_diagonal_blocks = (
+        blocks.dtype == jnp.float64 and solve_policy.get() != "mixed"
+    )
+    if symmetrize_diagonal_blocks:
+        diagonal = (diagonal + diagonal.mT) * 0.5
+    blocks_by_index = jnp.concatenate((diagonal, lower, lower.mT))
     order = np.diag(np.arange(count, dtype=np.int32))
     indices = np.arange(len(lower_row), dtype=np.int32) + count
     order[lower_row, lower_column] = indices
@@ -152,4 +161,8 @@ def solve_composite_inertia(
     force = rhs.reshape(num_dofs)
     if additional_loads is not None:
         force = jnp.column_stack((force, additional_loads.T))
+    if symmetrize_diagonal_blocks:
+        return cholesky_solve(
+            matrix, force, solve_additional_loads, symmetrize_input=False
+        )
     return solve_inertia(matrix, force, solve_additional_loads)
