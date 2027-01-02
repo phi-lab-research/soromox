@@ -124,7 +124,24 @@ class Span:
             ):
                 raise ValueError("Attenuation requires second spatial derivatives")
         elif isinstance(path, ShortestPath):
-            if self.friction:
+            if path.constraint is not None:
+                link = self.start.owner
+                if (
+                    not isinstance(link, LinkSpec)
+                    or self.end.owner is not link
+                    or link.cross_section is None
+                ):
+                    raise ValueError(
+                        "A channel must stay on one rod. Use an explicit span across a joint"
+                    )
+                path.constraint._validate_span(
+                    link.cross_section,
+                    _resolve_material_abscissa(self.start) / link.length,
+                    _resolve_material_abscissa(self.end) / link.length,
+                    self.start.local_transform.xyz[1:],
+                    self.end.local_transform.xyz[1:],
+                )
+            elif self.friction:
                 raise ValueError("An unconstrained chord has no distributed contact")
         else:
             raise TypeError("Expected PrescribedPath or ShortestPath")

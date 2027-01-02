@@ -6,7 +6,7 @@ from typing import Any
 
 from ...model import Model, Span, routing
 from ..arrays import Parameters, State
-from ..queries import ErrorPolicy, Query
+from ..queries import ErrorPolicy, Query, UnsupportedQueryError
 from .layout import SpanLayout, custom_spans, span_layout, span_outlet_length_period
 
 
@@ -71,6 +71,10 @@ class RouteGeometry(Query):
         elif isinstance(span, Mapping):
             raise ValueError("Supply one span for a homogeneous runtime")
         elif isinstance(span.routing, routing.ShortestPath):
+            if span.routing.constraint is not None:
+                raise UnsupportedQueryError(
+                    "Constrained shortest path routing requires a channel solver"
+                )
             a, first = run.forward_kinematics(
                 params, state, span.start, errors="return"
             )
