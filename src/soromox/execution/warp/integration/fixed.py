@@ -28,7 +28,7 @@ from ..status import WarpStatus
 from .acceptance import commit_trial_state_kernel
 from .cuda.acceptance import try_commit_trial_states
 from .cuda.partitioned import advance_partitioned_cuda
-from .cuda.runge_kutta import advance_explicit_cuda
+from .cuda.runge_kutta import advance_runge_kutta_cuda
 
 
 @dataclass
@@ -359,7 +359,10 @@ def allocate_step_storage(
     fused_step = None
     if fuse and explicit:
         fused_step = partial(
-            advance_explicit_cuda, operator=operator, trials=trials, world_ids=world_ids
+            advance_runge_kutta_cuda,
+            operator=operator,
+            trials=trials,
+            world_ids=world_ids,
         )
     elif fuse:
         fused_step = partial(advance_partitioned_cuda, world_ids=world_ids)

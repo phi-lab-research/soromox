@@ -20,10 +20,10 @@ from ..acceptance import _state_field_is_finite, is_finite_state_value
 from .state_updates import (
     StateUpdate,
     all_fields_valid,
-    bind_update,
-    finish_update,
+    bind_state_update,
+    finish_state_update,
     rate_field,
-    update_threads,
+    state_update_thread_count,
 )
 
 
@@ -147,73 +147,82 @@ class _EulerUpdate:
 
 @wp.kernel(enable_backward=False)
 def commit_euler_cuda_kernel(
-    layouts: wp.array[_EulerUpdate],
-    ends: wp.array[int],
+    state_layouts: wp.array[_EulerUpdate],
+    work_ends: wp.array[int],
     dt: wp.float64,
     single_precision: bool,
-    codes: wp.array[int],
-    operations: wp.array[int],
-    dynamics_id: int,
-    step_id: int,
+    status_codes: wp.array[int],
+    failed_operations: wp.array[int],
+    dynamics_operation_id: int,
+    step_operation_id: int,
 ) -> None:
     """Integrate and validate one world, preserving its first failure.
 
     Args:
-        layouts: Solver outputs and alternating private state buffers.
-        ends: Inclusive world bounds per layout.
+        state_layouts: Solver outputs and alternating private state buffers.
+        work_ends: Inclusive final thread index per layout, including padding.
         dt: Integration interval in seconds.
         single_precision: Check that the public state fits in float32.
-        codes: Sticky failure codes in caller order.
-        operations: First failed query per world.
-        dynamics_id: Forward dynamics operation identifier.
-        step_id: Integration operation identifier.
+        status_codes: First failure codes in caller order.
+        failed_operations: First failed query per world.
+        dynamics_operation_id: Forward dynamics operation identifier.
+        step_operation_id: Integration operation identifier.
 
     Returns:
         None. Publish a complete update or restore the previous world.
     """
-    index, local = locate_work(ends, wp.tid())
-    buffers = layouts[index]
+    layout_index, local_thread = locate_work(work_ends, wp.tid())
+    buffers = state_layouts[layout_index]
     fields = buffers.fields
-    row = local // fields.lanes
-    lane = local % fields.lanes
-    if row >= fields.time.shape[0]:
+    local_world = local_thread // fields.lanes_per_world
+    lane = local_thread % fields.lanes_per_world
+    if local_world >= fields.time.shape[0]:
         return
-    world = fields.world_ids[row]
-    code = codes[world]
+    world = fields.world_ids[local_world]
+    code = status_codes[world]
     if code == 0 and buffers.solve_codes.shape[0] > 0:
-        code = buffers.solve_codes[row]
+        code = buffers.solve_codes[local_world]
     valid = code == 0
     if code == 0:
         if lane == 0:
-            fields.next_time[row, 0] = fields.time[row, 0] + dt
-        for col in range(lane, fields.v.shape[1], fields.lanes):
-            velocity = fields.v[row, col] + dt * buffers.acceleration[row, col]
-            fields.next_v[row, col] = velocity
+            fields.next_time[local_world, 0] = fields.time[local_world, 0] + dt
+        for col in range(lane, fields.v.shape[1], fields.lanes_per_world):
+            velocity = (
+                fields.v[local_world, col] + dt * buffers.acceleration[local_world, col]
+            )
+            fields.next_v[local_world, col] = velocity
             valid = valid and is_finite_state_value(velocity, single_precision)
-            if not fields.free:
-                position = fields.q[row, col] + dt * velocity
-                fields.next_q[row, col] = position
+            if not fields.has_free_root:
+                position = fields.q[local_world, col] + dt * velocity
+                fields.next_q[local_world, col] = position
                 valid = valid and is_finite_state_value(position, single_precision)
-        if fields.free:
+        if fields.has_free_root:
             apply_configuration_row(
-                row, fields.q, fields.next_v, _RETRACT, True, dt, fields.next_q
+                local_world, fields.q, fields.next_v, _RETRACT, True, dt, fields.next_q
             )
             valid = valid and _state_field_is_finite(
-                fields.next_q, row, single_precision
+                fields.next_q, local_world, single_precision
             )
-        for col in range(lane, fields.actuator_state.shape[1], fields.lanes):
+        for col in range(lane, fields.actuator_state.shape[1], fields.lanes_per_world):
             value = (
-                fields.actuator_state[row, col] + dt * buffers.actuator_rate[row, col]
+                fields.actuator_state[local_world, col]
+                + dt * buffers.actuator_rate[local_world, col]
             )
-            fields.next_actuator_state[row, col] = value
+            fields.next_actuator_state[local_world, col] = value
             valid = valid and is_finite_state_value(value, single_precision)
-    accepted = all_fields_valid(fields.lanes, lane, int(valid))
+    accepted = all_fields_valid(fields.lanes_per_world, lane, int(valid))
     if lane == 0:
-        if code != 0 and codes[world] == 0:
-            codes[world] = code
-            operations[world] = dynamics_id
-        finish_update(
-            fields, row, accepted != 0, single_precision, codes, operations, step_id
+        if code != 0 and status_codes[world] == 0:
+            status_codes[world] = code
+            failed_operations[world] = dynamics_operation_id
+        finish_state_update(
+            fields,
+            local_world,
+            accepted != 0,
+            single_precision,
+            status_codes,
+            failed_operations,
+            step_operation_id,
         )
 
 
@@ -245,7 +254,7 @@ def advance_partitioned_cuda(
     descriptors = []
     for model in run.groups:
         buffers = _EulerUpdate()
-        buffers.fields = bind_update(state, out, model, world_ids)
+        buffers.fields = bind_state_update(state, out, model, world_ids)
         buffers.acceleration = rate_field(rate.v_dot, model)
         if buffers.fields.actuator_state.size:
             buffers.actuator_rate = rate_field(rate.actuator_state_dot, model)
@@ -255,7 +264,7 @@ def advance_partitioned_cuda(
     launch_layout_batch(
         commit_euler_cuda_kernel,
         bind_layout_descriptors(_EulerUpdate, descriptors, run.device),
-        [update_threads(row.fields) for row in descriptors],
+        [state_update_thread_count(row.fields) for row in descriptors],
         run.device,
         wp.float64(dt),
         run.dtype == "float32",

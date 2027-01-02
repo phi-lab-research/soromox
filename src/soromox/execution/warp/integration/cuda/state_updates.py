@@ -16,8 +16,18 @@ _INVALID_INPUT = wp.constant(int(StatusCode.INVALID_INPUT))
 class StateUpdate:
     """Read the accepted state and write a private trial or endpoint.
 
-    Coordinates, velocities, continuous actuator memory and clocks use local
-    rows. Only an endpoint needs the map to global diagnostics.
+    Attributes:
+        q: Accepted coordinates in local world order.
+        v: Accepted generalized velocities.
+        actuator_state: Accepted continuous actuator state.
+        time: Accepted world clocks.
+        next_q: Output coordinates.
+        next_v: Output generalized velocities.
+        next_actuator_state: Output continuous actuator state.
+        next_time: Output world clocks.
+        lanes_per_world: Number of threads cooperating on one world.
+        has_free_root: Whether the root configuration includes a quaternion.
+        world_ids: Local to global row indices for endpoint diagnostics.
     """
 
     q: wp.array2d[wp.float64]
@@ -28,12 +38,12 @@ class StateUpdate:
     next_v: wp.array2d[wp.float64]
     next_actuator_state: wp.array2d[wp.float64]
     next_time: wp.array2d[wp.float64]
-    lanes: int
-    free: bool
+    lanes_per_world: int
+    has_free_root: bool
     world_ids: wp.array[int]
 
 
-def bind_update(
+def bind_state_update(
     state: State, out: State, model: Any, world_ids: dict | None
 ) -> StateUpdate:
     """Bind the input and output fields of one layout.
@@ -52,11 +62,11 @@ def bind_update(
         key = model, None, name
         setattr(fields, name, state._leaves[key])
         setattr(fields, "next_" + name, out._leaves[key])
-    fields.free = model.spec.root_joint.kind == "free"
+    fields.has_free_root = model.spec.root_joint.kind == "free"
     # One thread must normalize or retract the complete quaternion.
-    fields.lanes = (
+    fields.lanes_per_world = (
         1
-        if fields.free
+        if fields.has_free_root
         else lanes_per_world(max(fields.q.shape[1], fields.actuator_state.shape[1]))
     )
     if world_ids is not None:
@@ -78,42 +88,44 @@ def rate_field(values: Any, model: Any) -> wp.array:
 
 
 @wp.func
-def finish_update(
+def finish_state_update(
     fields: StateUpdate,
-    row: int,
-    valid: bool,
+    local_world: int,
+    fields_valid: bool,
     single_precision: bool,
-    codes: wp.array[int],
-    operations: wp.array[int],
-    step_id: int,
+    status_codes: wp.array[int],
+    failed_operations: wp.array[int],
+    step_operation_id: int,
 ) -> None:
     """Accept all fields together and preserve the first error in each world.
 
     Args:
         fields: Accepted values and independent endpoint buffers.
-        row: Local world.
-        valid: Whether configuration, velocities and memory are representable.
+        local_world: Row within this model layout.
+        fields_valid: Whether coordinates, velocities and actuator state are representable.
         single_precision: Check the public clock precision as well.
-        codes: Accumulated errors in caller order.
-        operations: First failing operation for each world.
-        step_id: Identifier for an invalid endpoint.
+        status_codes: Accumulated errors in caller order.
+        failed_operations: First failing operation for each world.
+        step_operation_id: Identifier for an invalid endpoint.
 
     Returns:
         None. Restore every field on failure.
     """
-    world = fields.world_ids[row]
-    if codes[world] == 0:
-        if valid and is_finite_state_value(fields.next_time[row, 0], single_precision):
+    world = fields.world_ids[local_world]
+    if status_codes[world] == 0:
+        if fields_valid and is_finite_state_value(
+            fields.next_time[local_world, 0], single_precision
+        ):
             return
-        codes[world] = _INVALID_INPUT
-        operations[world] = step_id
-    _copy_state_field(fields.q, fields.next_q, row)
-    _copy_state_field(fields.v, fields.next_v, row)
-    _copy_state_field(fields.actuator_state, fields.next_actuator_state, row)
-    _copy_state_field(fields.time, fields.next_time, row)
+        status_codes[world] = _INVALID_INPUT
+        failed_operations[world] = step_operation_id
+    _copy_state_field(fields.q, fields.next_q, local_world)
+    _copy_state_field(fields.v, fields.next_v, local_world)
+    _copy_state_field(fields.actuator_state, fields.next_actuator_state, local_world)
+    _copy_state_field(fields.time, fields.next_time, local_world)
 
 
-def update_threads(fields: StateUpdate) -> int:
+def state_update_thread_count(fields: StateUpdate) -> int:
     """Keep each world's lanes in the same CUDA warp.
 
     Args:
@@ -122,23 +134,23 @@ def update_threads(fields: StateUpdate) -> int:
     Returns:
         Number of threads including final alignment padding.
     """
-    return aligned_thread_count(fields.time.shape[0], fields.lanes)
+    return aligned_thread_count(fields.time.shape[0], fields.lanes_per_world)
 
 
 @wp.func_native("""
 #ifdef __CUDA_ARCH__
-const unsigned mask = (0xffffffffu >> (32 - lanes)) << ((threadIdx.x & 31) - lane);
+const unsigned mask = (0xffffffffu >> (32 - lanes_per_world)) << ((threadIdx.x & 31) - lane);
 __syncwarp(mask);
 return __all_sync(mask,valid);
 #else
 return valid;
 #endif
 """)
-def all_fields_valid(lanes: int, lane: int, valid: int) -> int:
+def all_fields_valid(lanes_per_world: int, lane: int, valid: int) -> int:
     """Complete writes before the first lane accepts or restores the world.
 
     Args:
-        lanes: Power of two threads assigned to this world.
+        lanes_per_world: Power of two threads assigned to this world.
         lane: Local coordinate thread.
         valid: Whether this thread produced representable entries.
 

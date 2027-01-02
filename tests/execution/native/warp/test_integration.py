@@ -15,7 +15,7 @@ from soromox.execution.warp.integration import fixed
 from soromox.execution.warp.integration.cuda import partitioned, runge_kutta
 from soromox.execution.warp.integration.cuda.state_updates import (
     StateUpdate,
-    update_threads,
+    state_update_thread_count,
 )
 from soromox.execution.warp.mechanics import queries, workspace
 from soromox.execution.warp.scheduling.cuda.ranges import lanes_per_world
@@ -615,7 +615,7 @@ def test_mixed_layout_steps(
         else:
             assert storage.fused_step is not None
             assert len(storage.trials) == 3
-            assert "combine_stages_cuda_kernel" in kernels
+            assert "combine_stage_rates_cuda_kernel" in kernels
             assert "_rk4_kernel" not in kernels
             assert "commit_euler_cuda_kernel" not in kernels
             assert "scatter_accelerations_cuda_kernel" in kernels
@@ -944,7 +944,7 @@ def test_endpoint_overflow(device: str, num_dofs: int, explicit: bool) -> None:
         pytest.skip("Cooperative acceptance requires CUDA")
     count = 33
     fields = StateUpdate()
-    fields.lanes = lanes_per_world(num_dofs)
+    fields.lanes_per_world = lanes_per_world(num_dofs)
     fields.world_ids = wp.array(np.arange(count)[::-1].copy(), dtype=int, device=device)
     widths = {"q": num_dofs, "v": num_dofs, "actuator_state": 3, "time": 1}
     for field, width in widths.items():
@@ -956,7 +956,7 @@ def test_endpoint_overflow(device: str, num_dofs: int, explicit: bool) -> None:
     acceleration = wp.array(values, dtype=wp.float64, device=device)
     codes = wp.zeros(count, dtype=int, device=device)
     operations = wp.zeros_like(codes)
-    threads = update_threads(fields)
+    threads = state_update_thread_count(fields)
     ends = wp.array([threads - 1], dtype=int, device=device)
     step = OPERATION_IDS["fixed_step"]
     dt = wp.float64(1.0)
@@ -967,7 +967,7 @@ def test_endpoint_overflow(device: str, num_dofs: int, explicit: bool) -> None:
             entry.values = rate
             entry.scale = dt
             rates.append(entry)
-        kernel = runge_kutta.combine_stages_cuda_kernel
+        kernel = runge_kutta.combine_stage_rates_cuda_kernel
         inputs = [
             wp.array([fields], dtype=StateUpdate, device=device),
             ends,
