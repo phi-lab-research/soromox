@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from string import Template
 from typing import Any, ClassVar
 
 import warp as wp
@@ -110,8 +111,8 @@ COOPERATIVE = EliminationConfig(32, 36)
 _CUDA_SOURCE = Path(__file__).with_suffix(".cuh").read_text(encoding="utf-8")
 
 
-# Keep the host check and the native stride expressions in one place. These
-# names are relative to the tree descriptor, including optional empty views.
+# The host check and the CUDA stride assignments use the same field lists.
+# Names are relative to the tree descriptor, including optional empty views.
 _CONTIGUOUS_VECTORS = (
     "sites.ranges",
     "sites.scratch_offsets",
@@ -141,6 +142,18 @@ _CONTIGUOUS_MATRICES = (
 )
 
 
+_PACKED_BLOCK_VIEWS = Template(
+    Path(__file__).with_name("packed_block_views.cuh").read_text(encoding="utf-8")
+).substitute(
+    vector_strides="\n".join(
+        f"vector_stride(row.{field});" for field in _CONTIGUOUS_VECTORS
+    ),
+    matrix_strides="\n".join(
+        f"matrix_strides(row.{field});" for field in _CONTIGUOUS_MATRICES
+    ),
+)
+
+
 def has_packed_strides(row: Any) -> bool:
     """Check the strides used by the packed CUDA elimination function.
 
@@ -163,49 +176,6 @@ def has_packed_strides(row: Any) -> bool:
         ):
             return False
     return True
-
-
-def _packed_views() -> str:
-    """Load only the views used by one block and derive their verified strides.
-
-    Returns:
-        Native prologue for the packed cooperative kernel.
-    """
-    return (
-        """
-#ifdef __CUDA_ARCH__
-auto row = wp::index(rows, index);
-auto vector_stride = [](auto& field) {
-    field.strides[0] = sizeof(*field.data);
-};
-auto matrix_strides = [](auto& field) {
-    field.strides[1] = sizeof(*field.data);
-    field.strides[0] = field.strides[1] * field.shape[1];
-};
-"""
-        + "".join(f"vector_stride(row.{field});\n" for field in _CONTIGUOUS_VECTORS)
-        + "".join(f"matrix_strides(row.{field});\n" for field in _CONTIGUOUS_MATRICES)
-        + """
-auto world_first = [](auto& field) {
-    field.strides[0] = sizeof(*field.data);
-    field.strides[2] = field.strides[0] * field.shape[0];
-    field.strides[1] = field.strides[2] * field.shape[2];
-};
-world_first(row.factors.local_ldl_factors);
-if constexpr (boundary_width == 6)
-    world_first(row.motion.motion_columns);
-const auto& packed_params = row.operands;
-const int configuration_offset = row.configuration_offset;
-const int num_dofs = row.num_dofs;
-const auto& motion = row.motion;
-const auto& dynamics = row.dynamics;
-auto& factors = row.factors;
-const auto& sites = row.sites;
-auto result = row.result;
-auto block_status_codes = row.block_status;
-#endif
-"""
-    )
 
 
 def make_block_elimination_cuda(
@@ -246,7 +216,7 @@ def make_block_elimination_cuda(
 
     if packed_type is not None:
 
-        @wp.func_native(constants + _packed_views() + _CUDA_SOURCE)
+        @wp.func_native(constants + _PACKED_BLOCK_VIEWS + _CUDA_SOURCE)
         def eliminate_packed_block_cuda(
             rows: wp.array[packed_type],
             index: int,
