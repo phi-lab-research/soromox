@@ -345,6 +345,75 @@ def test_rigid_aggregate_replay(device: str, solver: str) -> None:
 
 
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_planar_site_replay(device: str, dtype: str) -> None:
+    """Exercise all four planar terms as physical fields and validity change.
+
+    Args:
+        device: Warp device alias.
+        dtype: Native input and destination precision.
+    """
+    if device == "cpu":
+        pytest.skip("Independent site projection requires CUDA")
+    link = sm.LinkSpec(
+        "rod",
+        length=0.2,
+        density=1000.0,
+        strain_plane="xy",
+        cross_section=sm.CrossSection.circular(radius=0.01),
+        material=sm.IsotropicMaterial(1e6, 0.3),
+    )
+    model = sm.ModelSpec(link).build(
+        spatial_discretization=sm.GVS.legendre(
+            order=0, strain_components=("kappa_z", "sigma_x", "sigma_y")
+        )
+    )
+    run = model.prepare(backend="warp", device=device, num_worlds=2, dtype=dtype)
+    params = (
+        run.parameters()
+        .at[link]
+        .set(length=run.import_arrays(np.array([0.15, 0.2], dtype=dtype)))
+    )
+    state = run.state(params)
+    state.v.fill_(0.1)
+    work = api.allocate_workspace(run, "dynamics_terms")
+    stages = work.groups[model].cuda_dense_stages
+    assert stages.independent_planar_sites
+    assert stages.valid.size == 0
+    out = api.allocate_output(run, "dynamics_terms")
+    status = run.status()
+
+    def evaluate() -> None:
+        """Record results and diagnostics into the same buffers for replay."""
+        status.clear()
+        run.dynamics_terms(
+            params, state, out=out, status=status, workspace=work, errors="return"
+        )
+
+    evaluate()
+    with wp.ScopedCapture(device=device) as capture:
+        evaluate()
+    for length, bend in ((0.25, 0.2), (0.15, np.nan), (0.22, -0.1)):
+        params[link].length.assign(np.array([0.15, length], dtype=dtype))
+        state.q.assign(np.array([[0.5, 0.01, 0], [bend, -0.01, 0.02]], dtype=dtype))
+        wp.capture_launch(capture.graph)
+        np.testing.assert_array_equal(
+            status.code.numpy(), [0, StatusCode.INVALID_INPUT if np.isnan(bend) else 0]
+        )
+        for name in (
+            "inertia_matrix",
+            "coriolis_force",
+            "gravity_force",
+            "passive_force",
+        ):
+            values = getattr(out, name).numpy()
+            if np.isnan(bend):
+                assert np.isnan(values[1]).all()
+            else:
+                reference = getattr(run, name)(params, state)
+                np.testing.assert_allclose(values, reference.numpy(), atol=1e-11)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
 def test_mixed_assembly_replay(device: str, dtype: str) -> None:
     """Capture unequal layouts and check the four exported term buffers.
 

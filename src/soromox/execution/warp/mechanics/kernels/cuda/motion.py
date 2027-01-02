@@ -221,8 +221,8 @@ def initialize_cuda_motion(
         for j in range(packed_params.shape[1]):
             if not wp.isfinite(packed_params[world, j]):
                 ok = False
-    for node in range(1, motion_workspace.steps.shape[0]):
-        if valid[node - 1, world] == 0:
+    for index in range(valid.shape[0]):
+        if valid[index, world] == 0:
             ok = False
     return ok
 
