@@ -276,7 +276,10 @@ class _MechanicsBuffers:
         for name in DynamicsWorkspace.vars:
             setattr(descriptor, name, getattr(source, name))
         descriptor.inertia_only = True
-        return replace(self, dynamics_workspace=descriptor, bound_commands={})
+        group = replace(self, dynamics_workspace=descriptor, bound_commands={})
+        if self.cuda_strain is not None:
+            group = replace(group, cuda_strain=bind_strain_evaluation(group))
+        return group
 
 
 observe_solve: ContextVar[Callable[[_MechanicsBuffers], None] | None] = ContextVar(

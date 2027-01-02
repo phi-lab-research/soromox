@@ -102,8 +102,18 @@ def _bind_motion_group(buffers: _MechanicsBuffers) -> batches.MotionGroup:
     group.motion = buffers.motion_workspace
     group.valid = stages.valid
     group.compute_rates = not dynamics.inertia_only and not dynamics.gravity_only
+    group.compute_deviation = not dynamics.inertia_only and not dynamics.force_only
     group.dt = dynamics.dt
-    _bind_strain_components(group, stages.traversal, buffers.packed_params.device)
+    if buffers.cuda_strain is None:
+        _bind_strain_components(group, stages.traversal, buffers.packed_params.device)
+    else:
+        # A physical inertia response can reuse the forward solve's tables
+        # with a descriptor that requests only the two strain samples.
+        source = buffers.cuda_strain.owners[0]
+        group.component_slots = source.component_slots
+        group.strain_column_indices = source.strain_column_indices
+        group.strain_column_ranges = source.strain_column_ranges
+        group.contractions = source.contractions
     return group
 
 
@@ -220,8 +230,11 @@ def _bind_strain_components(
     row.component_slots = wp.array(slots, dtype=int, device=device)
     row.strain_column_indices = wp.array(columns, dtype=int, device=device)
     row.strain_column_ranges = wp.array(ranges, dtype=wp.vec4i, device=device)
+    num_values = 5 if row.compute_deviation else 4 if row.compute_rates else 2
     row.contractions = wp.empty(
-        (len(ranges), 5, row.operands.shape[0]), dtype=wp.float64, device=device
+        (len(ranges), num_values, row.operands.shape[0]),
+        dtype=wp.float64,
+        device=device,
     )
 
 

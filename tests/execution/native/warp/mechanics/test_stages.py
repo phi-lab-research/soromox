@@ -429,6 +429,8 @@ def test_component_storage(device: str, name: str) -> None:
     group = work.groups[model]
     sites = group.cuda_dense_stages.sites
     inertia = name == "inertia_matrix"
+    samples = group.motion_workspace.strain_basis.contractions
+    assert samples.shape[1] == (4 if name == "coriolis_force" else 2)
     assert group.dynamics_workspace.terms.shape == (3, n**2 if inertia else n)
     assert sites.loads.shape[2] == (1 if inertia else n + 1)
     assert sites.loads.strides[1] == 8
