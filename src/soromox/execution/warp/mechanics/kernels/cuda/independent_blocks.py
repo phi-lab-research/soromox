@@ -4,6 +4,7 @@ import warp as wp
 
 from ....scheduling.cuda.ranges import locate_work
 from ...assembly import DynamicsWorkspace, has_coordinate_terms
+from .assembly import material_inertia_entry
 from .panel_factorization import PANEL_FACTORIZATION_SOURCE
 from .projection import resolve_cuda_site_index
 
@@ -127,19 +128,13 @@ def _assemble_entry(group: IndependentBlocks, index: int) -> None:
     if has_coordinate_terms(dynamics):
         if row == column:
             inertia = dynamics.terms[world, num_dofs + dof]
-        if dynamics.dt > wp.float64(0.0):
+        if not dynamics.inertia_only and dynamics.dt > wp.float64(0.0):
             slot = 2 * num_dofs + dof * dynamics.max_block_dofs
             inertia += dynamics.terms[world, slot + row - column]
+    inertia += material_inertia_entry(dynamics, world, dof, start + column)
     entry = row * (row + 1) // 2 + column
     for item in range(begin, end):
         site = group.sources[item, 1]
-        if dynamics.dt > wp.float64(0.0):
-            physical = resolve_cuda_site_index(dynamics, site)
-            strain = dynamics.site_stiffness_ranges[physical]
-            if start + column >= strain[0] and dof < strain[1]:
-                local = dof - strain[0]
-                slot = strain[2] + local * (local + 1) // 2 + start + column - strain[0]
-                inertia += dynamics.site_inertia_corrections[slot, world]
         inertia += group.triangles[group.ranges[site][3] + entry, world]
     group.factors[world, dof, column] = inertia
 

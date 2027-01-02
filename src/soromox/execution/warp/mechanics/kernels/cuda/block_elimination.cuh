@@ -27,6 +27,7 @@ const int first = descriptor(0);
 const int width = descriptor(1) - first;
 const bool has_parent = descriptor(2) >= 0;
 const bool with_load = !dynamics.inertia_only;
+const bool has_coordinate_terms = dynamics.scalar_joint_offsets.shape[0] || dynamics.impedance_entries.shape[0];
 const int base = has_parent ? boundary_width + 1 : 1;
 const int load = base - 1;
 const int entries = triangle(width);
@@ -52,10 +53,15 @@ for (int entry = lane; entry < entries; entry += group_size) {
     const int row = row_of(entry);
     const int col = entry - triangle(row);
     const int dof = first + row;
-    double inertia = row == col ? wp::index(dynamics.terms, world, num_dofs + dof) : 0.0;
-    if (dynamics.dt > 0.0) {
+    double inertia = has_coordinate_terms && row == col ? wp::index(dynamics.terms, world, num_dofs + dof) : 0.0;
+    if (with_load && has_coordinate_terms && dynamics.dt > 0.0) {
         const int slot = 2 * num_dofs + dof * dynamics.max_block_dofs;
         inertia += wp::index(dynamics.terms, world, slot + row - col);
+    }
+    if (with_load && dynamics.dt > 0.0 && dynamics.material_correction_rows.shape[0]) {
+        const auto bounds = wp::index(dynamics.material_correction_rows, dof);
+        if (first + col >= bounds[0])
+            inertia += wp::index(dynamics.material_inertia_corrections, bounds[1] + first + col - bounds[0], world);
     }
     value(base + row, base + col) = inertia;
 }
@@ -66,7 +72,7 @@ for (int row = lane; row < width; row += group_size) {
     const int dof = first + row;
     value(base + row, load) = with_load
         ? wp::index(packed_params, world, configuration_offset + 2 * num_dofs + dof)
-            - wp::index(dynamics.terms, world, dof)
+            - (has_coordinate_terms ? wp::index(dynamics.terms, world, dof) : 0.0)
         : 0.0;
 }
 for (int entry = lane; entry < triangle(base); entry += group_size)
@@ -92,15 +98,9 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
         const int physical = dynamics.active_site_indices.shape[0] > 0
             ? wp::index(dynamics.active_site_indices, site) : site;
         const auto strain = wp::index(dynamics.site_stiffness_ranges, physical);
-        // Material terms apply only to the strain submatrix of a mixed
-        // block. Inertia responses omit both the force and the correction.
         for (int entry = lane; entry < entries; entry += group_size) {
             const int row = row_of(entry);
             const int col = entry - triangle(row);
-            if (with_load && dynamics.dt > 0.0 && first + col >= strain[0] && first + row < strain[1]) {
-                const int slot = strain[2] + triangle(first + row - strain[0]) + first + col - strain[0];
-                value(base + row, base + col) += wp::index(dynamics.site_inertia_corrections, slot, world);
-            }
             value(base + row, base + col) += wp::index(sites.inertia_triangle, range[3] + entry, world);
         }
         for (int row = lane; row < width; row += group_size) {

@@ -35,6 +35,7 @@ from ...recursive import (
     recover_block,
     recover_boundary_acceleration,
 )
+from .assembly import material_inertia_entry
 from .block_elimination import (
     COOPERATIVE,
     FUSED,
@@ -781,6 +782,22 @@ def _make_elimination_kernels(
                         code = _INVALID
                     dynamics_workspace.masses[world, site] = mass
             if wp.static(use_projected_sites):
+                if (
+                    dynamics_workspace.refresh_material_corrections.shape[0] > 0
+                    and dynamics_workspace.refresh_material_corrections[world] != 0
+                ):
+                    # Every block owns a disjoint set of rows. Synchronize
+                    # before the native pass distributes entries over lanes.
+                    first = recursive_factors.elimination_blocks[block, 0]
+                    stop = recursive_factors.elimination_blocks[block, 1]
+                    for row in range(first + lane, stop, 32 // groups):
+                        for column in range(
+                            dynamics_workspace.material_correction_rows[row][0], row + 1
+                        ):
+                            material_inertia_entry(
+                                dynamics_workspace, world, row, column
+                            )
+                    sync_recovery_cuda(groups)
                 eliminate_projected_block(
                     packed_params,
                     configuration_offset,
