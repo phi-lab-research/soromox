@@ -9,7 +9,7 @@ from jax import Array
 
 from ...mechanics import traversal
 from .magnus import increment, increment_rates
-from .strain_basis import eval_strain_delta
+from .strain_basis import sample_strain_basis
 
 
 def eval_link_motion(
@@ -76,7 +76,7 @@ def eval_link_motion(
         rows = motion_traversal.steps[indices]
         start, width = lo[indices], span[indices]
         distance = length[indices] * width
-        initial = reference[indices]
+        initial = reference[indices][:, components]
 
         # Share a constant basis across all samples of the same strain cell.
         uniform = (
@@ -92,37 +92,36 @@ def eval_link_motion(
         # Variable strain evaluates two basis samples per Magnus increment.
         # Keep the shared constant strain contraction intact. Removing its
         # product slows dense planar rollouts on CPU.
-        strain = partial(
-            eval_strain_delta,
+        sample = partial(
+            sample_strain_basis,
             motion_traversal,
             rows,
             packed_params=packed_params,
             local_columns=local_columns if group.variable else None,
+            planar=planar,
         )
 
         if not group.variable:
-            delta = strain(start, q=q, slot=traversal.END)
-            increments.append((initial + delta)[:, components] * distance[:, None])
+            strain = sample(start, slot=traversal.END)
+            delta = strain(q)
+            increments.append((initial + delta) * distance[:, None])
             if directions is not None:
                 columns.append(
-                    _strain_rates(
-                        strain, directions, compute_bias, start, traversal.END
-                    )[:, components]
+                    _strain_rates(strain, directions, compute_bias)
                     * distance[:, None, None]
                 )
                 biases.append(
                     jnp.zeros_like(
-                        columns[-1][..., :-1]
-                        if compute_mixed_bias
-                        else initial[:, components]
+                        columns[-1][..., :-1] if compute_mixed_bias else initial
                     )
                 )
             continue
         first = start + width * (0.5 - 3**0.5 / 6)
         second = start + width * (0.5 + 3**0.5 / 6)
-        left = initial + strain(first, q=q, slot=traversal.LEFT)
-        right = initial + strain(second, q=q, slot=traversal.RIGHT)
-        left, right = left[:, components], right[:, components]
+        left_basis = sample(first, slot=traversal.LEFT)
+        right_basis = sample(second, slot=traversal.RIGHT)
+        left = initial + left_basis(q)
+        right = initial + right_basis(q)
         increments.append(increment(distance, left, right))
         if directions is not None:
             # Keep basis columns shared under vmap. Preserve the fused FP32
@@ -138,12 +137,8 @@ def eval_link_motion(
                     distance,
                     left,
                     right,
-                    strain(first, q=directions[:, :-1], slot=traversal.LEFT)[
-                        :, components
-                    ],
-                    strain(second, q=directions[:, :-1], slot=traversal.RIGHT)[
-                        :, components
-                    ],
+                    left_basis(directions[:, :-1]),
+                    right_basis(directions[:, :-1]),
                     compute_bias=False,
                 )
             inputs = directions[:, -1:] if separate else directions
@@ -151,12 +146,8 @@ def eval_link_motion(
                 distance,
                 left,
                 right,
-                _strain_rates(strain, inputs, compute_bias, first, traversal.LEFT)[
-                    :, components
-                ],
-                _strain_rates(strain, inputs, compute_bias, second, traversal.RIGHT)[
-                    :, components
-                ],
+                _strain_rates(left_basis, inputs, compute_bias),
+                _strain_rates(right_basis, inputs, compute_bias),
                 compute_bias=compute_bias,
                 compute_mixed_bias=compute_mixed_bias,
             )
@@ -168,11 +159,9 @@ def eval_link_motion(
 
 
 def _strain_rates(
-    strain: Callable[..., Array],
+    strain: Callable[[Array], Array],
     directions: Array,
     compute_bias: bool,
-    fraction: Array,
-    slot: int,
 ) -> Array:
     """Keep constant direction columns independent of the current speed.
 
@@ -180,20 +169,18 @@ def _strain_rates(
         strain: Bound strain evaluation for this group.
         directions: Column inputs with optional velocity last.
         compute_bias: Whether a velocity column is present.
-        fraction: Normalized sample abscissas.
-        slot: Basis sample selector.
 
     Returns:
         Strain columns with optional physical rate last.
     """
     if not compute_bias:
-        return strain(fraction, q=directions, slot=slot)
-    velocity = strain(fraction, q=directions[:, -1], slot=slot)
+        return strain(directions)
+    velocity = strain(directions[:, -1])
     if directions.shape[1] == 1:
         return velocity[..., None]
     return jnp.concatenate(
         (
-            strain(fraction, q=directions[:, :-1], slot=slot),
+            strain(directions[:, :-1]),
             velocity[..., None],
         ),
         axis=2,

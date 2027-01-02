@@ -97,11 +97,11 @@ def rollout(
         """
         return jax.tree.map(lambda h, v: h.at[:, index].set(v), history, current)
 
-    # The accepted endpoint already lives in the scan carry. With only
-    # that sample requested, no slot table or history belongs in the loop.
+    # Initial and final states are already available outside the scan.
+    # Only interior samples require a history buffer in the loop.
     history = None
     indices = None
-    if ids != (count,):
+    if ids not in ((0,), (count,), (0, count)):
         slots = [-1] * count
         for slot, tick in enumerate(ids):
             if tick:
@@ -182,7 +182,11 @@ def rollout(
         step, (entry, status, history, inertia), schedule, length=count
     )
     if history is None:
-        history = jax.tree.map(lambda value: value[:, None, :], last)
+        if len(ids) == 2:
+            history = jax.tree.map(lambda x, y: jnp.stack((x, y), axis=1), state, last)
+        else:
+            endpoint = state if ids == (0,) else last
+            history = jax.tree.map(lambda value: value[:, None, :], endpoint)
     return Rollout(
         history.time[:, :, 0], history, Continuation(owner, last, status.code == 0)
     ), status

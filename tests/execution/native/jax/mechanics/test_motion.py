@@ -233,30 +233,29 @@ def test_local_strain_columns() -> None:
         dense = strain_basis.eval_strain_basis(
             motion_traversal, jnp.asarray(rows), fraction, packed_params, traversal.LEFT
         )
+        directions = jnp.stack((q, q[::-1], -q), axis=1)
         with patch.object(
             strain_basis, "_mode_values", wraps=strain_basis._mode_values
         ) as evaluate:
-            actual = strain_basis.eval_strain_delta(
-                motion_traversal, rows, fraction, packed_params, q, traversal.LEFT
+            sample = strain_basis.sample_strain_basis(
+                motion_traversal, rows, fraction, packed_params, traversal.LEFT
             )
+            actual = sample(q)
+            columns = sample(directions)
+        assert evaluate.call_count == 1
         assert evaluate.call_args.args[5].shape == (len(rows), 3)
         np.testing.assert_allclose(actual, dense @ q, atol=1e-13)
-        directions = jnp.stack((q, q[::-1], -q), axis=1)
-        columns = strain_basis.eval_strain_delta(
-            motion_traversal, rows, fraction, packed_params, directions, traversal.LEFT
-        )
         np.testing.assert_allclose(columns, dense @ directions, atol=1e-13)
         schedule = elimination_schedule(motion_traversal)
         selectors = jnp.eye(schedule.width)[schedule.local_columns]
-        padded = strain_basis.eval_strain_delta(
+        padded = strain_basis.sample_strain_basis(
             motion_traversal,
             rows,
             fraction,
             packed_params,
-            selectors,
             traversal.LEFT,
             local_columns=schedule.local_columns,
-        )
+        )(selectors)
         np.testing.assert_allclose(padded, dense @ selectors, atol=1e-13)
 
 
@@ -286,13 +285,24 @@ def test_canonical_strain_columns() -> None:
         local = schedule.local_columns
         identity = jnp.eye(schedule.width)
         evaluate = partial(
-            strain_basis.eval_strain_delta,
+            strain_basis.sample_strain_basis,
             motion_traversal,
             rows,
             packed_params=packed_params,
             slot=traversal.LEFT,
         )
-        direct = partial(evaluate, q=identity[local], local_columns=local)
+
+        def direct(abscissas: jax.Array) -> jax.Array:
+            """Evaluate canonical columns at a batch of sample positions.
+
+            Args:
+                abscissas: Normalized link coordinates.
+
+            Returns:
+                Local strain columns at each position.
+            """
+            return evaluate(abscissas, local_columns=local)(identity[local])
+
         dense = partial(
             strain_basis.eval_strain_basis,
             motion_traversal,
@@ -307,11 +317,11 @@ def test_canonical_strain_columns() -> None:
         equations = jax.make_jaxpr(direct)(fraction).jaxpr.eqns
         assert all(eqn.primitive.name != "dot_general" for eqn in equations)
         reordered = (local + 1) % schedule.width
-        columns = evaluate(fraction, q=identity[reordered], local_columns=reordered)
+        columns = evaluate(fraction, local_columns=reordered)(identity[reordered])
         np.testing.assert_allclose(columns, expected @ identity[reordered], atol=1e-13)
         arbitrary = jnp.cos(identity[local])
         np.testing.assert_allclose(
-            evaluate(fraction, q=arbitrary), expected @ arbitrary, atol=1e-13
+            evaluate(fraction)(arbitrary), expected @ arbitrary, atol=1e-13
         )
         tangent = jnp.ones_like(fraction)
         _, derivative = jax.jvp(direct, (fraction,), (tangent,))
