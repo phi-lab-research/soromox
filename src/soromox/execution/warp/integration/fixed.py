@@ -573,6 +573,19 @@ class _StepSequence:
                     command.launch()
 
 
+def _can_reuse_capture_outputs(device: wp.Device) -> bool:
+    """Check whether a graph can own this binding's rollout buffers.
+
+    Args:
+        device: Integration device on the current stream.
+
+    Returns:
+        True for CUDA bindings outside tape recording. A tape needs
+        independent results for the backward pass.
+    """
+    return device.is_cuda and device.runtime.tape is None
+
+
 class _PreparedRollout:
     """Prepare the rollout steps and a shared history layout."""
 
@@ -606,7 +619,8 @@ class _PreparedRollout:
         # precision conversion needs separate storage for the endpoint.
         self.capture_endpoint = (
             self._allocate_endpoint()
-            if run.device.is_cuda and self.output_dtype == wp.float32
+            if self.output_dtype == wp.float32
+            and _can_reuse_capture_outputs(run.device)
             else None
         )
         self.pool = run._cpu_pool if capture_cpu else None
@@ -748,7 +762,7 @@ def _graph_owns_outputs(device: wp.Device) -> bool:
         True for CUDA capture outside a tape. Eager calls reuse their buffers
         and tape recordings need independent copies for the backward pass.
     """
-    return device.is_cuda and device.is_capturing and device.runtime.tape is None
+    return _can_reuse_capture_outputs(device) and device.is_capturing
 
 
 class _RolloutBinding:
@@ -784,7 +798,9 @@ class _RolloutBinding:
         # Keep the mutable result separate from the indices used by the
         # next replay to gather and scatter data.
         self.capture_world_ids = (
-            wp.empty_like(self.status.world_id) if run.device.is_cuda else None
+            wp.empty_like(self.status.world_id)
+            if _can_reuse_capture_outputs(run.device)
+            else None
         )
         self.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
         self.finish = wp.launch(

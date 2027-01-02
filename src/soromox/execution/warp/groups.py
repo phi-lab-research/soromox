@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field, fields, replace
 from typing import Any
 
+import numpy as np
 import warp as wp
 
 from ...model import Model
@@ -15,6 +16,7 @@ from .fields import describe_fields
 from .layouts import entities, layout_signature, varying_mounts
 from .scheduling import commands as submit
 from .scheduling.cuda.streams import current_stream
+from .scheduling.queries import retain_for_capture
 from .status import WarpStatus
 
 
@@ -83,8 +85,8 @@ class LayoutGroup:
         Args:
             data: Original inputs supplying field shapes.
             reverse: Packed cotangents for a transpose transfer.
-            reuse: Refresh private eager scratch when the same input returns.
-                Recordings always own independent buffers.
+            reuse: Reuse packed storage for the same input on the same stream.
+                Captured graphs retain their transfers even after cache eviction.
             write_back: Scatter a packed step into the caller's full state buffers.
 
         Returns:
@@ -104,6 +106,8 @@ class LayoutGroup:
             cached = scratch.transfers.get(type(data))
             if cached is not None and cached[0] is data and cached[1] == stream:
                 _, _, packed, dim, inputs = cached
+                if device.is_capturing:
+                    retain_for_capture(device, cached)
                 submit.launch(_transfer_kernel, dim, inputs=inputs, device=device)
                 return packed
         leaves = {}
@@ -157,13 +161,18 @@ class LayoutGroup:
             device = self.runtime.device
             submit.retain(pairs)
             dim = (len(pairs), max(n for _, n in ranges))
+            ranges = np.asarray(ranges, dtype=np.int32)
             inputs = [
                 describe_fields(self.runtime, sources, dtype=sources[0].dtype),
                 describe_fields(self.runtime, targets, dtype=targets[0].dtype),
                 wp.array(ranges, dtype=int, device=device),
                 reverse is not None,
             ]
-            if reuse:
+            if device.is_capturing:
+                # A graph can allocate these arrays on its first replay.
+                # Keep them out of the eager cache and retain the upload source.
+                retain_for_capture(device, pairs, inputs, ranges)
+            elif reuse:
                 scratch.transfers[type(data)] = data, stream, result, dim, inputs
             submit.launch(_transfer_kernel, dim, inputs=inputs, device=device)
         return result

@@ -1,7 +1,6 @@
 """Native descriptors for heterogeneous fields of a single model group."""
 
 from collections.abc import Callable
-from functools import lru_cache
 from math import prod
 
 import numpy as np
@@ -9,6 +8,7 @@ import warp as wp
 
 from ..arrays import Data
 from ..runtime import ModelRuntime
+from .scheduling.queries import retain_for_capture
 
 
 @wp.struct
@@ -44,9 +44,10 @@ def bind_fields(runtime: ModelRuntime, keys: tuple[tuple, ...]) -> Callable:
         Accessor that reads in-place edits and rebinds replaced operands.
     """
 
-    @lru_cache(maxsize=1)
+    cached: tuple[Data, wp.array] | None = None
+
     def bind(data: Data) -> wp.array:
-        """Upload array descriptors and retain the owner through the cache.
+        """Keep the last eager table and retain captured tables with their graph.
 
         Args:
             data: Physical fields or commands.
@@ -54,7 +55,16 @@ def bind_fields(runtime: ModelRuntime, keys: tuple[tuple, ...]) -> Callable:
         Returns:
             Device array of contiguous field views.
         """
-        return describe_fields(runtime, tuple(data._leaves[key] for key in keys))
+        nonlocal cached
+        entry = cached
+        if entry is not None and entry[0] is data:
+            if runtime.device.is_capturing:
+                retain_for_capture(runtime.device, entry)
+            return entry[1]
+        table = describe_fields(runtime, tuple(data._leaves[key] for key in keys))
+        if not runtime.device.is_capturing:
+            cached = data, table
+        return table
 
     return bind
 
@@ -97,4 +107,8 @@ def describe_fields(
     views["ndim"] = 1
     views["shape"][:, 0] = [x.size for x in arrays]
     views["strides"][:, 0] = np.dtype(dtype.__name__).itemsize
-    return wp.array(fields, dtype=field_type, device=runtime.device)
+    table = wp.array(fields, dtype=field_type, device=runtime.device)
+    if runtime.device.is_cuda and runtime.device.is_capturing:
+        # The captured upload reads this NumPy buffer on every replay.
+        retain_for_capture(runtime.device, fields, table, arrays)
+    return table
