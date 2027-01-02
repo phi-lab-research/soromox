@@ -29,6 +29,18 @@ class BlockSchedule:
     width: int
 
     @cached_property
+    def independent_blocks(self) -> np.ndarray:
+        """Identify roots with no moving descendants.
+
+        Returns:
+            A mask in block order, true for each isolated component.
+        """
+        parents = self.blocks[:, 2]
+        isolated = parents < 0
+        isolated[parents[~isolated]] = False
+        return isolated
+
+    @cached_property
     def local_columns(self) -> np.ndarray:
         """Map each velocity index to its column within the owning block.
 

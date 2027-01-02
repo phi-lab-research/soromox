@@ -588,6 +588,7 @@ def test_independent_root_blocks(device: str) -> None:
     )
     if run.device.is_cuda:
         sites = group.cuda_recursive_stages.projected_sites
+        assert group.cuda_recursive_stages.independent_entries is not None
         assert sites.momentum.size == 0
         assert sites.inertia.shape[0] == np.count_nonzero(
             sites.ranges.numpy()[:, 1] == 2
@@ -603,3 +604,54 @@ def test_independent_root_blocks(device: str) -> None:
     expected = np.linalg.solve(inertia, -force[0])
     actual = run.forward_dynamics(params, state, workspace=work)
     np.testing.assert_allclose(actual.numpy()[0], expected, rtol=1e-9, atol=1e-9)
+
+
+def test_independent_sibling_of_coupled_branch(device: str) -> None:
+    """Check a direct solve alongside elimination and recovery in the same tree.
+
+    Args:
+        device: Warp CPU or CUDA device.
+    """
+    base, left, right, tip = (
+        uniform_rod(name, 0.2) for name in ("base", "left", "right", "tip")
+    )
+    bending = sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    model = (
+        sm.ModelSpec(base, gravity=(0, -9.81, 0))
+        .attach(left, parent=base.tip)
+        .attach(right, parent=base.tip)
+        .attach(tip, parent=right.tip)
+        .build(
+            spatial_discretization={
+                base: sm.GVS.rigid(),
+                left: bending,
+                right: bending,
+                tip: bending,
+            }
+        )
+    )
+    run = model.prepare(
+        backend="warp",
+        device=device,
+        num_worlds=3,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    params = run.parameters()
+    state = run.state(
+        params, q=run.import_arrays(np.arange(9, dtype=np.float64).reshape(3, 3) * 0.01)
+    )
+    work = api.allocate_workspace(run, "forward_dynamics")
+    if run.device.is_cuda:
+        stages = work.groups[model].cuda_recursive_stages
+        assert stages.panels.size == 1
+        assert stages.blocks.nodes.size == 2
+    terms = run.dynamics_terms(params, state)
+    force = (
+        terms.coriolis_force.numpy()
+        + terms.gravity_force.numpy()
+        + terms.passive_force.numpy()
+    )
+    expected = np.linalg.solve(terms.inertia_matrix.numpy(), -force[..., None])[..., 0]
+    actual = run.forward_dynamics(params, state, workspace=work)
+    np.testing.assert_allclose(actual.numpy(), expected, rtol=1e-9, atol=1e-9)

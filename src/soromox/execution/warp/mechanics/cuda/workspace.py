@@ -12,6 +12,7 @@ from ....mechanics import traversal
 from ....mechanics.blocks import BlockSchedule
 from ....mechanics.scheduling import dependency_levels
 from ...math.spatial import Mat6, Vec6d
+from ...scheduling.cuda.ranges import aligned_thread_count, lanes_per_world
 from ..kernels import CudaSiteContributions
 from ..kernels.cuda.block_elimination import COOPERATIVE, FUSED, EliminationConfig
 from ..recursive import (
@@ -159,13 +160,14 @@ class _CudaBranchSchedule:
 
 
 def _build_cuda_branch_schedule(
-    parents: np.ndarray, device: Any
+    parents: np.ndarray, device: Any, *, skip: np.ndarray | None = None
 ) -> _CudaBranchSchedule:
     """Pack each unbranched stretch into a single thread's work.
 
     Args:
         parents: Parent indices in topological order, negative for roots.
         device: CUDA device for the immutable index tables.
+        skip: Mask of isolated roots handled by the direct solver.
 
     Returns:
         Device tables and launch boundaries at each fork depth.
@@ -175,6 +177,8 @@ def _build_cuda_branch_schedule(
     branches: list[list[int]] = []
     incoming = []
     for node, parent in enumerate(parents):
+        if skip is not None and skip[node]:
+            continue
         if parent < 0 or children[parent] != 1:
             incoming.append(-1 if parent < 0 else owners[parent])
             owners[node] = len(branches)
@@ -208,6 +212,10 @@ class CudaRecursiveStages:
         fixed_sites: Mass sites processed during initialization.
         valid: Increment validity per world.
         block_status_codes: Block diagnostics per world.
+        independent_entries: Local triangles and loads for blocks without dependencies.
+        panels: Block index and cooperative lane count for each direct solve.
+        panel_ends: Inclusive thread bounds of each aligned block range.
+        panel_threads: Total number of threads including padding.
         elimination_config: CUDA launch and storage settings for branch elimination.
         projected_sites: Per-site scratch for the inward pass, empty for rigid trees.
         traversal: Motion rows used for shared sampled contractions.
@@ -219,15 +227,32 @@ class CudaRecursiveStages:
     fixed_sites: wp.array
     valid: wp.array
     block_status_codes: wp.array
+    independent_entries: wp.array | None
+    panels: wp.array | None
+    panel_ends: wp.array | None
+    panel_threads: int
     elimination_config: EliminationConfig
     projected_sites: SpatialBlockSiteContributions | PlanarBlockSiteContributions
     traversal: traversal.Traversal
+
+    @property
+    def sole_independent_block(self) -> bool:
+        """Check if the direct solve owns the final world diagnostics.
+
+        Returns:
+            True when no sibling status reduction is required.
+        """
+        return (
+            self.independent_entries is not None
+            and self.block_status_codes.shape[0] == 1
+        )
 
 
 def _allocate_cuda_block_sites(
     block_schedule: BlockSchedule,
     elimination_config: EliminationConfig,
     is_material_site: np.ndarray,
+    independent: np.ndarray,
     num_worlds: int,
     device: Any,
 ) -> SpatialBlockSiteContributions | PlanarBlockSiteContributions:
@@ -237,6 +262,7 @@ def _allocate_cuda_block_sites(
         block_schedule: Coordinate blocks and their ordered sources.
         elimination_config: Kernel configuration defining the shared memory capacity.
         is_material_site: Whether each active site contributes strain forces.
+        independent: Mask of blocks factored without elimination scratch.
         num_worlds: Size of this homogeneous group.
         device: CUDA device for the group.
 
@@ -252,10 +278,11 @@ def _allocate_cuda_block_sites(
     columns = entries = 0
     elimination_offsets = []
     scratch_size = 0
-    for first, stop, parent, _, begin, end in block_schedule.blocks:
+    for block, (first, stop, parent, _, begin, end) in enumerate(block_schedule.blocks):
         width = int(stop - first)
         elimination_offsets.append(scratch_size)
-        scratch_size += elimination_config.scratch_size(width)
+        if not independent[block]:
+            scratch_size += elimination_config.scratch_size(width)
         for node, site, _ in block_schedule.sources[begin:end]:
             if site >= 0:
                 ranges[site] = node, width, columns, entries
@@ -363,18 +390,50 @@ def allocate_cuda_tree_stages(
         )
     if use_planar_storage:
         elimination_config = replace(elimination_config, is_planar=True)
+    independent_entries = None
+    isolated = block_schedule.independent_blocks if active_sites is not None else None
+    panels = panel_ends = None
+    panel_threads = 0
+    if isolated is not None and np.any(isolated):
+        # The first entry of each row is its load. Keep different block
+        # widths compact, including sibling branches on a fixed base.
+        entries = []
+        descriptors = []
+        ends = []
+        for block in np.flatnonzero(isolated):
+            first, stop = block_schedule.blocks[block, :2]
+            lanes = lanes_per_world(int(stop - first))
+            descriptors.append((block, lanes))
+            panel_threads += aligned_thread_count(num_worlds, lanes)
+            ends.append(panel_threads - 1)
+            row, column = np.tril_indices(stop - first + 1)
+            entries.append(
+                np.column_stack(
+                    (np.full_like(row[1:], block), row[1:] - 1, column[1:] - 1)
+                )
+            )
+        panels = wp.array(descriptors, dtype=wp.vec2i, device=device)
+        panel_ends = wp.array(ends, dtype=int, device=device)
+        independent_entries = wp.array(
+            np.concatenate(entries).astype(np.int32), dtype=wp.vec3i, device=device
+        )
     return CudaRecursiveStages(
         motion,
-        _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device),
+        _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device, skip=isolated),
         wp.array(prefixes, dtype=int, device=device),
         wp.array(fixed_sites.astype(np.int32), dtype=int, device=device),
         wp.empty((len(parents) - 1, num_worlds), dtype=int, device=device),
         wp.empty((len(block_schedule.blocks), num_worlds), dtype=int, device=device),
+        independent_entries,
+        panels,
+        panel_ends,
+        panel_threads,
         elimination_config,
         _allocate_cuda_block_sites(
             block_schedule,
             elimination_config,
             np.isin(active_sites, material_sites),
+            block_schedule.independent_blocks,
             num_worlds,
             device,
         )

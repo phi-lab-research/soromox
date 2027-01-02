@@ -207,7 +207,7 @@ all = ["soromox[dev,docs,examples,usd]"]
 include-package-data = false
 
 [tool.setuptools.package-data]
-"soromox.execution.warp.mechanics.kernels.cuda" = ["block_elimination.cuh", "dense.cuh"]
+"soromox.execution.warp.mechanics.kernels.cuda" = ["block_elimination.cuh", "panel_factorization.cuh"]
 "soromox.systems.components" = ["_ellipse_reduction.npz", "_ellipse_surrogate.npz"]
 
 [tool.setuptools.packages.find]

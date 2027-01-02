@@ -11,15 +11,16 @@ from ...scheduling.cuda.layout_batches import (
 )
 from ...scheduling.cuda.ranges import lanes_per_world
 from .. import kernels
+from ..kernels.cuda import independent_blocks, transfers
 from ..kernels.cuda import recursive as tree_kernels
-from ..kernels.cuda import transfers
-from ..kernels.cuda.dense import dense_threads_per_world
+from ..kernels.cuda.dense_solve import dense_threads_per_world
 from ..kernels.cuda.motion import (
     compose_terminal_motion_cuda_kernel,
     evaluate_strain_columns_cuda_kernel,
 )
 from ..motion import motion_columns as allocated_columns
 from ..workspace import _MechanicsBuffers
+from .scheduling import bind_independent_blocks
 
 
 def launch_cuda_increments(
@@ -299,6 +300,51 @@ def launch_cuda_tree_dynamics(
                 device=device,
                 block_dim=32,
             )
+    if recursive_stages.independent_entries is not None:
+        row, (entries, threads) = bind_independent_blocks(group)
+        submit.launch(
+            independent_blocks.assemble_independent_cuda_kernel,
+            dim=entries,
+            inputs=[row],
+            device=device,
+            block_dim=32,
+        )
+        submit.launch(
+            independent_blocks.solve_independent_cuda_kernel,
+            dim=threads,
+            inputs=[row],
+            device=device,
+            block_dim=32,
+        )
+        if recursive_stages.sole_independent_block:
+            return
+    if recursive_stages.blocks.levels:
+        _launch_coupled_blocks(group, motion)
+    submit.launch(
+        tree_kernels.finish_tree_cuda_kernel,
+        dim=num_worlds,
+        inputs=[recursive_stages.block_status_codes, group.result, group.status_codes],
+        device=device,
+        block_dim=32,
+    )
+
+
+def _launch_coupled_blocks(
+    mechanics_buffers: _MechanicsBuffers, motion_inputs: list
+) -> None:
+    """Eliminate branches inward and recover the child accelerations.
+
+    Args:
+        mechanics_buffers: Recursive workspace for a coupled layout.
+        motion_inputs: Packed motion inputs for the elimination pass.
+
+    Returns:
+        None. Store local factors and block status codes.
+    """
+    recursive_stages = mechanics_buffers.cuda_recursive_stages
+    sites = recursive_stages.projected_sites
+    device = mechanics_buffers.packed_params.device
+    num_worlds = len(mechanics_buffers.layout.world_ids)
     elimination_config = recursive_stages.elimination_config
     eliminate = tree_kernels.ELIMINATION_KERNELS[elimination_config]
     launch_width = elimination_config.launch_width(num_worlds)
@@ -307,14 +353,14 @@ def launch_cuda_tree_dynamics(
             eliminate,
             dim=(count, launch_width),
             inputs=[
-                *motion,
-                group.dynamics_workspace,
-                group.factors,
+                *motion_inputs,
+                mechanics_buffers.dynamics_workspace,
+                mechanics_buffers.factors,
                 sites,
                 recursive_stages.blocks.nodes,
                 recursive_stages.blocks.ranges,
                 first_branch,
-                group.result,
+                mechanics_buffers.result,
                 recursive_stages.block_status_codes,
             ],
             device=device,
@@ -323,31 +369,24 @@ def launch_cuda_tree_dynamics(
     recovery_width = elimination_config.recovery_width(num_worlds)
     # Root branches substitute immediately in the elimination kernel.
     for first_branch, count in recursive_stages.blocks.levels[1:]:
-        if group.dynamics_workspace.inertia_only:
+        if mechanics_buffers.dynamics_workspace.inertia_only:
             break
         submit.launch(
             tree_kernels.recover_branches_cuda_kernel,
             dim=(count, recovery_width),
             inputs=[
-                group.factors,
-                group.motion_workspace,
+                mechanics_buffers.factors,
+                mechanics_buffers.motion_workspace,
                 recursive_stages.blocks.nodes,
                 recursive_stages.blocks.ranges,
                 first_branch,
                 elimination_config.groups,
-                group.result,
+                mechanics_buffers.result,
                 recursive_stages.block_status_codes,
             ],
             device=device,
             block_dim=32,
         )
-    submit.launch(
-        tree_kernels.finish_tree_cuda_kernel,
-        dim=num_worlds,
-        inputs=[recursive_stages.block_status_codes, group.result, group.status_codes],
-        device=device,
-        block_dim=32,
-    )
 
 
 def try_launch_batched_forward_dynamics(

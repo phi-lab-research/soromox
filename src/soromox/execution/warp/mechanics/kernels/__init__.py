@@ -1,7 +1,7 @@
 """Fused and staged Warp mechanics launches."""
 
 from .cuda.assembly import assemble_terms_cuda_kernel
-from .cuda.dense import solve_forward_dynamics_cuda_kernel
+from .cuda.dense_solve import solve_forward_dynamics_cuda_kernel
 from .cuda.motion import (
     compose_motion_columns_cuda_kernel,
     compose_motion_cuda_kernel,
