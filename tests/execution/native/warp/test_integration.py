@@ -747,11 +747,13 @@ def test_implicit_material_edits(device: str, solver: str, tree: bool) -> None:
 
 
 @pytest.mark.parametrize("controlled", [False, True])
-def test_rollout_capture_ownership(device: str, controlled: bool) -> None:
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_rollout_capture_ownership(device: str, controlled: bool, dtype: str) -> None:
     """Alternate two captured rollouts and eager calls on one integrator.
 
     Args:
         device: Device for CUDA replay.
+        dtype: Public precision for the trajectory and continuation.
         controlled: Include a filtered actuator and independent command buffers.
     """
     if device == "cpu":
@@ -759,7 +761,7 @@ def test_rollout_capture_ownership(device: str, controlled: bool) -> None:
     rod = bending_rod(rolling=False, order=1)
     other = rotor() if controlled else bending_rod(rolling=False, plane=None)
     run = smx.ModelRuntime.from_models(
-        [rod, other, rod], backend="warp", device=device, dtype="float64"
+        [rod, other, rod], backend="warp", device=device, dtype=dtype
     )
     solver = run.integrator(smx.LinearlyImplicitEuler(), dt=1e-5)
     params = [run.parameters() for _ in range(2)]
@@ -777,7 +779,12 @@ def test_rollout_capture_ownership(device: str, controlled: bool) -> None:
             Saved trajectory and diagnostics.
         """
         return solver.rollout(
-            params[index], state, inputs[index], duration=3e-5, errors="return"
+            params[index],
+            state,
+            inputs[index],
+            duration=3e-5,
+            save_at=[0.0, 1e-5],
+            errors="return",
         )
 
     captures = []
@@ -797,13 +804,29 @@ def test_rollout_capture_ownership(device: str, controlled: bool) -> None:
         diagnostics.raise_if_failed()
         evaluate(1 - i)[1].raise_if_failed()
         graph, result, status = captures[i]
+        # Public diagnostics and checkpoint fields may be edited between
+        # launches. None of them may become an input to the next replay.
+        status.world_id.zero_()
+        status.code.fill_(1)
+        result.continuation.valid.zero_()
+        result.continuation.state[rod].v.fill_(2.0)
         wp.capture_launch(graph)
         status.raise_if_failed()
-        for key, field in expected.state._leaves.items():
-            if field.size:
-                np.testing.assert_array_equal(
-                    result.state._leaves[key].numpy(), field.numpy()
-                )
+        np.testing.assert_array_equal(
+            status.world_id.numpy(), diagnostics.world_id.numpy()
+        )
+        np.testing.assert_array_equal(
+            result.continuation.valid.numpy(), expected.continuation.valid.numpy()
+        )
+        for actual, reference in (
+            (result.state, expected.state),
+            (result.continuation.state, expected.continuation.state),
+        ):
+            for key, field in reference._leaves.items():
+                if field.size:
+                    np.testing.assert_array_equal(
+                        actual._leaves[key].numpy(), field.numpy()
+                    )
 
 
 def test_euler_recording_modes(device: str) -> None:
