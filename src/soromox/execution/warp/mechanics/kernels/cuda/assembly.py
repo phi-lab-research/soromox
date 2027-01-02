@@ -375,28 +375,38 @@ def export_terms_cuda_kernel(
     for site in range(lane, loads.shape[0], 32):
         if loads[site, world, loads.shape[2] - 1] < wp.float64(0.0):
             invalid = 1
-    for j in range(lane, terms.shape[1], 32):
-        if not wp.isfinite(type(primary[world, 0])(terms[world, j])):
+    # Cast each entry once on the way to its destination. Only failed
+    # worlds need a second pass, with the same lane owning each entry.
+    for j in range(lane, offset, 32):
+        value = type(primary[world, 0])(terms[world, j])
+        primary[world, j] = value
+        if not wp.isfinite(value):
             invalid = 1
+    width = coriolis_force.shape[1]
+    if offset != terms.shape[1]:
+        for j in range(lane, width, 32):
+            bias = type(coriolis_force[world, 0])(terms[world, offset + j])
+            gravity = type(gravity_force[world, 0])(terms[world, offset + width + j])
+            passive = type(passive_force[world, 0])(
+                terms[world, offset + 2 * width + j]
+            )
+            coriolis_force[world, j] = bias
+            gravity_force[world, j] = gravity
+            passive_force[world, j] = passive
+            if not (
+                wp.isfinite(bias) and wp.isfinite(gravity) and wp.isfinite(passive)
+            ):
+                invalid = 1
     if _any_invalid(invalid) != 0:
         status = _INVALID_INPUT
     if lane == 0:
         status_codes[world] = status
         global_status_codes[world_ids[world]] = status
-    missing = wp.float64(wp.nan)
-    for j in range(lane, offset, 32):
-        value = wp.where(status == 0, terms[world, j], missing)
-        primary[world, j] = type(primary[world, j])(value)
-    if offset == terms.shape[1]:
-        return
-    width = coriolis_force.shape[1]
-    for j in range(lane, width, 32):
-        coriolis_force[world, j] = type(coriolis_force[world, j])(
-            wp.where(status == 0, terms[world, offset + j], missing)
-        )
-        gravity_force[world, j] = type(gravity_force[world, j])(
-            wp.where(status == 0, terms[world, offset + width + j], missing)
-        )
-        passive_force[world, j] = type(passive_force[world, j])(
-            wp.where(status == 0, terms[world, offset + 2 * width + j], missing)
-        )
+    if status != 0:
+        for j in range(lane, offset, 32):
+            primary[world, j] = type(primary[world, 0])(wp.nan)
+        if offset != terms.shape[1]:
+            for j in range(lane, width, 32):
+                coriolis_force[world, j] = type(coriolis_force[world, 0])(wp.nan)
+                gravity_force[world, j] = type(gravity_force[world, 0])(wp.nan)
+                passive_force[world, j] = type(passive_force[world, 0])(wp.nan)
