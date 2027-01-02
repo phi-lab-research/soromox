@@ -75,12 +75,12 @@ def _evaluate_world(
         block_schedule: Static block partition for recursive dynamics and inertia products.
         dt: Implicit interval in seconds or zero for ordinary queries.
         impedance_decomposition: Coupled coordinate loads, if present.
-        include_bias: Include frame convective acceleration with a Jacobian.
         include_pose: Retain the primal transform when computing a constraint Jacobian.
+        include_bias: Include frame convective acceleration with a Jacobian.
         solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
         physical_inertia: Previously projected physical matrix or local kinetic blocks.
-        assemble_composite_inertia: Assemble dense dynamics from uniform spatial blocks.
         retain_inertia: Return inertia alongside the physical response.
+        assemble_composite_inertia: Assemble dense dynamics from uniform spatial blocks.
 
     Returns:
         Query value in runtime precision and a scalar integer status code.
@@ -280,8 +280,8 @@ def resolve(runtime: ModelRuntime, query_name: str) -> Query:
             workspace: Must be None on JAX.
             out: Must be None on JAX.
             status: Must be None on JAX.
-            include_bias: Include frame convective acceleration with a Jacobian.
             include_pose: Return the primal transform with the frame Jacobian.
+            include_bias: Include frame convective acceleration with a Jacobian.
             solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
             physical_inertia: Previously projected physical matrix or local kinetic blocks.
             projected_inertia_cache: Request physical blocks and motion columns in the next stage's layout.

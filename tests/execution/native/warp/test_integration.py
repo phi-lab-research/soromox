@@ -607,7 +607,7 @@ def test_mixed_layout_steps(
         assert "commit_trial_states_cuda_kernel" in kernels
         assert "project_actuation_kernel" not in kernels
         assert (
-            "compose_trees_cuda_kernel"
+            "compose_mixed_trees_cuda_kernel"
             if solver == "recursive"
             else "solve_dense_groups_cuda_kernel"
         ) in kernels

@@ -330,6 +330,27 @@ def bind_independent_blocks(
     )
 
 
+# Each stage consumes the preceding stage's complete output.
+_TREE_PROJECTION_STAGES = (
+    (
+        tree_batches.initialize_trees_cuda_kernel,
+        tree_batches.initialize_mixed_trees_cuda_kernel,
+    ),
+    (
+        tree_batches.compose_trees_cuda_kernel,
+        tree_batches.compose_mixed_trees_cuda_kernel,
+    ),
+    (
+        tree_batches.project_trees_cuda_kernel,
+        tree_batches.project_mixed_trees_cuda_kernel,
+    ),
+    (
+        tree_batches.project_tree_columns_cuda_kernel,
+        tree_batches.project_mixed_tree_columns_cuda_kernel,
+    ),
+)
+
+
 def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | None:
     """Batch tree work by boundary dimension and dependency depth.
 
@@ -346,6 +367,10 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
     owners = []
     motion_groups = []
     finishes = []
+    # Each projection stage may have work in only one boundary dimension.
+    projection: dict[wp.Kernel, dict[int, dict[int, tuple[int, list]]]] = {
+        kernel: {} for kernel, _ in _TREE_PROJECTION_STAGES
+    }
     for planar in (False, True):
         selected = [
             g
@@ -405,6 +430,8 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             starts: list[int] | list[tuple[int, int]] | None = None,
             *,
             descriptors: wp.array = table,
+            boundary_width: int = 3 if planar else 6,
+            depth: int = 0,
         ) -> None:
             """Reserve only active ranges within one launch.
 
@@ -413,6 +440,8 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 sizes: Work per layout, zero for inactive groups.
                 starts: First branch and optional count per layout for tree passes.
                 descriptors: Bound workspaces for this boundary dimension.
+                boundary_width: Three planar or six spatial components.
+                depth: Composition level for matching unlike trees.
 
             Returns:
                 None. Adds a launch when at least one layout has work.
@@ -424,7 +453,10 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             inputs = [descriptors, ends]
             if starts is not None:
                 inputs.append(wp.array(starts, dtype=int, device=device))
-            launches.append((kernel, total, inputs))
+            if kernel in projection:
+                projection[kernel].setdefault(depth, {})[boundary_width] = total, inputs
+            else:
+                launches.append((kernel, total, inputs))
 
         append(tree_batches.initialize_trees_cuda_kernel, counts)
         for depth in range(max(len(stage.motion.levels) for stage in stages)):
@@ -439,6 +471,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                     for n, (_, size), row in zip(counts, levels, rows, strict=True)
                 ],
                 levels,
+                depth=depth,
             )
         append(
             tree_batches.project_trees_cuda_kernel,
@@ -495,6 +528,21 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
                 ],
             )
         )
+    projection_launches = []
+    for kernel, mixed in _TREE_PROJECTION_STAGES:
+        for depth in sorted(projection[kernel]):
+            boundaries = projection[kernel][depth]
+            if len(boundaries) == 1:
+                total, inputs = next(iter(boundaries.values()))
+                projection_launches.append((kernel, total, inputs))
+            else:
+                count, spatial = boundaries[6]
+                size, planar_inputs = boundaries[3]
+                start = aligned_thread_count(count, 1)
+                projection_launches.append(
+                    (mixed, start + size, [count, start, *spatial, *planar_inputs])
+                )
+    launches[:0] = projection_launches
     direct = [
         bind_independent_blocks(g)
         for g in groups
