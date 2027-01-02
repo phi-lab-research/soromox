@@ -1,5 +1,6 @@
 """Warp integration tests."""
 
+import gc
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -746,26 +747,36 @@ def test_implicit_material_edits(device: str, solver: str, tree: bool) -> None:
         )
 
 
-@pytest.mark.parametrize("controlled", [False, True])
-def test_rollout_capture_ownership(device: str, controlled: bool) -> None:
+@pytest.mark.parametrize("layout", ["distinct", "controlled", "shared", "interleaved"])
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_rollout_capture_ownership(device: str, dtype: str, layout: str) -> None:
     """Alternate two captured rollouts and eager calls on one integrator.
 
     Args:
         device: Device for CUDA replay.
-        controlled: Include a filtered actuator and independent command buffers.
+        dtype: Public precision for the trajectory and continuation.
+        layout: Distinct passive or controlled layouts, matching rods or interleaved rotors.
     """
     if device == "cpu":
         pytest.skip("Graph ownership requires CUDA")
     rod = bending_rod(rolling=False, order=1)
-    other = rotor() if controlled else bending_rod(rolling=False, plane=None)
+    controlled = layout in ("controlled", "interleaved")
+    if controlled:
+        other = rotor()
+        models = (
+            [other, rod, rotor(), rod] if layout == "interleaved" else [rod, other, rod]
+        )
+    elif layout == "shared":
+        models = [rod, bending_rod(rolling=False, order=1), rod]
+    else:
+        models = [rod, bending_rod(rolling=False, plane=None), rod]
     run = smx.ModelRuntime.from_models(
-        [rod, other, rod], backend="warp", device=device, dtype="float64"
+        models, backend="warp", device=device, dtype=dtype
     )
     solver = run.integrator(smx.LinearlyImplicitEuler(), dt=1e-5)
     params = [run.parameters() for _ in range(2)]
     inputs = [run.control() if controlled else None for _ in params]
-    state = run.state(params[0])
-    state[rod].q.fill_(0.02)
+    states = [run.state(p) for p in params]
 
     def evaluate(index: int) -> tuple:
         """Run the selected operand set.
@@ -777,15 +788,23 @@ def test_rollout_capture_ownership(device: str, controlled: bool) -> None:
             Saved trajectory and diagnostics.
         """
         return solver.rollout(
-            params[index], state, inputs[index], duration=3e-5, errors="return"
+            params[index],
+            states[index],
+            inputs[index],
+            duration=3e-5,
+            save_at=[0.0, 1e-5],
+            errors="return",
         )
 
     captures = []
     for i in range(2):
+        states[i][rod].q.fill_(0.02 + 0.01 * i)
         params[i][rod.spec.root].length.fill_(0.15 + 0.04 * i)
         if controlled:
             inputs[i][other.spec.actuators[0]].u.fill_(1 + i)
-        evaluate(i)[1].raise_if_failed()
+        # Reuse the warmed transfers for the first capture and replace all
+        # operands during the second capture.
+        evaluate(0)[1].raise_if_failed()
         with wp.ScopedCapture(device=device) as capture:
             result, status = evaluate(i)
         captures.append((capture.graph, result, status))
@@ -796,14 +815,31 @@ def test_rollout_capture_ownership(device: str, controlled: bool) -> None:
         expected, diagnostics = evaluate(i)
         diagnostics.raise_if_failed()
         evaluate(1 - i)[1].raise_if_failed()
+        gc.collect()
         graph, result, status = captures[i]
+        # Public diagnostics and checkpoint fields may be edited between
+        # launches. None of them may become an input to the next replay.
+        status.world_id.zero_()
+        status.code.fill_(1)
+        result.continuation.valid.zero_()
+        result.continuation.state[rod].v.fill_(2.0)
         wp.capture_launch(graph)
         status.raise_if_failed()
-        for key, field in expected.state._leaves.items():
-            if field.size:
-                np.testing.assert_array_equal(
-                    result.state._leaves[key].numpy(), field.numpy()
-                )
+        np.testing.assert_array_equal(
+            status.world_id.numpy(), diagnostics.world_id.numpy()
+        )
+        np.testing.assert_array_equal(
+            result.continuation.valid.numpy(), expected.continuation.valid.numpy()
+        )
+        for actual, reference in (
+            (result.state, expected.state),
+            (result.continuation.state, expected.continuation.state),
+        ):
+            for key, field in reference._leaves.items():
+                if field.size:
+                    np.testing.assert_array_equal(
+                        actual._leaves[key].numpy(), field.numpy()
+                    )
 
 
 def test_euler_recording_modes(device: str) -> None:
@@ -822,6 +858,9 @@ def test_euler_recording_modes(device: str) -> None:
     state[rod].v.fill_(0.01)
     solver = run.integrator(smx.SemiImplicitEuler(), dt=1e-5)
     with wp.Tape():
+        tape_binding = fixed._RolloutBinding(solver, params, state, None)
+        assert tape_binding.capture_world_ids is None
+        assert tape_binding.rollout.capture_endpoint is None
         recorded = solver.rollout(params, state, duration=2e-5)
     expected = solver.rollout(params, state, duration=2e-5)
     binding = solver._scratch.binding

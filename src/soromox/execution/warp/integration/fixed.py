@@ -573,6 +573,19 @@ class _StepSequence:
                     command.launch()
 
 
+def _can_reuse_capture_outputs(device: wp.Device) -> bool:
+    """Check whether a graph can own this binding's rollout buffers.
+
+    Args:
+        device: Integration device on the current stream.
+
+    Returns:
+        True for CUDA bindings outside tape recording. A tape needs
+        independent results for the backward pass.
+    """
+    return device.is_cuda and device.runtime.tape is None
+
+
 class _PreparedRollout:
     """Prepare the rollout steps and a shared history layout."""
 
@@ -602,6 +615,14 @@ class _PreparedRollout:
             if capture_cpu and not run.has_constraints
             else (initial, working_state(state))
         )
+        # CUDA capture takes exclusive ownership of this binding. Only a
+        # precision conversion needs separate storage for the endpoint.
+        self.capture_endpoint = (
+            self._allocate_endpoint()
+            if self.output_dtype == wp.float32
+            and _can_reuse_capture_outputs(run.device)
+            else None
+        )
         self.pool = run._cpu_pool if capture_cpu else None
         partitions = (
             (None,)
@@ -625,6 +646,23 @@ class _PreparedRollout:
             for part in partitions
         )
         self.sample_count = 0
+
+    def _allocate_endpoint(self) -> State:
+        """Allocate storage for the last accepted state returned for continuation.
+
+        Returns:
+            An uninitialized state with the runtime dtype and the same field
+            shapes and devices as the working state. Its arrays are separate
+            from the buffers reused during integration.
+        """
+        initial = self.states[0]
+        return State(
+            initial.runtime,
+            {
+                k: wp.empty(x.shape, dtype=self.output_dtype, device=x.device)
+                for k, x in initial._leaves.items()
+            },
+        )
 
     def bind_history(self, count: int) -> None:
         """Bind sample writes once per output shape.
@@ -703,17 +741,30 @@ class _PreparedRollout:
                 self.pool,
                 [partial(sequence.advance, count, ids) for sequence in self.sequences],
             )
-        samples = State(run, {k: wp.clone(x) for k, x in self.samples.items()})
         accepted = self.states[self.sequences[0].state_index(count)]
-        last = State(
-            run,
-            {
-                k: wp.empty(x.shape, dtype=self.output_dtype, device=x.device)
-                for k, x in accepted._leaves.items()
-            },
-        )
+        if _graph_owns_outputs(run.device):
+            samples = State(run, self.samples.copy())
+            if self.capture_endpoint is None:
+                return samples, State(run, accepted._leaves.copy())
+            last = self.capture_endpoint
+        else:
+            samples = State(run, {k: wp.clone(x) for k, x in self.samples.items()})
+            last = self._allocate_endpoint()
         copy_state(accepted, last, conversions=self.conversions)
         return samples, last
+
+
+def _graph_owns_outputs(device: wp.Device) -> bool:
+    """Check whether the CUDA graph has exclusive use of this rollout binding.
+
+    Args:
+        device: Integration device on the current stream.
+
+    Returns:
+        True for CUDA capture outside a tape. Eager calls reuse their buffers
+        and tape recordings need independent copies for the backward pass.
+    """
+    return _can_reuse_capture_outputs(device) and device.is_capturing
 
 
 class _RolloutBinding:
@@ -746,6 +797,13 @@ class _RolloutBinding:
             self.layouts = ()
             self.rollout = _PreparedRollout(integrator, params, state, control)
             self.status = self.rollout.status
+        # Keep the mutable result separate from the indices used by the
+        # next replay to gather and scatter data.
+        self.capture_world_ids = (
+            wp.empty_like(self.status.world_id)
+            if _can_reuse_capture_outputs(run.device)
+            else None
+        )
         self.valid = wp.empty(run.num_worlds, dtype=bool, device=run.device)
         self.finish = wp.launch(
             _valid_kernel,
@@ -922,21 +980,24 @@ def _execute_rollout(
         m: samples._leaves[m, None, "time"].reshape((len(rows), len(ids)))
         for m, rows in run.groups.items()
     }
-    status = WarpStatus(
-        *(
-            wp.clone(x)
-            for x in (
-                binding.status.world_id,
-                binding.status.code,
-                binding.status.operation,
-                binding.status.field,
-                binding.status.step,
-                binding.status.time,
-            )
-        )
+    fields = (
+        binding.status.code,
+        binding.status.operation,
+        binding.status.field,
+        binding.status.step,
+        binding.status.time,
     )
+    if _graph_owns_outputs(run.device):
+        wp.copy(binding.capture_world_ids, binding.status.world_id)
+        status = WarpStatus(binding.capture_world_ids, *fields)
+        eligible = binding.valid
+    else:
+        status = WarpStatus(
+            wp.clone(binding.status.world_id), *(wp.clone(x) for x in fields)
+        )
+        eligible = wp.clone(binding.valid)
     return Rollout(
         next(iter(times.values())) if len(times) == 1 else times,
         samples,
-        Continuation(integrator, last, wp.clone(binding.valid)),
+        Continuation(integrator, last, eligible),
     ), status
