@@ -406,6 +406,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
     launches = []
     owners = []
     motion_groups = []
+    column_groups = []
     finishes = []
     # Each projection stage may have work in only one boundary dimension.
     projection: dict[wp.Kernel, dict[int, dict[int, tuple[int, list]]]] = {
@@ -441,6 +442,7 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row.dynamics = group.dynamics_workspace
             row.valid = stage.valid
             row.fixed_sites = stage.fixed_sites
+            row.parallel_motion_columns = stage.parallel_motion_columns
             row.prefixes = stage.prefixes
             row.nodes = stage.motion.nodes
             row.ranges = stage.motion.ranges
@@ -461,6 +463,8 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
             row.component_slots = motion_group.component_slots
             row.contractions = motion_group.contractions
             motion_groups.append(motion_group)
+            if stage.parallel_motion_columns:
+                column_groups.append(motion_group)
             rows.append(row)
             stages.append(stage)
             counts.append(count)
@@ -573,6 +577,19 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
         )
     projection_launches = []
     for kernel, mixed in _TREE_PROJECTION_STAGES:
+        if kernel is tree_batches.compose_trees_cuda_kernel and column_groups:
+            # These layouts completed their poses during initialization.
+            # Remaining trees keep their original dependency levels.
+            column_table = wp.array(
+                column_groups, dtype=batches.MotionGroup, device=device
+            )
+            projection_launches.extend(
+                _stage_launches(
+                    column_table,
+                    (batches.compose_group_columns_cuda_kernel,),
+                    [(g.num_dofs * g.operands.shape[0],) for g in column_groups],
+                )
+            )
         for depth in sorted(projection[kernel]):
             boundaries = projection[kernel][depth]
             if len(boundaries) == 1:

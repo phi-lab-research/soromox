@@ -11,6 +11,7 @@ from ...motion import MotionWorkspace
 from .assembly import assemble_tile_or_force, validate_term
 from .dense_solve import factor_dense_cuda
 from .motion import (
+    compose_block_column,
     compose_motion_column_cuda,
     compose_motion_cuda,
     compose_terminal_motion_cuda,
@@ -425,3 +426,22 @@ def evaluate_groups_columns_cuda_kernel(
     row = motion_groups[index]
     count = row.operands.shape[0]
     evaluate_strain_column_cuda(row.motion, row.operands, local // count, local % count)
+
+
+@wp.kernel
+def compose_group_columns_cuda_kernel(
+    groups: wp.array[MotionGroup], ends: wp.array[int]
+) -> None:
+    """Transport independent planar and spatial columns across layouts.
+
+    Args:
+        groups: Block poses and velocity columns in layout order.
+        ends: Inclusive last column and world pair for each layout.
+
+    Returns:
+        None. Write composed columns before projecting mass sites.
+    """
+    index, local = locate_work(ends, wp.tid())
+    group = groups[index]
+    count = group.operands.shape[0]
+    compose_block_column(group.motion, local % count, local // count)

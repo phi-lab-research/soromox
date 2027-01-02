@@ -16,7 +16,6 @@ from ..kernels.cuda import recursive as tree_kernels
 from ..kernels.cuda.dense_solve import dense_threads_per_world
 from ..kernels.cuda.motion import (
     compose_block_columns_cuda_kernel,
-    compose_block_poses_cuda_kernel,
     compose_terminal_motion_cuda_kernel,
     evaluate_strain_columns_cuda_kernel,
 )
@@ -246,19 +245,13 @@ def launch_cuda_tree_motion(
             group.dynamics_workspace,
             recursive_stages.valid,
             recursive_stages.fixed_sites,
+            recursive_stages.parallel_motion_columns,
             group.status_codes,
         ],
         device=device,
         block_dim=32,
     )
-    if recursive_stages.parallel_spatial_columns:
-        submit.launch(
-            compose_block_poses_cuda_kernel,
-            dim=num_worlds,
-            inputs=[group.motion_workspace, not group.dynamics_workspace.inertia_only],
-            device=device,
-            block_dim=32,
-        )
+    if recursive_stages.parallel_motion_columns:
         submit.launch(
             compose_block_columns_cuda_kernel,
             dim=(num_dofs, num_worlds),

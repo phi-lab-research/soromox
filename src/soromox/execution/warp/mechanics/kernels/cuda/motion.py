@@ -293,47 +293,102 @@ def _compose_poses(
             previous = node
 
 
-@wp.kernel
-def compose_block_poses_cuda_kernel(
-    motion: MotionWorkspace, compute_bias: bool
+@wp.func
+def compose_block_poses(
+    steps: wp.array2d[wp.float64],
+    poses: wp.array2d[Any],
+    world: int,
+    compute_bias: bool,
 ) -> None:
-    """Propagate an independent spatial block before column transport.
+    """Propagate poses for one planar or spatial block during initialization.
 
     Args:
-        motion: Block workspace including the identity root.
-        compute_bias: Include velocity dependent bias acceleration.
+        steps: Parent ordered increments with the identity at node zero.
+        poses: Relative poses and rates in the block's native representation.
+        world: Local world index.
+        compute_bias: Include velocity and bias acceleration.
 
     Returns:
-        None. Write all poses in parent order.
+        None. Store composed poses for subsequent column transport.
     """
-    _compose_poses(motion, wp.tid(), motion.steps.shape[0] - 1, compute_bias)
+    current = poses[world, 1]
+    for node in range(2, steps.shape[0]):
+        parent = int(steps[node, traversal.PARENT])
+        if parent == 0:
+            current = poses[world, node]
+        else:
+            if parent != node - 1:
+                current = poses[world, parent]
+            current = compose(current, poses[world, node], compute_bias)
+            poses[world, node] = current
+
+
+@wp.func
+def _transport_block_column(
+    steps: wp.array2d[wp.float64],
+    poses: wp.array2d[Any],
+    columns: wp.array3d[Any],
+    world: int,
+    column: int,
+) -> None:
+    """Carry a complete velocity column along an independent block.
+
+    Args:
+        steps: Parent indices in traversal order.
+        poses: Composed planar or spatial poses.
+        columns: Full local columns with the same coordinate order at every node.
+        world: Local world index.
+        column: Local velocity index.
+
+    Returns:
+        None. Restore the parent at forks and store each composed column.
+    """
+    value = columns[world, 1, column]
+    for node in range(2, steps.shape[0]):
+        parent = int(steps[node, traversal.PARENT])
+        if parent == 0:
+            value = columns[world, node, column]
+        else:
+            if parent != node - 1:
+                value = columns[world, parent, column]
+            value += transport(poses[world, parent], columns[world, node, column])
+            columns[world, node, column] = value
+
+
+@wp.func
+def compose_block_column(motion: MotionWorkspace, world: int, column: int) -> None:
+    """Compose a velocity column using its native boundary dimension.
+
+    Args:
+        motion: Independent block with completed poses.
+        world: Local world index.
+        column: Unshifted local velocity index.
+
+    Returns:
+        None. Write one column across the block.
+    """
+    if motion.planar_poses.shape[0] > 0:
+        _transport_block_column(
+            motion.steps, motion.planar_poses, motion.planar_columns, world, column
+        )
+    else:
+        _transport_block_column(
+            motion.steps, motion.poses, motion.motion_columns, world, column
+        )
 
 
 @wp.kernel
 def compose_block_columns_cuda_kernel(motion: MotionWorkspace) -> None:
-    """Transport one unshifted spatial column per thread.
+    """Transport independent motion columns across a single layout.
 
     Args:
-        motion: Completed poses and relative motion columns in a single block.
+        motion: Completed poses and local velocity columns.
 
     Returns:
-        None. Store each accumulated column, restoring its parent at forks.
+        None. Store each accumulated column in traversal order.
     """
     column, world = wp.tid()
-    previous = int(0)
-    value = Vec6d()
-    for node in range(1, motion.steps.shape[0]):
-        parent = int(motion.steps[node, traversal.PARENT])
-        if previous != parent:
-            value = load_column(motion, world, parent, column)
-        start, stop = active_columns(motion, node)
-        if column >= start and column < stop:
-            value += transport(
-                load_motion(motion, world, parent),
-                load_column(motion, world, node, column),
-            )
-        store_column(motion, world, node, column, value)
-        previous = node
+    compose_block_column(motion, world, column)
 
 
 @wp.func

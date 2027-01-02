@@ -651,7 +651,7 @@ def test_motion_column_edges(device: str, order: int, solver: str, cells: int) -
     group = work.groups[model]
     assert group.cuda_strain is not None
     if solver == "recursive":
-        assert group.cuda_recursive_stages.parallel_spatial_columns == (cells == 1)
+        assert group.cuda_recursive_stages.parallel_motion_columns == (cells == 1)
     if solver == "recursive" and cells == 2:
         prefixes = group.factors.column_prefixes.numpy()
         assert np.any(prefixes[:, 2] == len(components) * (order + 1))
@@ -723,9 +723,11 @@ def test_packed_bending_components(device: str, query: str) -> None:
     ):
         assert launches.count(name) == 1
     if query == "forward_dynamics":
+        levels = work.groups[other].cuda_recursive_stages.motion.levels
+        assert launches.count("compose_trees_cuda_kernel") == len(levels)
         for name in (
             "initialize_mixed_trees",
-            "compose_mixed_trees",
+            "compose_group_columns",
             "project_mixed_trees",
             "project_mixed_tree_columns",
         ):
@@ -754,7 +756,8 @@ def test_packed_motion_replay(device: str, solver: str) -> None:
     floating = floating_rod_with_payload()
     bending = bending_rod(rolling=False, order=3)
     scalar = bending_rod(rolling=False)
-    models = [floating, scalar, bending, floating, bending]
+    spatial = bending_rod(rolling=False, plane=None, order=2)
+    models = [floating, scalar, bending, floating, bending, spatial]
     run = ModelRuntime.from_models(
         models,
         backend="warp",
@@ -772,7 +775,7 @@ def test_packed_motion_replay(device: str, solver: str) -> None:
     params, cpu_params = run.parameters(), reference.parameters()
     state, cpu_state = run.state(params), reference.state(cpu_params)
     rng = np.random.default_rng(39014)
-    for model in (floating, bending, scalar):
+    for model in (floating, bending, scalar, spatial):
         q = rng.normal(0, 0.008, state[model].q.shape)
         v = rng.normal(0, 0.03, state[model].v.shape)
         if model is floating:
@@ -781,6 +784,11 @@ def test_packed_motion_replay(device: str, solver: str) -> None:
             target[model].assign(q=runtime.import_arrays(q), v=runtime.import_arrays(v))
     work = api.allocate_workspace(run, "forward_dynamics")
     if solver == "recursive":
+        for model in (bending, spatial, scalar):
+            stages = work.groups[model].cuda_recursive_stages
+            assert not stages.motion.levels
+            assert stages.parallel_motion_columns == (model is not scalar)
+        assert not work.groups[floating].cuda_recursive_stages.parallel_motion_columns
         sites = work.groups[scalar].cuda_recursive_stages.projected_sites
         assert sites.active_columns.size == 0
         assert sites.inertia.size == sites.wrench.size == 0
@@ -803,6 +811,9 @@ def test_packed_motion_replay(device: str, solver: str) -> None:
     for length in (0.25, 0.15, 0.08, 0.2):
         for fields in (params, cpu_params):
             fields[floating][floating.spec.root].length.fill_(length)
+        for inputs in (state, cpu_state):
+            inputs[spatial].q.fill_(length * 0.1)
+            inputs[bending].v.fill_(-length)
         wp.capture_launch(capture.graph)
         expected, cpu_status = reference.forward_dynamics(
             cpu_params, cpu_state, errors="return"
@@ -811,7 +822,7 @@ def test_packed_motion_replay(device: str, solver: str) -> None:
         np.testing.assert_array_equal(
             np.flatnonzero(status.code.numpy()), [0, 3] if length < 0.09 else []
         )
-        for model in (floating, bending, scalar):
+        for model in (floating, bending, scalar, spatial):
             if model is floating and length < 0.09:
                 continue
             np.testing.assert_allclose(

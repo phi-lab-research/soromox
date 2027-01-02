@@ -246,7 +246,7 @@ class CudaRecursiveStages:
         elimination_config: CUDA launch and storage settings for branch elimination.
         projected_sites: Per-site scratch for the inward pass, empty for rigid trees.
         traversal: Motion rows used for shared sampled contractions.
-        parallel_spatial_columns: One spatial block with aligned local columns.
+        parallel_motion_columns: Compose poses during initialization and propagate each unshifted column independently.
     """
 
     motion: _CudaBranchSchedule
@@ -262,7 +262,7 @@ class CudaRecursiveStages:
     elimination_config: EliminationConfig
     projected_sites: SpatialBlockSiteContributions | PlanarBlockSiteContributions
     traversal: traversal.Traversal
-    parallel_spatial_columns: bool
+    parallel_motion_columns: bool
 
     @property
     def sole_independent_block(self) -> bool:
@@ -437,6 +437,16 @@ def allocate_cuda_tree_stages(
         independent_entries = wp.array(
             np.concatenate(entries).astype(np.int32), dtype=wp.vec3i, device=device
         )
+    # A local increment whose parent is the identity already has its final
+    # pose and columns. Avoid a launch if every node is such a leaf.
+    aligned = (
+        independent_entries is not None
+        and len(block_schedule.blocks) == 1
+        and not np.any(block_schedule.prefixes[:, 2])
+        and np.all(motion_traversal.velocity_ranges()[1:] == (0, block_schedule.width))
+    )
+    if aligned:
+        motion = replace(motion, levels=())
     return CudaRecursiveStages(
         motion,
         _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device, skip=isolated),
@@ -464,8 +474,5 @@ def allocate_cuda_tree_stages(
             else SpatialBlockSiteContributions()
         ),
         motion_traversal,
-        independent_entries is not None
-        and len(block_schedule.blocks) == 1
-        and not use_planar_storage
-        and not np.any(block_schedule.prefixes[:, 2]),
+        bool(aligned and np.any(parents[1:] > 0)),
     )
