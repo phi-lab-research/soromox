@@ -15,8 +15,8 @@ from ...scheduling.cuda.ranges import (
     lanes_per_world,
     layout_work_ranges,
 )
-from ..kernels.cuda import batches, independent, tree_batches
-from ..kernels.cuda.dense import dense_threads_per_world
+from ..kernels.cuda import batches, independent_blocks, tree_batches
+from ..kernels.cuda.dense_solve import dense_threads_per_world
 from ..kernels.cuda.recursive import PACKED_ELIMINATION_KERNELS
 from ..mechanical_properties import MassProperties
 from ..motion import motion_columns as allocated_columns
@@ -290,7 +290,7 @@ def bind_cuda_assembly(
 
 def bind_independent_blocks(
     group: _MechanicsBuffers,
-) -> tuple[independent.IndependentBlocks, tuple[int, int]]:
+) -> tuple[independent_blocks.IndependentBlocks, tuple[int, int]]:
     """Bind parentless block projections and their retained factors.
 
     Args:
@@ -303,7 +303,7 @@ def bind_independent_blocks(
     sites = stages.projected_sites
     model = group.layout.model
     worlds = len(group.layout.world_ids)
-    row = independent.IndependentBlocks()
+    row = independent_blocks.IndependentBlocks()
     row.operands = group.packed_params
     row.load_offset = (
         group.config_start
@@ -504,14 +504,14 @@ def bind_cuda_trees(groups: list[_MechanicsBuffers]) -> CudaMechanicsBatch | Non
         descriptors, sizes = zip(*direct, strict=True)
         owners.extend(descriptors)
         packed = wp.array(
-            list(descriptors), dtype=independent.IndependentBlocks, device=device
+            list(descriptors), dtype=independent_blocks.IndependentBlocks, device=device
         )
         launches.extend(
             _stage_launches(
                 packed,
                 (
-                    independent.assemble_independent_groups_cuda_kernel,
-                    independent.solve_independent_groups_cuda_kernel,
+                    independent_blocks.assemble_independent_groups_cuda_kernel,
+                    independent_blocks.solve_independent_groups_cuda_kernel,
                 ),
                 list(sizes),
             )

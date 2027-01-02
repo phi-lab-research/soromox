@@ -4,7 +4,7 @@
 import warp as wp
 
 from ....scheduling.cuda.ranges import lanes_per_world
-from .panel import PANEL_SOURCE
+from .panel_factorization import PANEL_FACTORIZATION_SOURCE
 
 wp.set_module_options({"enable_backward": False})
 
@@ -22,7 +22,7 @@ def dense_threads_per_world(num_dofs: int) -> int:
     return lanes_per_world(num_dofs)
 
 
-@wp.func_native(PANEL_SOURCE)
+@wp.func_native(PANEL_FACTORIZATION_SOURCE)
 def factor_dense_cuda(
     world: int,
     packed_params: wp.array2d[wp.float64],

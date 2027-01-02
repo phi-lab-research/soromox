@@ -16,8 +16,10 @@ from soromox.execution.warp.mechanics import kernels
 from soromox.execution.warp.mechanics.assembly import DynamicsWorkspace
 from soromox.execution.warp.mechanics.cuda import workspace
 from soromox.execution.warp.mechanics.inertia_solve import EffectiveInertiaFactors
-from soromox.execution.warp.mechanics.kernels.cuda import independent
-from soromox.execution.warp.mechanics.kernels.cuda.dense import dense_threads_per_world
+from soromox.execution.warp.mechanics.kernels.cuda import independent_blocks
+from soromox.execution.warp.mechanics.kernels.cuda.dense_solve import (
+    dense_threads_per_world,
+)
 from soromox.execution.warp.mechanics.kernels.cuda.motion import (
     compose_terminal_motion_cuda_kernel,
     evaluate_strain_columns_cuda_kernel,
@@ -741,7 +743,7 @@ def test_independent_panels(device: str, inertia_only: bool) -> None:
     total = sum(widths)
     initial = np.zeros((worlds, total, max(widths)))
     loads = rng.normal(size=(worlds, total))
-    group = independent.IndependentBlocks()
+    group = independent_blocks.IndependentBlocks()
     group.blocks = wp.array(
         [[0, 3, -1, 0, 0, 0], [3, total, -1, 0, 0, 0]], dtype=int, device=device
     )
@@ -760,7 +762,7 @@ def test_independent_panels(device: str, inertia_only: bool) -> None:
     initial[1, -1, -1] = -1
     group.factors = wp.array(initial, dtype=wp.float64, device=device)
     wp.launch(
-        independent.solve_independent_cuda_kernel,
+        independent_blocks.solve_independent_cuda_kernel,
         dim=128,
         inputs=[group],
         device=device,

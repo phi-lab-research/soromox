@@ -4,7 +4,7 @@ import warp as wp
 
 from ....scheduling.cuda.ranges import locate_work
 from ...assembly import DynamicsWorkspace, has_coordinate_terms
-from .panel import PANEL_SOURCE
+from .panel_factorization import PANEL_FACTORIZATION_SOURCE
 from .projection import resolve_cuda_site_index
 
 wp.set_module_options({"enable_backward": False})
@@ -51,7 +51,7 @@ class IndependentBlocks:
     panel_ends: wp.array[int]
 
 
-@wp.func_native("#define SOROMOX_INDEPENDENT_BLOCK\n" + PANEL_SOURCE)
+@wp.func_native("#define SOROMOX_INDEPENDENT_BLOCK\n" + PANEL_FACTORIZATION_SOURCE)
 def _factor_block_cuda(
     world: int,
     block: int,

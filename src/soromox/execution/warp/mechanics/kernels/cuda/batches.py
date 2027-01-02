@@ -9,7 +9,7 @@ from ...assembly import DynamicsWorkspace
 from ...mechanical_properties import MassProperties
 from ...motion import MotionWorkspace
 from .assembly import assemble_tile_or_force, validate_term
-from .dense import factor_dense_cuda
+from .dense_solve import factor_dense_cuda
 from .motion import (
     compose_motion_column_cuda,
     compose_motion_cuda,

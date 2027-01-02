@@ -11,9 +11,9 @@ from ...scheduling.cuda.layout_batches import (
 )
 from ...scheduling.cuda.ranges import lanes_per_world
 from .. import kernels
-from ..kernels.cuda import independent, transfers
+from ..kernels.cuda import independent_blocks, transfers
 from ..kernels.cuda import recursive as tree_kernels
-from ..kernels.cuda.dense import dense_threads_per_world
+from ..kernels.cuda.dense_solve import dense_threads_per_world
 from ..kernels.cuda.motion import (
     compose_terminal_motion_cuda_kernel,
     evaluate_strain_columns_cuda_kernel,
@@ -303,14 +303,14 @@ def launch_cuda_tree_dynamics(
     if recursive_stages.independent_entries is not None:
         row, (entries, threads) = bind_independent_blocks(group)
         submit.launch(
-            independent.assemble_independent_cuda_kernel,
+            independent_blocks.assemble_independent_cuda_kernel,
             dim=entries,
             inputs=[row],
             device=device,
             block_dim=32,
         )
         submit.launch(
-            independent.solve_independent_cuda_kernel,
+            independent_blocks.solve_independent_cuda_kernel,
             dim=threads,
             inputs=[row],
             device=device,
@@ -329,20 +329,22 @@ def launch_cuda_tree_dynamics(
     )
 
 
-def _launch_coupled_blocks(group: _MechanicsBuffers, motion: list) -> None:
+def _launch_coupled_blocks(
+    mechanics_buffers: _MechanicsBuffers, motion_inputs: list
+) -> None:
     """Eliminate branches inward and recover the child accelerations.
 
     Args:
-        group: Recursive workspace for a coupled layout.
-        motion: Packed motion inputs for the elimination pass.
+        mechanics_buffers: Recursive workspace for a coupled layout.
+        motion_inputs: Packed motion inputs for the elimination pass.
 
     Returns:
         None. Store local factors and block status codes.
     """
-    recursive_stages = group.cuda_recursive_stages
+    recursive_stages = mechanics_buffers.cuda_recursive_stages
     sites = recursive_stages.projected_sites
-    device = group.packed_params.device
-    num_worlds = len(group.layout.world_ids)
+    device = mechanics_buffers.packed_params.device
+    num_worlds = len(mechanics_buffers.layout.world_ids)
     elimination_config = recursive_stages.elimination_config
     eliminate = tree_kernels.ELIMINATION_KERNELS[elimination_config]
     launch_width = elimination_config.launch_width(num_worlds)
@@ -351,14 +353,14 @@ def _launch_coupled_blocks(group: _MechanicsBuffers, motion: list) -> None:
             eliminate,
             dim=(count, launch_width),
             inputs=[
-                *motion,
-                group.dynamics_workspace,
-                group.factors,
+                *motion_inputs,
+                mechanics_buffers.dynamics_workspace,
+                mechanics_buffers.factors,
                 sites,
                 recursive_stages.blocks.nodes,
                 recursive_stages.blocks.ranges,
                 first_branch,
-                group.result,
+                mechanics_buffers.result,
                 recursive_stages.block_status_codes,
             ],
             device=device,
@@ -367,19 +369,19 @@ def _launch_coupled_blocks(group: _MechanicsBuffers, motion: list) -> None:
     recovery_width = elimination_config.recovery_width(num_worlds)
     # Root branches substitute immediately in the elimination kernel.
     for first_branch, count in recursive_stages.blocks.levels[1:]:
-        if group.dynamics_workspace.inertia_only:
+        if mechanics_buffers.dynamics_workspace.inertia_only:
             break
         submit.launch(
             tree_kernels.recover_branches_cuda_kernel,
             dim=(count, recovery_width),
             inputs=[
-                group.factors,
-                group.motion_workspace,
+                mechanics_buffers.factors,
+                mechanics_buffers.motion_workspace,
                 recursive_stages.blocks.nodes,
                 recursive_stages.blocks.ranges,
                 first_branch,
                 elimination_config.groups,
-                group.result,
+                mechanics_buffers.result,
                 recursive_stages.block_status_codes,
             ],
             device=device,
