@@ -111,9 +111,6 @@ continuation.
 === "JAX"
 
     JAX reuses the compiled scan for compatible array shapes and schedules.
-    A [world mesh](execution/runtime.md#split-jax-worlds-across-cpus)
-    distributes independent worlds for the whole interval, including
-    uneven batches. Each world keeps its own attachment coordinates.
     For a cost that uses only the final configuration, compile the consumer
     with the rollout so JAX can omit unused outputs. Keep the status for
     error handling outside the compiled call.
