@@ -16,7 +16,10 @@ from soromox import model as sm
 from soromox.execution.status import StatusCode
 from soromox.execution.warp import api
 from soromox.execution.warp.mechanics.cuda.scheduling import bind_cuda_trees
-from soromox.execution.warp.mechanics.kernels.cuda import block_elimination
+from soromox.execution.warp.mechanics.kernels.cuda import (
+    block_elimination,
+    tree_batches,
+)
 from soromox.execution.warp.mechanics.queries import factor_inertia
 from tests.cases.mechanisms import (
     compliant_arm,
@@ -569,9 +572,96 @@ def test_packed_branch_recovery(device: str, order: int, plane: str | None) -> N
         )
 
 
+@pytest.mark.parametrize(("planar", "small", "middle"), [(True, 3, 28), (False, 6, 25)])
+def test_elimination_capacities(planar: bool, small: int, middle: int) -> None:
+    """Keep all storage sizes for one boundary in the same CUDA module.
+
+    Args:
+        planar: Use the native planar boundary.
+        small: Capacity equal to the boundary width.
+        middle: Maximum local width with the augmented system fitting one warp.
+    """
+    config = replace(block_elimination.COOPERATIVE, is_planar=planar)
+    widths = (1, small, small + 1, middle, middle + 1, 36, 37)
+    kernels = [
+        tree_batches.elimination_kernel(config, width, packed=True) for width in widths
+    ]
+    assert kernels[0] is kernels[1]
+    assert kernels[2] is kernels[3]
+    assert kernels[4] is kernels[5] is kernels[6]
+    assert len({id(kernel) for kernel in kernels}) == 3
+    assert all(kernel.module is kernels[0].module for kernel in kernels)
+    assert config.scratch_size(36) == 0 < config.scratch_size(37)
+
+
+@pytest.mark.parametrize("order", [0, 5])
+def test_connected_storage_per_depth(device: str, order: int) -> None:
+    """Size a trunk and its fork independently of a wide isolated sibling.
+
+    Args:
+        device: CUDA device executing the packed schedule.
+        order: Polynomial degree of the isolated rod beside the trunk.
+    """
+    if device == "cpu":
+        pytest.skip("CUDA elimination storage")
+    base, sibling, trunk, left, right = (
+        uniform_rod(name, 0.2) for name in ("base", "sibling", "trunk", "left", "right")
+    )
+    bending = sm.GVS.legendre(order=0, strain_components=("kappa_z",))
+    model = (
+        sm.ModelSpec(base, gravity=(0, -9.81, 0))
+        .attach(sibling, parent=base.tip)
+        .attach(trunk, parent=base.tip)
+        .attach(left, parent=trunk.tip)
+        .attach(right, parent=trunk.tip)
+        .build(
+            spatial_discretization={
+                base: sm.GVS.rigid(),
+                sibling: sm.GVS.legendre(
+                    order=order, quadrature=sm.GaussLegendre(points=order + 5)
+                ),
+                trunk: bending,
+                left: sm.GVS.legendre(order=1),
+                right: bending,
+            }
+        )
+    )
+    run = ModelRuntime.from_models(
+        [model, hinged_tree(), model],
+        backend="warp",
+        device=device,
+        dtype="float64",
+        forward_dynamics_solver="recursive",
+    )
+    work = api.allocate_workspace(run, "forward_dynamics")
+    stages = work.groups[model].cuda_recursive_stages
+    assert stages.blocks.max_block_widths == (1, 12)
+    kernels = [
+        kernel
+        for kernel, _, _ in work._cuda_batch.launches
+        if kernel.key.endswith("eliminate_packed_branches_cuda_kernel")
+    ]
+    assert kernels == [
+        tree_batches.elimination_kernel(stages.elimination_config, width, packed=True)
+        for width in (12, 1)
+    ]
+    params = run.parameters()
+    state = run.state(params)
+    state[model].q.fill_(0.001)
+    state[model].v.fill_(0.01)
+    actual = run.forward_dynamics(params, state, workspace=work)[model].numpy()
+    terms = run.dynamics_terms(params, state)[model]
+    force = sum(
+        field.numpy()
+        for field in (terms.coriolis_force, terms.gravity_force, terms.passive_force)
+    )
+    expected = np.linalg.solve(terms.inertia_matrix.numpy(), -force[..., None])[..., 0]
+    np.testing.assert_allclose(actual, expected, atol=1e-8, rtol=1e-8)
+
+
 @pytest.mark.parametrize("strided", [False, True])
 def test_packed_branch_status(device: str, strided: bool) -> None:
-    """Propagate competing child failures after a full warp of mass sites.
+    """Propagate competing child failures across two batches of 32 sources.
 
     Args:
         device: CUDA device executing packed elimination.
@@ -579,23 +669,21 @@ def test_packed_branch_status(device: str, strided: bool) -> None:
     """
     if device == "cpu":
         pytest.skip("Packed CUDA branch scheduling")
-    trunk, left, right = (uniform_rod(name, 0.2) for name in ("trunk", "left", "right"))
+    trunk = uniform_rod("trunk", 0.2)
+    children = [uniform_rod(f"child{i}", 0.2) for i in range(34)]
+    spec = sm.ModelSpec(trunk)
+    for child in children:
+        spec = spec.attach(child, parent=trunk.tip)
     bend = sm.GVS.legendre(order=0, strain_components=("kappa_z",))
-    rod = (
-        sm.ModelSpec(trunk)
-        .attach(left, parent=trunk.tip)
-        .attach(right, parent=trunk.tip)
-        .build(
-            spatial_discretization={
-                trunk: sm.GVS.legendre(
-                    order=0,
-                    strain_components=("kappa_y", "kappa_z"),
-                    quadrature=sm.GaussLegendre(points=33),
-                ),
-                left: bend,
-                right: bend,
-            }
-        )
+    rod = spec.build(
+        spatial_discretization={
+            trunk: sm.GVS.legendre(
+                order=0,
+                strain_components=("kappa_y", "kappa_z"),
+                quadrature=sm.GaussLegendre(points=33),
+            ),
+            **dict.fromkeys(children, bend),
+        }
     )
     other = hinged_tree()
     run = ModelRuntime.from_models(
@@ -607,6 +695,11 @@ def test_packed_branch_status(device: str, strided: bool) -> None:
     )
     work = api.allocate_workspace(run, "forward_dynamics")
     group = work.groups[rod]
+    # Child sources precede the mass sites. Check the two failures fall
+    # on opposite sides of the warp boundary before exercising priority.
+    start = group.factors.elimination_blocks.numpy()[0, 4]
+    sources = group.factors.block_sources.numpy()
+    np.testing.assert_array_equal(sources[start + np.array([0, 33]), 2], [1, 34])
     if strided:
         factors = group.factors
         worlds, dofs, width = factors.local_ldl_factors.shape
@@ -622,10 +715,10 @@ def test_packed_branch_status(device: str, strided: bool) -> None:
     state = run.state(params)
     state[rod].q.fill_(0.01)
     expected = run.forward_dynamics(params, state)[rod].numpy()
-    edited = params.at[rod][left].set(
+    edited = params.at[rod][children[0]].set(
         density=run.import_arrays(np.array([1000.0, 0.0, 0.0]))
     )
-    edited = edited.at[rod][right].set(
+    edited = edited.at[rod][children[33]].set(
         density=run.import_arrays(np.array([1000.0, 1000.0, -1.0]))
     )
     failed, status = run.forward_dynamics(

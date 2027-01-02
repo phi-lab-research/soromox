@@ -179,15 +179,21 @@ class _CudaBranchSchedule:
         nodes: Flattened nodes in parent order, or None when no branches run.
         ranges: Branch starts and final exclusive end, or None without branches.
         levels: First branch and number of parallel branches per launch.
+        max_block_widths: Widest connected block at each depth, empty for motion.
     """
 
     nodes: wp.array | None
     ranges: wp.array | None
     levels: tuple[tuple[int, int], ...]
+    max_block_widths: tuple[int, ...] = ()
 
 
 def _build_cuda_branch_schedule(
-    parents: np.ndarray, device: Any, *, skip: np.ndarray | None = None
+    parents: np.ndarray,
+    device: Any,
+    *,
+    skip: np.ndarray | None = None,
+    block_widths: np.ndarray | None = None,
 ) -> _CudaBranchSchedule:
     """Pack each unbranched stretch into a single thread's work.
 
@@ -195,6 +201,7 @@ def _build_cuda_branch_schedule(
         parents: Parent indices in topological order, negative for roots.
         device: CUDA device for the immutable index tables.
         skip: Mask of isolated roots handled by the direct solver.
+        block_widths: Coordinate counts per block for elimination, or None for motion.
 
     Returns:
         Device tables and launch boundaries at each fork depth.
@@ -218,15 +225,20 @@ def _build_cuda_branch_schedule(
     nodes = []
     ranges = [0]
     levels = []
+    max_block_widths = []
     for level in dependency_levels(np.asarray(incoming)):
+        start = len(nodes)
         levels.append((len(ranges) - 1, len(level)))
         for index in level:
             nodes.extend(branches[index])
             ranges.append(len(nodes))
+        if block_widths is not None:
+            max_block_widths.append(int(block_widths[nodes[start:]].max()))
     return _CudaBranchSchedule(
         wp.array(nodes, dtype=int, device=device),
         wp.array(ranges, dtype=int, device=device),
         tuple(levels),
+        tuple(max_block_widths),
     )
 
 
@@ -458,7 +470,12 @@ def allocate_cuda_tree_stages(
             motion = replace(motion, levels=motion.levels[1:])
     return CudaRecursiveStages(
         motion,
-        _build_cuda_branch_schedule(block_schedule.blocks[:, 2], device, skip=isolated),
+        _build_cuda_branch_schedule(
+            block_schedule.blocks[:, 2],
+            device,
+            skip=isolated,
+            block_widths=block_schedule.blocks[:, 1] - block_schedule.blocks[:, 0],
+        ),
         wp.array(prefixes, dtype=int, device=device),
         wp.array(fixed_sites.astype(np.int32), dtype=int, device=device),
         wp.empty((len(parents) - 1, num_worlds), dtype=int, device=device),

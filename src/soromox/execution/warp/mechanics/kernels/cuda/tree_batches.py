@@ -17,7 +17,6 @@ from ...recursive import (
 )
 from .block_elimination import (
     EliminationConfig,
-    has_packed_strides,
     make_block_elimination_cuda,
     world_and_lane,
 )
@@ -459,27 +458,50 @@ def finish_trees_cuda_kernel(rows: wp.array[Any], ends: wp.array[int]) -> None:
     finish_tree_cuda(local, row.block_status, row.result, row.status)
 
 
-def elimination_kernel(config: EliminationConfig, rows: list[Any]) -> wp.Kernel:
-    """Bind the shared triangle to the widest connected block in this launch.
+def elimination_kernel(
+    config: EliminationConfig, width: int, *, packed: bool
+) -> wp.Kernel:
+    """Select storage for the connected blocks at one dependency depth.
 
     Args:
         config: Boundary dimension and maximum shared storage capacity.
-        rows: Active layouts with the same elimination configuration.
+        width: Largest local coordinate count among the scheduled blocks.
+        packed: All participating descriptors have verified packed strides.
 
     Returns:
-        A packed cooperative kernel or the general kernel for scalar or strided layouts.
+        Smallest fitting kernel, the largest for device scratch overflow,
+        or the general kernel for scalar or strided layouts.
     """
-    if config.threads_per_group == 1 or not all(
-        has_packed_strides(row) for row in rows
-    ):
+    if config.threads_per_group == 1 or not packed:
         return PACKED_ELIMINATION_KERNELS[config]
-    width = max(row.factors.local_ldl_factors.shape[2] for row in rows)
-    return _packed_elimination_kernel(
-        replace(config, shared_width=min(width, config.shared_width))
-    )
+    kernels = _packed_elimination_kernels(config)
+    for capacity, kernel in kernels:
+        if width <= capacity:
+            return kernel
+    return kernels[-1][1]
 
 
 @cache
+def _packed_elimination_kernels(
+    config: EliminationConfig,
+) -> tuple[tuple[int, wp.Kernel], ...]:
+    """Register all capacities together before Warp compiles the boundary module.
+
+    Args:
+        config: Cooperative launch settings and shared storage limit.
+
+    Returns:
+        Kernels in ascending capacity. The middle size fits the parent
+        boundary, one load and the local coordinates in one warp of rows.
+    """
+    boundary = 3 if config.is_planar else 6
+    capacities = (boundary, config.block_dim - boundary - 1, config.shared_width)
+    return tuple(
+        (capacity, _packed_elimination_kernel(replace(config, shared_width=capacity)))
+        for capacity in capacities
+    )
+
+
 def _packed_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
     """Specialize packed storage once per boundary dimension and shared width.
 
@@ -493,7 +515,13 @@ def _packed_elimination_kernel(config: EliminationConfig) -> wp.Kernel:
     eliminate = make_block_elimination_cuda(config, packed_type=descriptor)
     groups = config.groups
 
-    @wp.kernel(enable_backward=False, module="unique")
+    boundary = "planar" if config.is_planar else "spatial"
+
+    @wp.kernel(
+        enable_backward=False,
+        module=f"{__name__}.{boundary}_elimination",
+        name=f"{boundary}_{config.shared_width}_eliminate_packed_branches_cuda_kernel",
+    )
     def eliminate_packed_branches_cuda_kernel(
         rows: wp.array[descriptor], ends: wp.array[int], starts: wp.array[int]
     ) -> None:
