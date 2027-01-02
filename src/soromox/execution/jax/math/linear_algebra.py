@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from contextvars import ContextVar
+from functools import partial
 from typing import TypeVar
 
 import jax
@@ -87,9 +88,12 @@ def cholesky_solve(
     return _substitute_columns(safe, rhs, solve_additional_loads), singular
 
 
-@jax.custom_jvp
+@partial(jax.custom_jvp, nondiff_argnums=(3,))
 def implicit_solve(
-    matrix: Array, rhs: Array, solve_additional_loads: Array | None = None
+    matrix: Array,
+    rhs: Array,
+    solve_additional_loads: Array | None = None,
+    symmetrize_input: bool = True,
 ) -> Array:
     """Solve a positive definite system with a matrix action derivative.
 
@@ -97,22 +101,28 @@ def implicit_solve(
         matrix: Positive definite inertia of shape (nv, nv) in velocity order.
         rhs: One force or multiple force columns in velocity order.
         solve_additional_loads: Solve columns after the first when true or None. False returns zeros for those columns.
+        symmetrize_input: Average the matrix before factoring unless assembly
+            already guarantees symmetry.
 
     Returns:
         Accelerations with the same shape as the loads.
     """
-    result, singular = cholesky_solve(matrix, rhs, solve_additional_loads)
+    result, singular = cholesky_solve(
+        matrix, rhs, solve_additional_loads, symmetrize_input=symmetrize_input
+    )
     return jnp.where(singular, jnp.nan, result)
 
 
 @implicit_solve.defjvp
 def _solve_jvp(
+    symmetrize_input: bool,
     primals: tuple[Array, Array, Array | None],
     tangents: tuple[Array, Array, Array | None],
 ) -> tuple[Array, Array]:
     """Apply the implicit function rule to the linear solve.
 
     Args:
+        symmetrize_input: Use the same symmetry guarantee as the primal solve.
         primals: Inertia and net force.
         tangents: Their variations.
 
@@ -121,7 +131,7 @@ def _solve_jvp(
     """
     matrix, rhs, solve_additional_loads = primals
     dm, dr, _ = tangents
-    factor, singular = _checked_cholesky(matrix)
+    factor, singular = _checked_cholesky(matrix, symmetrize_input=symmetrize_input)
     a = jnp.where(
         singular, jnp.nan, _substitute_columns(factor, rhs, solve_additional_loads)
     )
