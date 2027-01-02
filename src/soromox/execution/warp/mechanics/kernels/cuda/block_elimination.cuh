@@ -1,5 +1,4 @@
-// Body of eliminate_projected_block_cuda. Threads at the same lane in
-// adjacent worlds share a memory transaction for the projected site data.
+// One CUDA warp condenses a block onto its parent boundary.
 #ifdef __CUDA_ARCH__
 const int group = threadIdx.x % groups;
 const unsigned mask = (0xffffffffu / ((1u << groups) - 1u)) << group;
@@ -33,7 +32,7 @@ const int load = base - 1;
 const int entries = triangle(width);
 constexpr int extent = shared_width + boundary_width + 1;
 constexpr int capacity = extent * (extent + 1) / 2;
-auto boundary_column = [&](int node, int row) {
+auto boundary_column = [&](int node, int row) -> const auto& {
     if constexpr (boundary_width == 3)
         return wp::index(motion.planar_columns, world, node, row);
     else
@@ -47,8 +46,8 @@ auto value = [&](int row, int col) -> double& {
     return storage[(triangle(row) + col) * groups + group];
 };
 
-// Each lane owns the same triangle entries and load rows until a child
-// changes the work distribution. The diagonal includes armature inertia.
+// A lane owns the same entries for all mass sites and child blocks.
+// The diagonal includes armature inertia.
 for (int entry = lane; entry < entries; entry += group_size) {
     const int row = row_of(entry);
     const int col = entry - triangle(row);
@@ -90,7 +89,15 @@ auto add_boundary = [&](const auto& inertia, const auto& wrench) {
             value(load, axis) += wrench[axis];
 };
 
-for (int item = descriptor(4); item < descriptor(5); ++item) {
+// Stream the child inertia by axis. Stage a bounded panel of momenta
+// even for blocks whose triangle overflows into device storage.
+__shared__ double momenta[shared_width * boundary_width * groups];
+auto momentum = [&](int row, int axis) -> double& {
+    return momenta[(row * boundary_width + axis) * groups + group];
+};
+const int first_source = descriptor(4);
+const int end_source = descriptor(5);
+for (int item = first_source; item < end_source; ++item) {
     const int site = wp::index(factors.block_sources, item, 1);
     if (site >= 0) {
         const auto range = wp::index(sites.ranges, site);
@@ -117,27 +124,45 @@ for (int item = descriptor(4); item < descriptor(5); ++item) {
             add_boundary(wp::index(sites.inertia, offsets[0], world),
                          wp::index(sites.wrench, offsets[0], world));
     } else {
-        // Assign a whole row to each lane to reuse the child's spatial
-        // momentum. Synchronize on both sides of this ownership change.
         const int child = wp::index(factors.block_sources, item, 2);
         const int node = wp::index(factors.block_sources, item, 0);
         const auto& inertia = wp::index(factors.articulated_inertia, world, child);
         const auto& wrench = wp::index(factors.boundary_vectors, world, child);
-        __syncwarp(mask);
-        for (int row = lane; row < width; row += group_size) {
-            const auto& column = boundary_column(node, row);
-            const auto momentum = wp::mul(inertia, column);
-            if (has_parent)
+        for (int start = 0; start < width; start += shared_width) {
+            const int rows = min(width - start, shared_width);
+            for (int i = lane; i < rows * boundary_width; i += group_size) {
+                const int row = i / boundary_width;
+                const int axis = i % boundary_width;
+                const auto& column = boundary_column(node, start + row);
+                double sum = inertia.data[axis][0] * column[0];
+                for (int k = 1; k < boundary_width; ++k)
+                    sum += inertia.data[axis][k] * column[k];
+                momentum(row, axis) = sum;
+            }
+            __syncwarp(mask);
+            for (int row = lane; row < rows; row += group_size) {
+                if (has_parent)
+                    for (int axis = 0; axis < boundary_width; ++axis)
+                        value(base + start + row, axis) += momentum(row, axis);
+                if (with_load)
+                    value(base + start + row, load) += wp::dot(wrench, boundary_column(node, start + row));
+            }
+            // Each inertia entry keeps the same lane for every source.
+            const int first_entry = triangle(start);
+            const int offset = (lane + group_size - first_entry % group_size) % group_size;
+            for (int entry = first_entry + offset; entry < triangle(start + rows); entry += group_size) {
+                const int row = row_of(entry);
+                const int col = entry - triangle(row);
+                const auto& column = boundary_column(node, col);
+                double sum = 0.0;
                 for (int axis = 0; axis < boundary_width; ++axis)
-                    value(base + row, axis) += momentum[axis];
-            if (with_load)
-                value(base + row, load) += wp::dot(wrench, column);
-            for (int col = 0; col <= row; ++col)
-                value(base + row, base + col) += wp::dot(momentum, boundary_column(node, col));
+                    sum += momentum(row - start, axis) * column[axis];
+                value(base + row, base + col) += sum;
+            }
+            __syncwarp(mask);
         }
         if (has_parent)
             add_boundary(inertia, wrench);
-        __syncwarp(mask);
     }
 }
 

@@ -380,16 +380,7 @@ def allocate_cuda_tree_stages(
     # Node zero is initialized separately. A fork at the identity needs no launch.
     if np.count_nonzero(parents == 0) > 1:
         motion = _CudaBranchSchedule(motion.nodes, motion.ranges, motion.levels[1:])
-    elimination_config = FUSED
-    if active_sites is not None:
-        elimination_config = next(
-            (
-                candidate
-                for candidate in COOPERATIVE
-                if block_schedule.width <= candidate.shared_width
-            ),
-            COOPERATIVE[-1],
-        )
+    elimination_config = COOPERATIVE if active_sites is not None else FUSED
     if use_planar_storage:
         elimination_config = replace(elimination_config, is_planar=True)
     independent_entries = None
